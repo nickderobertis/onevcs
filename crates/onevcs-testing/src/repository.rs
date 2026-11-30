@@ -23,6 +23,7 @@ use onevcs::{
     FailureKind, HeldBy, Holding, Hosting, Identity, Landed, Lifecycle, MergeOutcome, MergePolicy,
     PreservedBranch, Provenance, Publication, PublishOutcome, PublishRequest, Recoverable,
     RemoteHost, Result, Scope, Session, SessionRecord, SessionRequest, SessionToken, Sha, Vcs,
+    WorktreeReuse,
 };
 
 use crate::events::{self, Emission};
@@ -198,8 +199,21 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
                 base,
                 token: token.clone(),
                 conflict: None,
+                worktree_reuse: None,
             };
             state.sessions.push(session.clone());
+            // A provider keeps no directories between sessions, so an earlier one's is
+            // never there to reuse: the session opens where it always does, and says so.
+            let session = Session {
+                worktree_reuse: req
+                    .worktree_of
+                    .clone()
+                    .map(|earlier| WorktreeReuse::Declined {
+                        session: earlier,
+                        reason: "this provider keeps no session directories to reuse".to_owned(),
+                    }),
+                ..session
+            };
             state
                 .session_identities
                 .insert(token.clone(), identity.origin.clone());

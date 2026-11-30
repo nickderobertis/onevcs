@@ -126,6 +126,25 @@ pub struct SessionRequest {
     // values are valid requests, and the open turns it into the decision's own input.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub caller_merges_base: bool,
+    /// An earlier, closed session of the same identity whose directory this session
+    /// opens in, by the token that session's open returned.
+    ///
+    /// A coding harness files each conversation under the directory it ran in, so a
+    /// later session in the same directory is one whose harness can resume the earlier
+    /// conversation. Where that session worked in a pool slot this one takes the same
+    /// slot — cut again at the same path where the slot is gone and the pool still
+    /// admits it — and where it worked in a run root this one's run root is cut at that
+    /// same path, with a clone of its own. The directory is reaped at the end of this
+    /// session exactly as any session's is.
+    ///
+    /// Where the directory cannot be reused the session is placed exactly as it would
+    /// be with this unset, and [`Session::worktree_reuse`] says why; a slot another
+    /// open session holds is not a reason but a wait, refused as
+    /// [`Error::PoolExhausted`](crate::Error) until that session closes. `None` — the
+    /// default — places the session exactly as before the field existed. Omitted when
+    /// `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_of: Option<SessionToken>,
 }
 
 /// The handle a session is adopted, published, and closed by.
@@ -157,6 +176,35 @@ pub struct Session {
     /// it did before the field existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict: Option<OpenConflict>,
+    /// What became of the request's [`worktree_of`](SessionRequest::worktree_of): the
+    /// earlier session's directory reused, or declined with the reason.
+    ///
+    /// `None` for every session whose request named no earlier session, and for every
+    /// handle a call other than an open returns. Omitted when `None`, so such a session
+    /// serializes exactly as it did before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_reuse: Option<WorktreeReuse>,
+}
+
+/// Whether an open reused the directory of the earlier session its request named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum WorktreeReuse {
+    /// The session works in the earlier session's own directory.
+    Reused {
+        /// The earlier session the request named.
+        session: SessionToken,
+        /// The worktree both sessions worked in.
+        worktree: PathBuf,
+    },
+    /// The directory could not be reused, so the session was placed as a request
+    /// naming no earlier session is.
+    Declined {
+        /// The earlier session the request named.
+        session: SessionToken,
+        /// Why its directory was not reused.
+        reason: String,
+    },
 }
 
 /// A merge left in progress in a session's worktree, for the session to conclude.

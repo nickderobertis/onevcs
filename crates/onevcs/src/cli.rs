@@ -698,6 +698,13 @@ pub struct SessionOpenArgs {
     // contract-fixed `SessionRequest::caller_merges_base: bool`.
     #[arg(long)]
     pub caller_merges_base: bool,
+    /// Open in the directory the earlier, closed session TOKEN of this identity
+    /// worked in — its pool slot, or its run root — so a harness that files its
+    /// conversation by directory finds it again. Where that directory cannot be reused
+    /// the session is placed as usual and `worktree_reuse` says why; a slot another
+    /// open session holds is refused as exhausted until it is returned.
+    #[arg(long, value_name = "TOKEN")]
+    pub worktree_of: Option<String>,
 }
 
 /// A session token, for the commands that take nothing else.

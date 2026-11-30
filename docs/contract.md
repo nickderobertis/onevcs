@@ -2790,7 +2790,7 @@ answer to act on.
 ```
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 onevcs session holders REPO [--label KEY=VALUE]... [--json]
 ```
 
@@ -3248,7 +3248,7 @@ pub mod branches {                                       // the host setting, be
 ```
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 ```
 
 Event kinds added: none.
@@ -4128,7 +4128,7 @@ always did, now carrying the object below, and says on stderr in one line that t
 session opened with a merge in progress.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 ```
 
 ```json
@@ -6524,7 +6524,7 @@ merged exactly as before — left for the session, or refused under `refuse_conf
 **The command line.** `session open` gains `--caller-merges-base`, which sets the field.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 ```
 
 **A reply reads the visibility this host recorded.** `reply_to_comment`'s public-boundary
@@ -6609,6 +6609,91 @@ resolutions are counted beside the other forms'. A file that cannot be written g
 warning on stderr and changes nothing about the read.
 
 Event kinds added: none.
+
+
+### A session reopens in the directory an earlier one of its identity worked in
+
+A coding harness files each conversation under the directory it ran in, and every
+session works in a directory of its own, so a later session on the same branch cannot
+resume the earlier session's conversation. A request may now name an earlier, closed
+session of the same identity, and the open places the new session in that session's own
+directory: the same pool slot, or a run root at the same path. Nothing is copied, and
+nothing outlives the session beyond what a session already leaves.
+
+```rust
+// Two declared types gain one field each, both serde default, omitted when None:
+//   SessionRequest     pub worktree_of: Option<SessionToken>
+//   Session            pub worktree_reuse: Option<WorktreeReuse>
+// and the capacity read gains one, serde default, omitted when None:
+//   WorkspaceCapacity  pub waiting_on: Option<SessionToken>
+pub enum WorktreeReuse {                 // serde: tagged "outcome", kebab-case
+    Reused { session: SessionToken, worktree: PathBuf },
+    Declined { session: SessionToken, reason: String },
+}
+```
+
+**The command line.** `session open` gains `--worktree-of`, which sets the field.
+
+```
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+```
+
+`worktree_of` names the earlier session by the token its open returned. `None` places the
+session exactly as before, and its `Session` and `session-opened` carry no
+`worktree_reuse`. With it set:
+
+- **A pool slot.** Where the earlier session worked in slot `n`, the open takes slot `n`,
+  swapping the branch in as taking a slot does. A broken slot `n` is recreated in place,
+  as a placement recreates one. Where slot `n` no longer exists — after `onevcs pool
+  prune`, say — it is cut again at the same path, provided the request's pool is at least
+  `n` and fewer than that many slots stand.
+- **A run root.** Where it worked in a run root under the identity's `runs/`, the new
+  session's run root is cut at that same path, with its own clone, as a fresh run root is
+  cut. `session close` removes a run root's worktree and leaves its clone for reclamation,
+  so the path may still hold the earlier session's own leftover. That leftover is replaced
+  by the new session's clone and worktree only where no open record names it, nothing
+  holds its occupancy lease, and its clone carries no branch the request's execution
+  checkout does not reach; `gate-logs/` stays, because `push` events name what is in it.
+  Anything that fails a check is occupied.
+- **Reaped as any session's is.** The new record names that directory as its own run
+  root, so `session close`, `onevcs sweep` and every other reaping return the slot or
+  remove the run root exactly as for any other session. The stored session record's
+  shape is unchanged: the directory is the record's existing `run_root` and `slot`.
+
+**Declined, with the reason.** Where the directory cannot be reused, the session is placed
+exactly as a request naming no earlier session is, and `worktree_reuse` is `Declined` with
+a reason naming the cause: no record of the named session on this host (or one this host
+cannot read); a session of another identity; the named session still open; a slot bound
+to a lender other than the request's execution checkout; a run-root path something else
+occupies; a slot the identity's pool no longer admits, which includes a request whose pool
+is `0`; or, for a run root on a pooled identity, an overflow that admits no run root now.
+A pinned branch an open session holds is resumed as before, and the reuse is declined
+naming that session.
+
+**A slot another session holds is waited for, not declined.** Where slot `n` is held by an
+open session — or by a live maintenance run — `workspace_capacity` over the same request
+answers `admitted: false` and `admits: 0`, whatever else the identity has free, and
+`waiting_on` names the open session holding it (`None` for a maintenance run). `session
+open` refuses that request with `Error::PoolExhausted`, exit `4`, its reason leading with
+the slot and its holder before naming every holder as that refusal always does. That is
+how both already report an identity with nothing left, so a caller holding a node on
+`admitted: false` holds this one too until the slot frees. `waiting_on` is what such a
+hold reports, never a further input to whether it holds.
+
+```json
+{"outcome": "reused", "session": "s-0123456789ab", "worktree": "/abs/pool/1/worktree"}
+{"outcome": "declined", "session": "s-0123456789ab", "reason": "session \"s-0123456789ab\" is still open in /abs/pool/1/worktree; its directory is reused only once it is closed"}
+```
+
+`Session` gains `worktree_reuse` and `SessionRequest` and `WorkspaceCapacity` a field each;
+none is `#[non_exhaustive]`, so a consumer building one with a struct literal adds the field
+— the break this release declares. `onevcs-testing`'s `Repository` keeps no directories
+between sessions, so it answers every `worktree_of` with `Declined`.
+
+Event kinds added: none.
+
+`session-opened` carries `worktree_reuse`, the same object, where the request named an
+earlier session.
 
 ## Prepared direct operation progress (#388)
 

@@ -275,6 +275,7 @@ fn assemble_in(
         mut stream,
         conflict,
         cut,
+        ..
     } = opening;
     let worktree = record.worktree.clone();
     let clone = record.clone.clone();
@@ -544,6 +545,7 @@ fn open(registry: &Registry, request: &StackBaseRequest) -> Result<Opening> {
             labels: request.labels.clone(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         },
         BaseMerge::Leave,
     )

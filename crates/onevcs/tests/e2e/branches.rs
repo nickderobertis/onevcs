@@ -598,6 +598,7 @@ fn a_branches_file_this_build_will_not_read_is_refused_naming_it() {
 /// care about left unasked.
 fn request(branch: Option<&str>, name: Option<&str>, prefix: Option<&str>) -> SessionRequest {
     SessionRequest {
+        worktree_of: None,
         repo: "project".to_owned(),
         branch: branch.map(str::to_owned),
         branch_name: name.map(str::to_owned),

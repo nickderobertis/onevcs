@@ -2304,6 +2304,7 @@ fn the_declared_structs_have_exactly_the_declared_fields() {
         base: "main".to_owned(),
     };
     let session = Session {
+        worktree_reuse: None,
         token: SessionToken("s-7f3a".to_owned()),
         worktree: PathBuf::from("/run/onevcs/s-7f3a/worktree"),
         branch: "feature".to_owned(),
@@ -2365,6 +2366,7 @@ fn the_declared_implementations_satisfy_the_declared_traits() {
     // The values every method signature names are constructible from outside the
     // crate, which is what makes the seam usable by a second implementation.
     let session = Session {
+        worktree_reuse: None,
         token: SessionToken("s-7f3a".to_owned()),
         worktree: PathBuf::from("/run/onevcs/s-7f3a/worktree"),
         branch: "feature".to_owned(),
@@ -2372,6 +2374,7 @@ fn the_declared_implementations_satisfy_the_declared_traits() {
         conflict: None,
     };
     let request = SessionRequest {
+        worktree_of: None,
         repo: "nickderobertis/onevcs".to_owned(),
         branch: None,
         branch_name: None,
@@ -2767,6 +2770,7 @@ fn the_reported_shapes_serialize_the_way_a_json_consumer_reads_them() {
     );
     assert_eq!(
         serde_json::to_value(SessionRequest {
+            worktree_of: None,
             repo: "onevcs".to_owned(),
             branch: Some("feature".to_owned()),
             branch_name: None,
@@ -3290,6 +3294,7 @@ fn the_amendment_declares_the_types_the_widened_seam_gained() {
     // drifting from what was built.
     let record = SessionRecord {
         session: Session {
+            worktree_reuse: None,
             token: SessionToken("s-7f3a".to_owned()),
             worktree: PathBuf::from("/run/onevcs/s-7f3a/worktree"),
             branch: "feature".to_owned(),
@@ -7855,6 +7860,7 @@ fn the_amendment_declares_the_pool_surface_it_added() {
     // Built from outside the crate with every field named, which is the half a
     // compiler checks; the amendment is then held to declaring each of them.
     let capacity = WorkspaceCapacity {
+        waiting_on: None,
         identity: "github.com/nickderobertis/onevcs".to_owned(),
         pool: 2,
         slots: 2,
@@ -7898,6 +7904,7 @@ fn the_amendment_declares_the_pool_surface_it_added() {
         kept: vec![(1, "session s-1 is working in it".to_owned())],
     };
     let request = SessionRequest {
+        worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
         branch_name: None,
@@ -8712,6 +8719,7 @@ fn the_two_new_request_fields_are_omitted_when_a_caller_names_neither() {
     // a request that names neither is byte for byte the object it always was.
     assert_eq!(
         serde_json::to_value(SessionRequest {
+            worktree_of: None,
             repo: "onevcs".to_owned(),
             branch: None,
             branch_name: None,
@@ -8729,6 +8737,7 @@ fn the_two_new_request_fields_are_omitted_when_a_caller_names_neither() {
     );
     // And both are carried when they are named, under the keys the amendment spells.
     let named = serde_json::to_value(SessionRequest {
+        worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
         branch_name: Some("ENG-123/aio-adopt-op".to_owned()),
@@ -8830,6 +8839,7 @@ fn the_conflicted_open_fixture_reads_as_a_session_and_round_trips() {
 #[test]
 fn refusing_conflicts_is_omitted_from_a_request_that_does_not_ask_for_it() {
     let request = |refuse_conflicts| SessionRequest {
+        worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
         branch_name: None,
@@ -8887,6 +8897,7 @@ fn the_caller_merges_base_amendment_declares_its_field_and_omits_it_when_unasked
         "the amendment no longer declares the field: {declarations}"
     );
     let request = |caller_merges_base| SessionRequest {
+        worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
         branch_name: None,
@@ -11450,4 +11461,80 @@ fn the_repository_declared_policy_amendment_states_the_surface_the_crate_has() {
             "RulesCheck must declare {spelled}"
         );
     }
+}
+
+#[test]
+fn the_worktree_reuse_amendment_declares_its_fields_and_spells_both_outcomes_as_serde_does() {
+    let declarations = amendment_declaring("pub enum WorktreeReuse");
+    for field in [
+        "SessionRequest     pub worktree_of: Option<SessionToken>",
+        "Session            pub worktree_reuse: Option<WorktreeReuse>",
+        "WorkspaceCapacity  pub waiting_on: Option<SessionToken>",
+        "Reused { session: SessionToken, worktree: PathBuf }",
+        "Declined { session: SessionToken, reason: String }",
+    ] {
+        assert!(
+            declarations.contains(field),
+            "the amendment no longer declares {field:?}: {declarations}"
+        );
+    }
+    // The two outcomes as the amendment spells them read back as the type and are
+    // written back byte for byte.
+    let fixture = amendment_block_declaring("json", "\"outcome\": \"reused\"");
+    let lines: Vec<&str> = fixture.lines().collect();
+    assert_eq!(lines.len(), 2, "one line per outcome: {fixture}");
+    let reused: onevcs::WorktreeReuse =
+        serde_json::from_str(lines[0]).expect("the reused fixture reads");
+    assert!(matches!(reused, onevcs::WorktreeReuse::Reused { .. }));
+    let declined: onevcs::WorktreeReuse =
+        serde_json::from_str(lines[1]).expect("the declined fixture reads");
+    assert!(matches!(declined, onevcs::WorktreeReuse::Declined { .. }));
+    for (line, value) in lines.iter().zip([&reused, &declined]) {
+        assert_eq!(
+            serde_json::to_value(value).expect("serializes"),
+            serde_json::from_str::<Value>(line).expect("JSON")
+        );
+    }
+    // Unset, each field is omitted, so the objects are what they always were; set, it
+    // round-trips.
+    let request = |worktree_of: Option<SessionToken>| SessionRequest {
+        repo: "onevcs".to_owned(),
+        branch: None,
+        branch_name: None,
+        branch_prefix: None,
+        base: None,
+        execution_checkout: None,
+        pool: None,
+        overflow: None,
+        labels: Default::default(),
+        refuse_conflicts: false,
+        caller_merges_base: false,
+        worktree_of,
+    };
+    assert_eq!(
+        serde_json::to_value(request(None)).expect("a session request serializes"),
+        json!({"repo": "onevcs", "branch": null, "base": null, "execution_checkout": null})
+    );
+    let asked = serde_json::to_value(request(Some(SessionToken("s-0123456789ab".into()))))
+        .expect("a session request serializes");
+    assert_eq!(asked["worktree_of"], json!("s-0123456789ab"));
+    let round: SessionRequest = serde_json::from_value(asked).expect("it reads back");
+    assert_eq!(
+        round.worktree_of,
+        Some(SessionToken("s-0123456789ab".into()))
+    );
+    let session = |worktree_reuse| Session {
+        token: SessionToken("s-0123456789ab".into()),
+        worktree: PathBuf::from("/abs/worktree"),
+        branch: "feature".into(),
+        base: "main".into(),
+        conflict: None,
+        worktree_reuse,
+    };
+    let unasked = serde_json::to_value(session(None)).expect("a session serializes");
+    assert!(unasked.get("worktree_reuse").is_none(), "{unasked}");
+    let carried = serde_json::to_value(session(Some(declined.clone()))).expect("serializes");
+    assert_eq!(carried["worktree_reuse"]["outcome"], json!("declined"));
+    let read: Session = serde_json::from_value(carried).expect("reads back");
+    assert_eq!(read.worktree_reuse, Some(declined));
 }

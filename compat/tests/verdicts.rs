@@ -110,6 +110,7 @@ fn worked(providers: &CurrentProviders<'_>, branch: &str, file: &str) {
             labels: Default::default(),
             refuse_conflicts: false,
             caller_merges_base: false,
+            worktree_of: None,
         })
         .expect("this build opens a session");
     commit(&session.worktree, file, &format!("{branch}\n"));

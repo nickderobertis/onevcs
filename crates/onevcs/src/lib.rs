@@ -210,7 +210,7 @@ pub use rules_apply::{rules_apply, RulesApplied, RulesApplyRequest};
 pub use session::{
     Detail, HeldBy, Holding, Lifecycle, LineChange, Liveness, NetNegative, OnOrigin, OpenConflict,
     PreservedBranch, Provenance, Recoverable, Scope, Selection, Session, SessionHolder,
-    SessionRecord, SessionRequest, SessionToken,
+    SessionRecord, SessionRequest, SessionToken, WorktreeReuse,
 };
 pub use stack_base::{StackBase, StackBaseOutcome, StackBaseRequest, StackParent};
 pub use standing_comment::{

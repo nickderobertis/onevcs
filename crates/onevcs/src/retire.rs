@@ -3881,6 +3881,7 @@ mod unknown_causes {
         providers
             .vcs
             .open_session(SessionRequest {
+                worktree_of: None,
                 repo: "project".to_owned(),
                 branch: Some(BRANCH.to_owned()),
                 branch_name: None,

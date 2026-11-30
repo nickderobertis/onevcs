@@ -867,7 +867,7 @@ fn a_slot_bound_to_another_lender_is_never_taken() {
 
 /// Make the execution checkout hold `branch` at a commit the session's copy does not
 /// carry, so the hand-back is refused and the branch is retained in the slot's clone.
-fn diverge_in_checkout(fixture: &Fixture, branch: &str) {
+pub fn diverge_in_checkout(fixture: &Fixture, branch: &str) {
     fixture
         .world
         .git(&fixture.checkout, &["checkout", "-q", "-b", branch, "main"]);
@@ -1606,6 +1606,7 @@ fn workspace_capacity_answers_every_field_and_agrees_with_what_open_then_does() 
     inhabit(&fixture.world);
     let ask = |branch: Option<&str>, pool: Option<u32>, overflow: Option<Bound>| {
         onevcs::workspace_capacity(&SessionRequest {
+            worktree_of: None,
             repo: "project".to_owned(),
             branch: branch.map(str::to_owned),
             branch_name: None,
@@ -1624,6 +1625,7 @@ fn workspace_capacity_answers_every_field_and_agrees_with_what_open_then_does() 
     assert_eq!(
         empty,
         onevcs::WorkspaceCapacity {
+            waiting_on: None,
             identity: empty.identity.clone(),
             pool: 2,
             slots: 0,
@@ -1727,6 +1729,7 @@ fn workspace_capacity_answers_every_field_and_agrees_with_what_open_then_does() 
 /// registered alias, or the identity's default where `None`.
 fn capacity_from(checkout: Option<&str>) -> onevcs::WorkspaceCapacity {
     onevcs::workspace_capacity(&SessionRequest {
+        worktree_of: None,
         repo: "project".to_owned(),
         branch: None,
         branch_name: None,
@@ -2082,6 +2085,7 @@ fn a_slot_the_next_open_sheds_is_not_counted_as_one_it_could_take() {
 /// where one is named.
 fn capacity_pinned(branch: &str, base: Option<&str>) -> onevcs::WorkspaceCapacity {
     onevcs::workspace_capacity(&SessionRequest {
+        worktree_of: None,
         repo: "project".to_owned(),
         branch: Some(branch.to_owned()),
         branch_name: None,

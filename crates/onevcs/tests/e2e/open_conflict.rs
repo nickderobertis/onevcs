@@ -380,6 +380,7 @@ fn the_seam_refuses_when_asked_to_and_hands_the_conflict_back_when_not() {
     let conflicted = Conflicted::new();
     inhabit(conflicted.world());
     let request = |refuse_conflicts| SessionRequest {
+        worktree_of: None,
         repo: "project".to_owned(),
         branch: Some(BRANCH.to_owned()),
         branch_name: None,
@@ -417,6 +418,7 @@ fn the_seam_refuses_to_preserve_a_session_whose_merge_is_unfinished() {
     inhabit(world);
     let session = Git
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "project".to_owned(),
             branch: Some(BRANCH.to_owned()),
             branch_name: None,

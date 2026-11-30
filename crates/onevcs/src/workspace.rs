@@ -42,6 +42,7 @@ use crate::remainder::Remainder;
 use crate::rules::BaseMerge as RulesBaseMerge;
 use crate::session::{
     Lifecycle, Liveness, OpenConflict, Session, SessionHolder, SessionRequest, SessionToken,
+    WorktreeReuse,
 };
 use crate::store::{self, Resolution};
 use crate::stream::Stream;
@@ -384,6 +385,7 @@ impl Record {
             branch: self.branch.to_string(),
             base: self.base.to_string(),
             conflict: None,
+            worktree_reuse: None,
         }
     }
 
@@ -394,8 +396,9 @@ impl Record {
 
     /// Whether the tree under this record's run root is still this session's to act on.
     ///
-    /// Always, for a session cut under `runs/`: nothing else is ever placed there. For
-    /// a session placed on a slot it is true while the record is open — an open record
+    /// For a session cut under `runs/`, until a later session's open reuses that run
+    /// root's path (`SessionRequest::worktree_of`): the open record that names it then
+    /// owns what is there. For a session placed on a slot it is true while the record is open — an open record
     /// is what holds a slot — and afterwards only until the slot is *returned* or
     /// taken: a publication closes the record and leaves the return to `session close`,
     /// so between the two the tree is still this session's, but a record that closed
@@ -410,7 +413,7 @@ impl Record {
     ///
     /// **The one-record form**, which reads that listing itself and only where the
     /// record cannot answer without one — `adopt` and `close` ask about the single
-    /// record they were handed, and a non-slot session answers from its own fields.
+    /// record they were handed, and an open session answers from its own fields.
     /// A scan over many records asks [`Record::tree_is_its_own_of`] instead, over one
     /// [`OpenRoots`] read before it starts.
     pub fn tree_is_its_own(&self) -> Result<bool> {
@@ -432,15 +435,19 @@ impl Record {
         if self.tree_is_always_its_own() {
             return true;
         }
+        // A closed run root's tree is its own until a later session's open reuses the
+        // path; a slot's, only while it still stands on this record's branch.
         !open.taken_from(&self.token, &self.run_root)
-            && self.worktree.is_dir()
-            && git::current_branch(&self.worktree).is_ok_and(|current| current == *self.branch)
+            && (self.slot.is_none()
+                || self.worktree.is_dir()
+                    && git::current_branch(&self.worktree)
+                        .is_ok_and(|current| current == *self.branch))
     }
 
-    /// Whether this record's tree is its own whatever any other record says: nothing
-    /// else is ever placed under `runs/`, and an open record is what holds a slot.
+    /// Whether this record's tree is its own whatever any other record says: an open
+    /// record is what holds its run root or its slot.
     fn tree_is_always_its_own(&self) -> bool {
-        self.slot.is_none() || self.state == Lifecycle::Open
+        self.state == Lifecycle::Open
     }
 }
 
@@ -1051,6 +1058,11 @@ pub(crate) fn checkouts_held(registry: &Registry, resolution: &Resolution) -> Re
         if record.identity != resolution.key || record.slot.is_some() || !record.run_root.is_dir() {
             continue;
         }
+        // A closed session whose clone is gone leaves nothing here to search, and its
+        // run root may be the one a reusing open (`worktree_of`) holds exclusively.
+        if record.state == Lifecycle::Closed && !record.clone.is_dir() {
+            continue;
+        }
         let lease = occupancy_identity(&record.run_root);
         let guard = match record.state {
             Lifecycle::Open => lock::try_shared(&lease)?,
@@ -1116,12 +1128,8 @@ pub(crate) fn identity_dir(identity: &str) -> Result<PathBuf> {
 ///
 /// Answers the conflicted merge the session opened with beside its record, where a
 /// continued branch conflicted with its base and the request did not refuse that.
-pub fn open(
-    registry: &Registry,
-    request: &SessionRequest,
-) -> Result<(Record, Stream, Option<OpenConflict>)> {
+pub fn open(registry: &Registry, request: &SessionRequest) -> Result<Opening> {
     open_with(registry, request, BaseMerge::Merge)
-        .map(|opening| (opening.record, opening.stream, opening.conflict))
 }
 
 /// What a continued branch's open does about the base it is merged with.
@@ -1147,6 +1155,19 @@ pub(crate) struct Opening {
     /// Whether the branch was cut fresh rather than continued or resumed: a name
     /// nothing on this host or its origin carried.
     pub cut: bool,
+    /// What became of the request's `worktree_of`, where it named one.
+    pub worktree_reuse: Option<WorktreeReuse>,
+}
+
+impl Opening {
+    /// The session as the contract's [`Session`] spells an opened one.
+    pub fn session(&self) -> Session {
+        Session {
+            conflict: self.conflict.clone(),
+            worktree_reuse: self.worktree_reuse.clone(),
+            ..self.record.session()
+        }
+    }
 }
 
 /// [`open`], with what a continued branch's open does about its base chosen by the
@@ -1233,11 +1254,27 @@ pub(crate) fn open_with(
     if let Some((held, lease)) = resumable(&resolution, pinned.as_ref(), &base, &execution)? {
         let (record, stream, conflict) =
             resume(registry, &resolution, &held, lease, &execution, request)?;
+        // A resumed session keeps the directory it already works in, which is never
+        // the earlier one's: that one is closed, and this one is open.
+        let worktree_reuse = request
+            .worktree_of
+            .clone()
+            .map(|session| WorktreeReuse::Declined {
+                reason: format!(
+                    "the branch {:?} is held by the open session {}, which this open resumes in \
+                 its own worktree {}",
+                    record.branch,
+                    record.token,
+                    record.worktree.display()
+                ),
+                session,
+            });
         return Ok(Opening {
             record,
             stream,
             conflict,
             cut: false,
+            worktree_reuse,
         });
     }
 
@@ -1269,6 +1306,25 @@ pub(crate) fn open_with(
     let runs = identity_root.join("runs");
     home::ensure_dir(&runs)?;
     reclaim(&resolution.key, &runs)?;
+    // Which directory the request's earlier session worked in, and — for a run root —
+    // that directory claimed now, after reclamation and before the continuation's
+    // search: the search leases every closed run clone it reads, the earlier one's
+    // among them, and its shared take would keep this exclusive one out.
+    let earlier = request
+        .worktree_of
+        .as_ref()
+        .map(|earlier| pool::earlier(&resolution, &identity_root, earlier));
+    let mut claimed: Option<(PathBuf, lock::Guard)> = None;
+    let earlier = match earlier {
+        Some(pool::Earlier::RunRoot { dir }) => match claim_run_root(&dir, &execution)? {
+            Ok(claim) => {
+                claimed = Some((dir.clone(), claim));
+                Some(pool::Earlier::RunRoot { dir })
+            }
+            Err(reason) => Some(pool::Earlier::Declined { reason }),
+        },
+        other => other,
+    };
 
     // Only for a pin: a generated name is this token's own and can stand for nothing
     // that already exists, and asking the question anyway would put a search of every
@@ -1291,22 +1347,69 @@ pub(crate) fn open_with(
             overflow: request.overflow,
         },
     )?;
-    let placement = match policy.configured || pool::pool_dir(&identity_root).is_dir() {
-        true => pool::place(&pool::Ask {
-            resolution: &resolution,
-            execution: &execution,
-            resolved: &policy,
-            pinned: request.branch.is_some().then_some(&branch),
-            identity_root: &identity_root,
-        })?,
-        false => pool::Placement::RunRoot { _serial: None },
+    let pooled = policy.configured || pool::pool_dir(&identity_root).is_dir();
+    let ask = pool::Ask {
+        resolution: &resolution,
+        execution: &execution,
+        resolved: &policy,
+        pinned: request.branch.is_some().then_some(&branch),
+        identity_root: &identity_root,
+    };
+    let ordinary = || -> Result<pool::Placement> {
+        match pooled {
+            true => pool::place(&ask),
+            false => Ok(pool::Placement::RunRoot { _serial: None }),
+        }
+    };
+    // The earlier session's directory where the request names one and it can be
+    // reused, and otherwise the placement a request naming none is given, with why.
+    let mut reuse_root: Option<(PathBuf, lock::Guard)> = None;
+    let (placement, declined) = match (request.worktree_of.as_ref(), earlier) {
+        (Some(_), Some(pool::Earlier::Declined { reason })) => (ordinary()?, Some(reason)),
+        (Some(earlier), Some(pool::Earlier::Slot { number })) => {
+            match pool::place_on(&ask, number, earlier)? {
+                Ok(placement) => (placement, None),
+                Err(reason) => (ordinary()?, Some(reason)),
+            }
+        }
+        (Some(_), Some(pool::Earlier::RunRoot { .. })) => {
+            let placed = match pooled {
+                true => pool::place_run_root(&ask)?,
+                false => Ok(pool::Placement::RunRoot { _serial: None }),
+            };
+            match placed {
+                Ok(placement) => {
+                    reuse_root = claimed.take();
+                    (placement, None)
+                }
+                Err(reason) => {
+                    drop(claimed.take());
+                    (ordinary()?, Some(reason))
+                }
+            }
+        }
+        _ => (ordinary()?, None),
     };
     let (run_root, slot, cut) = match &placement {
         pool::Placement::Slot {
             number, dir, cut, ..
         } => (dir.clone(), Some(*number), *cut),
-        pool::Placement::RunRoot { .. } => (runs.join(&token), None, pool::Cut::Fresh),
+        pool::Placement::RunRoot { .. } => (
+            reuse_root
+                .as_ref()
+                .map(|(dir, _)| dir.clone())
+                .unwrap_or_else(|| runs.join(&token)),
+            None,
+            pool::Cut::Fresh,
+        ),
     };
+    let worktree_reuse = request.worktree_of.clone().map(|session| match declined {
+        Some(reason) => WorktreeReuse::Declined { session, reason },
+        None => WorktreeReuse::Reused {
+            session,
+            worktree: run_root.join("worktree"),
+        },
+    });
     let created = cut.created();
     let clone = run_root.join("clone");
     let worktree = run_root.join("worktree");
@@ -1318,13 +1421,16 @@ pub(crate) fn open_with(
     // keeps every other placement, prune and shed off it for the same span — and an
     // exclusive take and a shared one on one file cannot be held together, so a slot
     // takes no second lease here.
-    let lease = match placement {
-        pool::Placement::RunRoot { .. } => Some(
+    // A reused run root is already held, exclusively, by the claim that made it this
+    // session's: that take is its lease for the rest of the open.
+    let lease = match (&placement, reuse_root) {
+        (pool::Placement::RunRoot { .. }, Some((_, claim))) => Some(claim),
+        (pool::Placement::RunRoot { .. }, None) => Some(
             lock::try_shared(&occupancy_identity(&run_root))?.ok_or_else(|| Error::Invalid {
                 reason: format!("the run root {} is already occupied", run_root.display()),
             })?,
         ),
-        pool::Placement::Slot { .. } => None,
+        (pool::Placement::Slot { .. }, _) => None,
     };
     home::ensure_dir(&run_root)?;
 
@@ -1449,6 +1555,11 @@ pub(crate) fn open_with(
         say_conflict(&record, conflict);
     }
     let mut payload = opened(&record, reuse, created, applied, conflict.as_ref());
+    // Written only where the request named an earlier session, so a request naming
+    // none writes the payload it always wrote.
+    if let Some(worktree_reuse) = &worktree_reuse {
+        payload.insert("worktree_reuse".to_owned(), json!(worktree_reuse));
+    }
     // Written only for a continuation whose base this open decided about, so a session
     // cut fresh writes the payload it always wrote.
     if let Some(decision) = &base_decision {
@@ -1464,7 +1575,74 @@ pub(crate) fn open_with(
         stream,
         conflict,
         cut: reuse == Reuse::Cut,
+        worktree_reuse,
     })
+}
+
+/// Claim the run root an earlier, closed session worked in, for this open to cut its
+/// own run root and clone at: the run root's occupancy lease, held exclusively, or why
+/// it cannot be.
+///
+/// The path is free, or it holds the earlier session's own leftover — `session close`
+/// removes the worktree and leaves the clone for reclamation — which is replaced
+/// where nothing works in it and its clone holds nothing its lender lacks. Anything
+/// else there is somebody's, and declined as occupied.
+fn claim_run_root(dir: &Path, lender: &Path) -> Result<std::result::Result<lock::Guard, String>> {
+    let occupied = |why: &str| {
+        format!(
+            "{} is occupied: {why}, so it is not the earlier session's to reuse",
+            dir.display()
+        )
+    };
+    if let Some(parent) = dir.parent() {
+        home::ensure_dir(parent)?;
+    }
+    // Exclusive, and only where no open record names the path — the proof reclamation
+    // removes a run root on — so nothing is working in what this open is about to
+    // make its own, and no second reuse can make it its own too.
+    let Some(claim) = abandoned(dir)? else {
+        return Ok(Err(occupied(
+            "a session or a process is working in the run root there",
+        )));
+    };
+    match std::fs::create_dir(dir) {
+        Ok(()) => return Ok(Ok(claim)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(error::at("create", dir)(e)),
+    }
+    // The earlier session's own leftover, which its close left for reclamation: its
+    // clone is replaced by this session's own, which loses nothing only where every
+    // branch it holds is one its lender reaches. Its preserved logs stay where the
+    // events that name them point.
+    let clone = dir.join("clone");
+    match pool::retained_branches(&clone, Some(lender)) {
+        Ok(retained) if retained.is_empty() => {}
+        Ok(retained) => {
+            return Ok(Err(occupied(&format!(
+                "its clone holds {retained:?}, which {} does not reach",
+                lender.display()
+            ))))
+        }
+        Err(refusal) => {
+            return Ok(Err(occupied(&format!(
+                "its clone could not be listed: {refusal}"
+            ))))
+        }
+    }
+    let _removing = crate::checkout_reads::try_closing(&clone)?;
+    for leftover in [dir.join("worktree"), clone.clone()] {
+        match std::fs::remove_dir_all(&leftover) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(error::at(
+                    "remove the earlier session's leftover",
+                    &leftover,
+                )(e))
+            }
+        }
+    }
+    Ok(Ok(claim))
 }
 
 /// The one line a session opened over a conflicted merge says on stderr, beside the
@@ -3665,6 +3843,7 @@ mod reclaim_race {
         Providers::real()
             .vcs
             .open_session(SessionRequest {
+                worktree_of: None,
                 repo: "project".to_owned(),
                 branch: None,
                 branch_name: None,
@@ -4165,6 +4344,7 @@ mod probe_reads {
     fn open_on(branch: Option<&str>, pool: u32) -> crate::Session {
         crate::Git
             .open_session(crate::SessionRequest {
+                worktree_of: None,
                 repo: "project".to_owned(),
                 branch: branch.map(str::to_owned),
                 branch_name: None,
