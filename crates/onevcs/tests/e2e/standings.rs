@@ -3968,3 +3968,34 @@ fn a_close_whose_reason_the_public_boundary_refuses_writes_nothing() {
     assert_eq!(world.change_request(1)["CLOSED"], "false");
     assert!(reviews.conversation_bodies(1).is_empty());
 }
+
+#[test]
+fn an_open_change_request_whose_branch_is_already_gone_is_closed_saying_why() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    stack.branch("feature/gone", "main", "gone.txt");
+    let number = stack.open("feature/gone", "main", true);
+    stack.reviews.pull(1);
+    // Somebody deleted the branch everywhere already; the change request stays open.
+    world.git(
+        &stack.checkout,
+        &["push", "-q", "origin", "--delete", "feature/gone"],
+    );
+    world.git(&stack.checkout, &["branch", "-q", "-D", "feature/gone"]);
+    let answered = succeeded(&close(world, number, "withdrawn by the plan"));
+    assert_eq!(answered["outcome"], "closed");
+    assert_eq!(answered["branch_removal"], "already-gone");
+    assert_eq!(world.change_request(number)["CLOSED"], "true");
+    assert_eq!(
+        stack.reviews.conversation_bodies(1),
+        vec!["withdrawn by the plan".to_owned()]
+    );
+    assert_eq!(
+        kinds(&change_events(world, number), "change-closed").len(),
+        1
+    );
+    assert!(
+        retirements_of(world, "feature/gone").is_empty(),
+        "nothing deleted"
+    );
+}

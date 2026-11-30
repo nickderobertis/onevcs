@@ -1024,6 +1024,7 @@ pub fn close_change(providers: &Providers<'_>, request: &CloseRequest) -> Result
     let deletes = match crate::retire::discard_closed_head(
         providers.hosting,
         &repository.key,
+        &url,
         &branch,
         true,
     )? {
@@ -1088,6 +1089,7 @@ pub fn close_change(providers: &Providers<'_>, request: &CloseRequest) -> Result
             match crate::retire::discard_closed_head(
                 providers.hosting,
                 &repository.key,
+                &url,
                 &branch,
                 false,
             )? {
