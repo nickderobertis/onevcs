@@ -364,6 +364,7 @@ fn all_event_kinds() -> Vec<EventKind> {
         EventKind::ChangeStandingsRead,
         EventKind::ChangeRetargeted,
         EventKind::ChangeReopened,
+        EventKind::ChangeClosed,
         EventKind::BaseMerge,
         EventKind::MergeArmed,
         EventKind::PublicationResumed,
@@ -407,6 +408,7 @@ fn all_event_kinds() -> Vec<EventKind> {
             | EventKind::ChangeStandingsRead
             | EventKind::ChangeRetargeted
             | EventKind::ChangeReopened
+            | EventKind::ChangeClosed
             | EventKind::BaseMerge
             | EventKind::BaseArrived
             | EventKind::MergeArmed
@@ -3850,6 +3852,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ("change follow-checks", operation!(onevcs::follow_checks)),
         ("change retarget", operation!(onevcs::retarget_change)),
         ("change reopen", operation!(onevcs::reopen_change)),
+        ("change close", operation!(onevcs::close_change)),
         ("change ready", operation!(onevcs::ready_change)),
         ("preserve", operation!(onevcs::preserve)),
         ("stack-base", operation!(onevcs::assemble_stack_base)),
@@ -11537,4 +11540,50 @@ fn the_worktree_reuse_amendment_declares_its_fields_and_spells_both_outcomes_as_
     assert_eq!(carried["worktree_reuse"]["outcome"], json!("declined"));
     let read: Session = serde_json::from_value(carried).expect("reads back");
     assert_eq!(read.worktree_reuse, Some(declined));
+}
+
+#[test]
+fn the_close_amendment_declares_its_surface_and_spells_closed_as_serde_does() {
+    let declarations = amendment_declaring("pub struct CloseRequest");
+    for declared in [
+        "pub fn close_change(providers: &Providers, request: &CloseRequest) -> Result<Closed>;",
+        "fn close_change(&self, change: &ChangeId, comment: &str) -> Result<ReadCost>;",
+        "pub enum CloseOutcome { Closed, AlreadyClosed }",
+        "pub enum BranchRemoval { Deleted, AlreadyGone }",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the amendment no longer declares {declared:?}: {declarations}"
+        );
+    }
+    let fixture = amendment_block_declaring("json", "\"branch_removal\": \"deleted\"");
+    let closed: onevcs::Closed = serde_json::from_str(&fixture).expect("the fixture reads");
+    assert_eq!(closed.outcome, onevcs::CloseOutcome::Closed);
+    assert_eq!(closed.branch_removal, onevcs::BranchRemoval::Deleted);
+    assert_eq!(
+        serde_json::to_value(&closed).expect("serializes"),
+        serde_json::from_str::<Value>(&fixture).expect("JSON"),
+        "written back as the amendment spells it"
+    );
+    for (outcome, word) in [
+        (onevcs::CloseOutcome::Closed, "closed"),
+        (onevcs::CloseOutcome::AlreadyClosed, "already-closed"),
+    ] {
+        assert_eq!(serde_json::to_value(outcome).expect("serializes"), word);
+    }
+    for (removal, word) in [
+        (onevcs::BranchRemoval::Deleted, "deleted"),
+        (onevcs::BranchRemoval::AlreadyGone, "already-gone"),
+    ] {
+        assert_eq!(serde_json::to_value(removal).expect("serializes"), word);
+    }
+    let usage = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs change close "))
+        .expect("the amendment spells the `change close` usage");
+    assert_eq!(
+        spelled_flags(&usage),
+        parser_flags(&["change", "close"]),
+        "the amendment's `change close` usage and the parser disagree about its flags"
+    );
 }

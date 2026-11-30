@@ -3524,3 +3524,291 @@ fn a_head_carrying_more_checks_than_one_read_returns_is_refused_rather_than_read
     refused(&follow_output(&stack, &change, true), 2, says);
     refused(&holdup_output(world, true), 2, says);
 }
+
+/// `onevcs change close <URL> --reason <TEXT> --json`.
+fn close(world: &World, number: usize, reason: &str) -> Output {
+    world
+        .onevcs()
+        .args([
+            "change",
+            "close",
+            &url(number),
+            "--reason",
+            reason,
+            "--json",
+        ])
+        .output()
+        .expect("the binary runs")
+}
+
+/// Whether `repo` holds a local branch `name`.
+fn holds_branch(world: &World, repo: &Path, name: &str) -> bool {
+    world
+        .git_raw(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{name}"),
+            ],
+        )
+        .status
+        .success()
+}
+
+/// The `branch-retired` records this host wrote for `branch`, from every stream.
+fn retirements_of(world: &World, branch: &str) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(world.home().join("streams")) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".ndjson").map(str::to_owned)
+        })
+        .flat_map(|token| world.events(&token))
+        .filter(|event| event["kind"] == "branch-retired" && event["payload"]["branch"] == branch)
+        .collect()
+}
+
+#[test]
+fn a_withdrawn_draft_is_closed_saying_why_and_its_branch_deleted_everywhere_this_host_holds_it() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    const BRANCH: &str = "feature/withdrawn";
+    stack.branch(BRANCH, "main", "withdrawn.txt");
+    let number = stack.open(BRANCH, "main", true);
+    stack
+        .reviews
+        .pull(u64::try_from(number).expect("a small number"));
+    // A second registered checkout of the identity, holding its own copy.
+    let second = world.clone_of(&stack.origin, "second");
+    register(world, &second, SLUG);
+    world.git(&second, &["branch", BRANCH, &format!("origin/{BRANCH}")]);
+    // And an idle pool slot holding a copy the hand-back could not give the checkout,
+    // because the checkout's own copy moved on meanwhile.
+    crate::pool::configure_workspaces(world, crate::pool::sized(1, "0"));
+    let (token, slot_tree) = stack.session(BRANCH);
+    world.commit_file(&slot_tree, "slot.txt", "slot\n", "feat: work in the slot");
+    world.git(&stack.checkout, &["checkout", "-q", BRANCH]);
+    world.commit_file(&stack.checkout, "checkout.txt", "here\n", "feat: work here");
+    world.git(&stack.checkout, &["checkout", "-q", "main"]);
+    let closed_session = world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    let _ = closed_session;
+    let slot_clone = slot_tree.parent().expect("the slot").join("clone");
+    assert!(
+        holds_branch(world, &slot_clone, BRANCH),
+        "the slot retains it"
+    );
+    assert!(holds_branch(world, &stack.checkout, BRANCH));
+    assert!(holds_branch(world, &second, BRANCH));
+    assert!(stack
+        .origin_refs()
+        .contains(&format!("refs/heads/{BRANCH} ")));
+
+    let before = world.ledger().len();
+    let reason = "The plan withdrew this node; its work is not wanted.";
+    let answered = succeeded(&close(world, number, reason));
+    assert_eq!(answered["change"], url(number));
+    assert_eq!(answered["outcome"], "closed");
+    assert_eq!(answered["branch"], BRANCH);
+    assert_eq!(answered["branch_removal"], "deleted");
+    assert_eq!(world.change_request(number)["CLOSED"], "true");
+    assert_eq!(
+        stack
+            .reviews
+            .conversation_bodies(u64::try_from(number).expect("a small number")),
+        vec![reason.to_owned()],
+        "one comment carrying the reason"
+    );
+    let calls = since(world, before);
+    let written: Vec<&str> = writes(&calls)
+        .iter()
+        .map(|entry| entry["method"].as_str().expect("a method"))
+        .collect();
+    assert_eq!(
+        written,
+        vec![
+            format!("api POST repos/{SLUG}/issues/{number}/comments"),
+            format!("api PATCH repos/{SLUG}/pulls/{number}"),
+        ],
+        "one comment, then one state PATCH"
+    );
+    assert!(!stack
+        .origin_refs()
+        .contains(&format!("refs/heads/{BRANCH} ")));
+    assert!(!holds_branch(world, &stack.checkout, BRANCH));
+    assert!(!holds_branch(world, &second, BRANCH));
+    assert!(!holds_branch(world, &slot_clone, BRANCH));
+    let pool = succeeded(
+        &world
+            .onevcs()
+            .args(["pool", "status", "stacked", "--json"])
+            .output()
+            .expect("the binary runs"),
+    );
+    assert_eq!(pool["slots"][0]["state"]["state"], "idle", "{pool}");
+    let recorded = kinds(&change_events(world, number), "change-closed");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0]["payload"],
+        json!({"change_url": url(number), "branch": BRANCH, "reason": reason})
+    );
+    let retired = retirements_of(world, BRANCH);
+    assert_eq!(retired.len(), 1, "the discard's own record: {retired:?}");
+    assert_eq!(retired[0]["payload"]["mode"], "discard", "{retired:?}");
+
+    // Again: already closed, already gone, and nothing written.
+    let events = change_events(world, number).len();
+    let again_from = world.ledger().len();
+    let again = succeeded(&close(world, number, reason));
+    assert_eq!(again["outcome"], "already-closed");
+    assert_eq!(again["branch_removal"], "already-gone");
+    assert!(writes(&since(world, again_from)).is_empty(), "no write");
+    assert_eq!(change_events(world, number).len(), events, "no event");
+    assert_eq!(
+        stack
+            .reviews
+            .conversation_bodies(u64::try_from(number).expect("a small number"))
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_close_of_a_change_request_already_closed_finishes_by_deleting_the_branch_this_host_holds() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    const BRANCH: &str = "feature/half-closed";
+    stack.branch(BRANCH, "main", "half.txt");
+    let number = stack.open(BRANCH, "main", true);
+    stack
+        .reviews
+        .pull(u64::try_from(number).expect("a small number"));
+    // Closed on the host, as an interrupted close or a person leaves it.
+    world.close_change_request(number);
+    let before = world.ledger().len();
+    let answered = succeeded(&close(world, number, "withdrawn"));
+    assert_eq!(answered["outcome"], "already-closed");
+    assert_eq!(answered["branch_removal"], "deleted");
+    assert!(writes(&since(world, before)).is_empty(), "nothing posted");
+    assert!(stack
+        .reviews
+        .conversation_bodies(u64::try_from(number).expect("a small number"))
+        .is_empty());
+    assert!(!stack
+        .origin_refs()
+        .contains(&format!("refs/heads/{BRANCH} ")));
+    assert!(!holds_branch(world, &stack.checkout, BRANCH));
+    assert!(kinds(&change_events(world, number), "change-closed").is_empty());
+}
+
+#[test]
+fn a_close_of_a_merged_change_request_with_a_blank_reason_or_over_a_held_branch_writes_nothing() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    let nothing_written = |number: usize, branch: &str, from: usize| {
+        assert!(
+            writes(&since(world, from)).is_empty(),
+            "no write to the host"
+        );
+        assert!(stack
+            .origin_refs()
+            .contains(&format!("refs/heads/{branch} ")));
+        assert!(holds_branch(world, &stack.checkout, branch));
+        assert!(kinds(&change_events(world, number), "change-closed").is_empty());
+        assert!(retirements_of(world, branch).is_empty());
+    };
+
+    stack.branch("feature/merged", "main", "merged.txt");
+    let merged = stack.open("feature/merged", "main", false);
+    world.person_merges(merged, PersonMerge::Squash, MERGED_AT, HeadAfter::Kept);
+    let from = world.ledger().len();
+    refused(&close(world, merged, "withdrawn"), 2, "has merged");
+    nothing_written(merged, "feature/merged", from);
+
+    stack.branch("feature/blank", "main", "blank.txt");
+    let blank = stack.open("feature/blank", "main", true);
+    let from = world.ledger().len();
+    refused(&close(world, blank, "   "), 2, "is blank");
+    nothing_written(blank, "feature/blank", from);
+    assert_eq!(world.change_request(blank)["CLOSED"], "false");
+
+    stack.branch("feature/held", "main", "held.txt");
+    let held = stack.open("feature/held", "main", true);
+    let (token, _) = stack.session("feature/held");
+    let from = world.ledger().len();
+    refused(
+        &close(world, held, "withdrawn"),
+        2,
+        &format!("held by the open session {token}"),
+    );
+    nothing_written(held, "feature/held", from);
+    assert_eq!(world.change_request(held)["CLOSED"], "false");
+    world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+
+    // Checked out in a registered checkout: the deletion keeps it for that, so the
+    // close refuses before writing anything.
+    stack.branch("feature/checked-out", "main", "out.txt");
+    let out = stack.open("feature/checked-out", "main", true);
+    world.git(&stack.checkout, &["checkout", "-q", "feature/checked-out"]);
+    let from = world.ledger().len();
+    refused(&close(world, out, "withdrawn"), 2, "checked-out");
+    nothing_written(out, "feature/checked-out", from);
+    world.git(&stack.checkout, &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn a_draft_this_hosts_publication_opened_is_closed_and_its_branch_deleted() {
+    // The draft the engine withdraws is one its own session published, so the deletion
+    // asks the host about that change request — open before the close, closed after
+    // it — and neither answer keeps the branch from a close.
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    const BRANCH: &str = "feature/published";
+    let (token, tree) = stack.session(BRANCH);
+    world.commit_file(
+        &tree,
+        "published.txt",
+        "published\n",
+        "feat: a published draft",
+    );
+    world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    let number = 1;
+    stack.reviews.pull(1);
+    assert_eq!(world.change_request(number)["PR_HEAD"], BRANCH);
+    assert!(stack
+        .origin_refs()
+        .contains(&format!("refs/heads/{BRANCH} ")));
+
+    let answered = succeeded(&close(world, number, "withdrawn by the plan"));
+    assert_eq!(answered["outcome"], "closed");
+    assert_eq!(answered["branch_removal"], "deleted");
+    assert_eq!(world.change_request(number)["CLOSED"], "true");
+    assert!(!stack
+        .origin_refs()
+        .contains(&format!("refs/heads/{BRANCH} ")));
+    assert!(!holds_branch(world, &stack.checkout, BRANCH));
+    let retired = retirements_of(world, BRANCH);
+    assert_eq!(retired.len(), 1, "{retired:?}");
+    assert_eq!(retired[0]["payload"]["mode"], "discard");
+}

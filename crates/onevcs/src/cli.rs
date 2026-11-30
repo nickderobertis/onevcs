@@ -823,6 +823,9 @@ pub enum ChangeCommand {
     Retarget(ChangeRetargetArgs),
     /// Restore a closed change request's deleted base and reopen it as the draft it was.
     Reopen(ChangeReopenArgs),
+    /// Close a change request saying why, and delete its head branch from the origin
+    /// and from everywhere this host holds it.
+    Close(ChangeCloseArgs),
 }
 
 /// Arguments for `onevcs change standings`.
@@ -911,6 +914,26 @@ pub struct ChangeReopenArgs {
     #[arg(long, value_name = "R")]
     pub repo: Option<String>,
     /// Report what the reopen did as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `onevcs change close`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct ChangeCloseArgs {
+    /// The change request, by URL.
+    // llmlint: ignore[invalid_states_unrepresentable] typed text, parsed into a `Url` in
+    // `app::change_url`, where the refusal names what the operator typed.
+    #[arg(value_name = "URL")]
+    pub change: String,
+    /// Why it is closed, posted on it as one conversation comment. Never blank.
+    #[arg(long, value_name = "TEXT")]
+    pub reason: String,
+    /// The repository: its identity, or a registered checkout's path. Omitted, the one
+    /// the URL names.
+    #[arg(long, value_name = "R")]
+    pub repo: Option<String>,
+    /// Report what the close did as JSON.
     #[arg(long)]
     pub json: bool,
 }

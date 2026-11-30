@@ -829,6 +829,17 @@ impl ReviewHost {
     }
 
     /// How many comments of any kind pull request `number` carries.
+    /// The bodies of the conversation comments on change request `number`, oldest first.
+    pub fn conversation_bodies(&self, number: u64) -> Vec<String> {
+        let model = self.model();
+        model.pulls.get(&number).map_or(Vec::new(), |pull| {
+            pull.conversation
+                .iter()
+                .map(|comment| comment.body.clone())
+                .collect()
+        })
+    }
+
     pub fn count(&self, number: u64) -> usize {
         let model = self.model();
         model.pulls.get(&number).map_or(0, |pull| {

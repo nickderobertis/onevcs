@@ -613,6 +613,7 @@ pub(crate) const LEDGER_METHODS: &[&str] = &[
     "change_description",
     "change_standings",
     "check_log",
+    "close_change",
     "describe_change",
     "find_changes",
     "follow_checks",

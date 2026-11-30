@@ -13,18 +13,18 @@ use crate::boundary::InspectRequest;
 use crate::change::{ChangeDescription, SessionChange};
 use crate::cli::{
     ArtifactCommand, BoundaryCheckArgs, BoundaryCommand, BoundaryInspectArgs, BoundarySanitizeArgs,
-    BoundarySchemaArgs, BoundaryTermsArgs, ChangeCommand, ChangeCommentsArgs, ChangeDescribeArgs,
-    ChangeFollowChecksArgs, ChangeReadyArgs, ChangeReopenArgs, ChangeReplyArgs, ChangeRetargetArgs,
-    ChangeShowArgs, ChangeStandingsArgs, Command, EventsArgs, ExportArgs, HostChangeChecksArgs,
-    HostCommand, HostCommitRunsArgs, HostReleaseChangesArgs, HostRunJobsArgs, HostSchemaArgs,
-    ImportArgs, IntegrateArgs, PoolCommand, PoolMaintainArgs, PoolPruneArgs, PoolStatusArgs,
-    PreserveArgs, PublishArgs, PublishBranchArgs, ReclaimArgs, RecoverArgs, RecoverableArgs,
-    RegisterArgs, ReleaseAcknowledgeArgs, ReleaseCheckAdoptionArgs, ReleaseCommand,
-    ReleaseDeclarationArgs, ReleaseDiscoverArgs, ReleaseHoldupArgs, ReleaseLatestArgs,
-    ReleaseStatusArgs, ReleaseTargetsArgs, ReposArgs, ResolveArgs, RetireArgs, RetireFinishedArgs,
-    RulesApplyArgs, RulesCheckArgs, RulesCommand, SessionCommand, SessionHoldersArgs,
-    SessionOpenArgs, SessionTokenArgs, StackBaseArgs, StandingCommentCommand, StatusArgs,
-    SupersedeArgs, SweepArgs, SweepFormat, SyncArgs,
+    BoundarySchemaArgs, BoundaryTermsArgs, ChangeCloseArgs, ChangeCommand, ChangeCommentsArgs,
+    ChangeDescribeArgs, ChangeFollowChecksArgs, ChangeReadyArgs, ChangeReopenArgs, ChangeReplyArgs,
+    ChangeRetargetArgs, ChangeShowArgs, ChangeStandingsArgs, Command, EventsArgs, ExportArgs,
+    HostChangeChecksArgs, HostCommand, HostCommitRunsArgs, HostReleaseChangesArgs, HostRunJobsArgs,
+    HostSchemaArgs, ImportArgs, IntegrateArgs, PoolCommand, PoolMaintainArgs, PoolPruneArgs,
+    PoolStatusArgs, PreserveArgs, PublishArgs, PublishBranchArgs, ReclaimArgs, RecoverArgs,
+    RecoverableArgs, RegisterArgs, ReleaseAcknowledgeArgs, ReleaseCheckAdoptionArgs,
+    ReleaseCommand, ReleaseDeclarationArgs, ReleaseDiscoverArgs, ReleaseHoldupArgs,
+    ReleaseLatestArgs, ReleaseStatusArgs, ReleaseTargetsArgs, ReposArgs, ResolveArgs, RetireArgs,
+    RetireFinishedArgs, RulesApplyArgs, RulesCheckArgs, RulesCommand, SessionCommand,
+    SessionHoldersArgs, SessionOpenArgs, SessionTokenArgs, StackBaseArgs, StandingCommentCommand,
+    StatusArgs, SupersedeArgs, SweepArgs, SweepFormat, SyncArgs,
 };
 use crate::declaration::{RegistryId, RepositoryPath};
 use crate::error::{self, Error, Result};
@@ -109,6 +109,7 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             ChangeCommand::FollowChecks(args) => change_follow_checks(args, providers),
             ChangeCommand::Retarget(args) => change_retarget(args, providers),
             ChangeCommand::Reopen(args) => change_reopen(args, providers),
+            ChangeCommand::Close(args) => change_close(args, providers),
         },
         Command::Preserve(args) => preserve_branch(args),
         Command::StackBase(args) => stack_base(args, providers),
@@ -1676,6 +1677,40 @@ fn change_reopen(args: &ChangeReopenArgs, providers: &Providers<'_>) -> Result<u
     println!(
         "cost: {} graphql point(s), {} REST request(s)",
         reopened.cost.graphql_points, reopened.cost.rest_requests
+    );
+    Ok(0)
+}
+
+fn change_close(args: &ChangeCloseArgs, providers: &Providers<'_>) -> Result<u8> {
+    let change = change_url(&args.change)?;
+    let closed = crate::close_change(
+        providers,
+        &crate::CloseRequest {
+            repo: repository_of(args.repo.as_ref(), &change)?,
+            change,
+            reason: args.reason.clone(),
+        },
+    )?;
+    if args.json {
+        println!("{}", serde_json::to_string(&closed).map_err(serialization)?);
+        return Ok(0);
+    }
+    println!(
+        "{} {}; its branch {} {}",
+        closed.change,
+        match closed.outcome {
+            crate::CloseOutcome::Closed => "closed",
+            crate::CloseOutcome::AlreadyClosed => "was already closed",
+        },
+        closed.branch,
+        match closed.branch_removal {
+            crate::BranchRemoval::Deleted => "deleted from the origin and this host",
+            crate::BranchRemoval::AlreadyGone => "was already gone",
+        }
+    );
+    println!(
+        "cost: {} graphql point(s), {} REST request(s)",
+        closed.cost.graphql_points, closed.cost.rest_requests
     );
     Ok(0)
 }

@@ -92,6 +92,7 @@ pub fn significance(kind: EventKind, result: EmissionResult) -> Significance {
         | EventKind::ChangeStandingsRead
         | EventKind::ChangeRetargeted
         | EventKind::ChangeReopened
+        | EventKind::ChangeClosed
         | EventKind::BaseMerge
         | EventKind::MergeArmed
         | EventKind::PublicationResumed

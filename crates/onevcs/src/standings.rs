@@ -19,6 +19,8 @@
 //! - [`reopen_change`] restores the base branch a merged parent's deletion took away —
 //!   which closed the drafts based on it rather than retargeting them — and reopens
 //!   the change request as the draft it was.
+//! - [`close_change`] closes a change request nobody wants any more, saying why on it,
+//!   and deletes its head branch everywhere this host holds it.
 //!
 //! **The verdict is the watch's.** A standing's [`ChecksVerdict`] is decided by the
 //! classifier a publication's check watch applies to the same rollup
@@ -911,6 +913,215 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
     Ok(Reopened {
         change: url,
         restored_base: base,
+        cost,
+    })
+}
+
+/// An open change request to close, and why.
+// llmlint: ignore[invalid_states_unrepresentable] the contract declares these fields as
+// `ReopenRequest` declares its own; `close_change` holds the URL to `repo` and refuses a
+// blank `reason` before anything is read or written, and the reason is prose a person
+// reads, which no type narrows further.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseRequest {
+    /// The identity (normalized origin) or a registered checkout path.
+    pub repo: String,
+    /// The change request, by URL.
+    pub change: Url,
+    /// Why it is closed, posted on it as one conversation comment. Never blank.
+    pub reason: String,
+}
+
+/// What closing a change request did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Closed {
+    /// The change request, as the host addresses it.
+    pub change: Url,
+    /// Whether this call closed it.
+    pub outcome: CloseOutcome,
+    /// Its head branch.
+    pub branch: String,
+    /// Whether this call deleted that branch.
+    pub branch_removal: BranchRemoval,
+    /// What the host charged for the call, reads and writes together.
+    pub cost: ReadCost,
+}
+
+/// Whether a close closed the change request.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseOutcome {
+    /// It was open: the reason was posted and it was closed.
+    Closed,
+    /// It was closed already, and nothing was posted.
+    AlreadyClosed,
+}
+
+/// Whether a close deleted the change request's head branch.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BranchRemoval {
+    /// It was deleted from the origin and from everywhere this host held it.
+    Deleted,
+    /// Nothing on this host or its origin held it any more.
+    AlreadyGone,
+}
+
+/// Close an open change request saying why, and delete its head branch everywhere this
+/// host holds it.
+///
+/// The library form of `onevcs change close`. An open change request gets one
+/// conversation comment carrying `reason`, is closed, and records one `change-closed`
+/// event; its head branch is then deleted from the origin, from each registered
+/// checkout and from any pool slot holding it — which is returned — by the deletion
+/// `onevcs reclaim --discard` performs, leaving that deletion's own `branch-retired`.
+/// One already closed posts nothing, and a head branch this host still holds is deleted
+/// the same way, so an interrupted close finishes. The host keeps the closed change
+/// request's commits, which is where the work is recovered from.
+///
+/// Refused, with nothing written, for a merged change request, a blank `reason`, a head
+/// branch an open session holds, and a head branch that deletion would keep for any
+/// reason but its work being unmerged — all decided before the first write.
+pub fn close_change(providers: &Providers<'_>, request: &CloseRequest) -> Result<Closed> {
+    let repository = Repository::of(providers, &request.repo)?;
+    let id = repository.id(&request.change)?;
+    if request.reason.trim().is_empty() {
+        return Err(invalid(format!(
+            "a change request is closed saying why, and the reason given for {} is blank. \
+             Nothing was written",
+            request.change
+        )));
+    }
+    let mut cost = ReadCost::default();
+    let before = repository.one(&id, "", &mut cost)?;
+    let url = before.url.clone();
+    let open = match &before.state {
+        ChangeState::Open => true,
+        ChangeState::Merged { into, .. } => {
+            return Err(invalid(format!(
+                "{url} has merged into {into:?}, so there is nothing to close and its branch \
+                 is landed work. Nothing was written"
+            )))
+        }
+        ChangeState::Closed { .. } => false,
+    };
+    let branch = branch_name(&before.head_branch, "the change request's head branch")?;
+    if let Some(holder) = crate::workspace::all()?.into_iter().find(|record| {
+        record.identity == repository.key
+            && *record.branch == *branch
+            && record.state == crate::session::Lifecycle::Open
+    }) {
+        return Err(invalid(format!(
+            "{url}'s head branch {branch:?} is held by the open session {} in {}; close that \
+             session first. Nothing was written",
+            holder.token,
+            holder.worktree.display()
+        )));
+    }
+    let deletes = match crate::retire::discard_closed_head(
+        providers.hosting,
+        &repository.key,
+        &branch,
+        true,
+    )? {
+        None => false,
+        Some(planned) if planned.outcome == crate::RetireOutcome::WouldRetire => true,
+        Some(planned) => {
+            let retirement = &planned.retirement;
+            return Err(invalid(format!(
+                "{url}'s head branch {branch:?} is kept as {}{}{}, which a close does not \
+                 delete. Nothing was written",
+                retirement.class.as_str(),
+                retirement
+                    .reason
+                    .map(|reason| format!(" ({})", reason.as_str()))
+                    .unwrap_or_default(),
+                retirement
+                    .cause
+                    .as_ref()
+                    .map(|cause| format!(": {cause}"))
+                    .unwrap_or_default(),
+            )));
+        }
+    };
+    let outcome = if open {
+        crate::boundary::evidence::guard_fields(
+            providers.hosting,
+            &repository.key,
+            &[(Surface::Body, request.reason.as_str())],
+            &TermScope::default(),
+        )?;
+        add(
+            &mut cost,
+            repository.host.close_change(&id, &request.reason)?,
+        );
+        let after = repository.one(&id, "", &mut cost)?;
+        if !matches!(after.state, ChangeState::Closed { .. }) {
+            return Err(invalid(format!(
+                "the host accepted closing {url} and still reports it {}; its branch {branch:?} \
+                 was not deleted",
+                match after.state {
+                    ChangeState::Open => "open",
+                    _ => "merged",
+                }
+            )));
+        }
+        repository.record_change(
+            &url,
+            EventKind::ChangeClosed,
+            json!({
+                "change_url": url.to_string(),
+                "branch": branch,
+                "reason": request.reason,
+            }),
+        );
+        CloseOutcome::Closed
+    } else {
+        CloseOutcome::AlreadyClosed
+    };
+    let branch_removal = match deletes {
+        false => BranchRemoval::AlreadyGone,
+        true => {
+            match crate::retire::discard_closed_head(
+                providers.hosting,
+                &repository.key,
+                &branch,
+                false,
+            )? {
+                Some(done) if done.outcome == crate::RetireOutcome::Retired => {
+                    BranchRemoval::Deleted
+                }
+                None => BranchRemoval::AlreadyGone,
+                Some(done) => {
+                    return Err(invalid(format!(
+                        "{url} is {}, and its head branch {branch:?} was not deleted everywhere \
+                         ({}{}); `onevcs change close` again finishes it",
+                        match outcome {
+                            CloseOutcome::Closed => "closed",
+                            CloseOutcome::AlreadyClosed => "already closed",
+                        },
+                        done.outcome.as_str(),
+                        done.failed
+                            .iter()
+                            .map(|failed| format!(
+                                "; {} at {}: {}",
+                                failed.kind.as_str(),
+                                failed.location,
+                                failed.error
+                            ))
+                            .collect::<String>(),
+                    )))
+                }
+            }
+        }
+    };
+    Ok(Closed {
+        change: url,
+        outcome,
+        branch,
+        branch_removal,
         cost,
     })
 }

@@ -1223,7 +1223,7 @@ review       change-opened change-drafted draft-lifted change-described
              change-check change-merged draft-lifted-early draft-kept-for-review
              checks-settled gate-run:required-checks review-comments-read
              review-reply-posted change-standings-read change-retargeted
-             change-reopened merge-armed publication-resumed host-wait
+             change-reopened change-closed merge-armed publication-resumed host-wait
 release      release-probed release-acknowledged release-observed
 ```
 
@@ -6695,6 +6695,81 @@ Event kinds added: none.
 `session-opened` carries `worktree_reuse`, the same object, where the request named an
 earlier session.
 
+
+### A change request nobody wants is closed saying why, and its branch deleted with it
+
+A plan's node can be withdrawn after its draft change request was opened, and nothing
+could close that draft without a person doing it on the host — which left change requests
+open for work nobody wants and branches nobody cleaned up. A change request is now closed
+through `onevcs` with a stated reason, and its head branch is deleted with it. The host
+keeps the closed change request's commits, so the work stays recoverable from there.
+
+```rust
+pub struct CloseRequest {
+    /// The identity (normalized origin) or a registered checkout path, as `ReopenRequest`'s.
+    pub repo: String,
+    pub change: Url,
+    /// Why it is closed, posted on it as one conversation comment. Never blank.
+    pub reason: String,
+}
+pub struct Closed { pub change: Url, pub outcome: CloseOutcome, pub branch: String,
+                    pub branch_removal: BranchRemoval, pub cost: ReadCost }
+#[non_exhaustive]
+pub enum CloseOutcome { Closed, AlreadyClosed }      // serde: "closed" | "already-closed"
+#[non_exhaustive]
+pub enum BranchRemoval { Deleted, AlreadyGone }      // serde: "deleted" | "already-gone"
+pub fn close_change(providers: &Providers, request: &CloseRequest) -> Result<Closed>;
+
+pub trait RemoteHost {                   // one more defaulted method, answering NotImplemented:
+    fn close_change(&self, change: &ChangeId, comment: &str) -> Result<ReadCost>;
+}
+```
+
+```
+onevcs change close <URL> --reason <TEXT> [--repo <R>] [--json]
+```
+
+`branch` is the change request's head branch. `--json` prints the operation's value as one
+object; without it, one line a person reads, and the cost. `--repo` names the repository,
+or the URL does.
+
+- **An open change request.** One conversation comment carrying `reason` is posted, the
+  change request is closed, its standing is read again to confirm it, and one
+  `change-closed` `{change_url, branch, reason}` is recorded on the change request's own
+  stream. Its head branch is then deleted everywhere this host holds it — the origin's
+  copy, each registered checkout's and run clone's local copy, and any pool slot holding
+  it, which is returned — by the deletion `onevcs reclaim --discard` performs on a kept
+  branch whose work nothing landed: each local copy compared and deleted against the tip
+  it was classified at, the origin's under a lease, and that deletion's own
+  `branch-retired` record, mode `discard`. The one reason to keep a branch it admits
+  beyond that deletion's is this change request itself, open or closed without merging.
+- **A change request already closed.** `outcome` is `already-closed` and nothing is
+  posted. A head branch this host or its origin still holds is deleted as above, so an
+  interrupted close finishes and answers `deleted`; otherwise `branch_removal` is
+  `already-gone`, and the call writes nothing at all.
+- **Refused, with nothing written** — exit `2`, every one decided before the first write:
+  a merged change request; a blank `reason`; a head branch an open session holds, naming
+  it; and a head branch the deletion would keep for any reason but its work being
+  unmerged or this change request — checked out in a registered checkout, a worktree over
+  it dirty, a live holder, a read that failed — naming the class and reason it is kept
+  for.
+
+`RemoteHost::close_change` posts `comment` as one conversation comment and then closes the
+change request without merging; it is never sent twice by the waiting host, because a
+comment that landed would be posted again. On GitHub it is one REST `POST` of
+`repos/{owner}/{repo}/issues/{n}/comments` followed by one `PATCH` of
+`repos/{owner}/{repo}/pulls/{n}` setting `state=closed`, charged `rest_requests: 2`, the
+same shape as `reopen_change`'s one `PATCH`. `onevcs-testing`'s `MemoryHost` records the
+comment as a conversation comment by the authenticated user and closes the change request
+as `close_unmerged` marks one, refusing a merged or already-closed one as the host does.
+The comment is held to the public boundary before it is posted, as a description is.
+
+```json
+{"change": "https://github.com/acme-corp/widgets/pull/7", "outcome": "closed", "branch": "feature/withdrawn", "branch_removal": "deleted", "cost": {"graphql_points": 2, "rest_requests": 2}}
+```
+
+Event kinds added: `change-closed`.
+
 ## Prepared direct operation progress (#388)
 
 The following additive public APIs are re-exported from `lib.rs`. Their authoritative
@@ -6780,7 +6855,7 @@ The producer classification table is exhaustive over current kinds:
 | base-merge | progress | Current decision records are merged, skipped or deferred; typed failures use the universal override below |
 | release-probed | progress | blocker for not-answered; released and no-release remain progress |
 | branch-retired | progress | blocker for incomplete retirement; successful retirement remains progress |
-| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read | progress | Ordinary success or running |
+| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, change-closed, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read | progress | Ordinary success or running |
 
 Required check significance uses the watch's existing cached declaration, falling
 back to the host's per-check marking only when that declaration is unavailable.

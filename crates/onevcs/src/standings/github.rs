@@ -377,6 +377,46 @@ pub(crate) fn reopen(repo: &str, change: &ChangeId) -> Result<ReadCost> {
     })
 }
 
+/// Post `comment` on pull request `change` of `repo`, then close it: one REST `POST` of
+/// the conversation comment and one `PATCH` of the pull request's state, in that order,
+/// so a close that stops between the two leaves an open pull request saying why it is
+/// about to be closed rather than a closed one that never says.
+pub(crate) fn close(repo: &str, change: &ChangeId, comment: &str) -> Result<ReadCost> {
+    let number = review_github::digits(&change.0)?;
+    let comments = format!("repos/{repo}/issues/{number}/comments");
+    let body = format!("body={comment}");
+    let posted = gh::json(&gh::invoke(&[
+        "api", &comments, "--method", "POST", "-f", &body,
+    ])?)?;
+    if posted.get("body").and_then(Value::as_str) != Some(comment) {
+        return Err(invalid(format!(
+            "GitHub answered the comment on pull request {number} of {repo} without the \
+             body it was given, so whether it says why the change request is closed cannot \
+             be read; nothing was closed"
+        )));
+    }
+    let path = format!("repos/{repo}/pulls/{number}");
+    let answer = gh::json(&gh::invoke(&[
+        "api",
+        &path,
+        "--method",
+        "PATCH",
+        "-f",
+        "state=closed",
+    ])?)?;
+    let state = answer.get("state").and_then(Value::as_str);
+    if state != Some("closed") {
+        return Err(invalid(format!(
+            "GitHub accepted closing pull request {number} of {repo} and answered its state \
+             as {state:?}"
+        )));
+    }
+    Ok(ReadCost {
+        graphql_points: 0,
+        rest_requests: 2,
+    })
+}
+
 /// One query of one batch, answered: its `data`, what GitHub charged for it, and whether
 /// it was the query as asked or the one without the closures selection.
 pub(crate) fn ask(

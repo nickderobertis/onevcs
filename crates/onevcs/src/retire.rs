@@ -966,6 +966,11 @@ pub(crate) struct Ask<'a> {
     /// How a worktree's cleanliness is asked: from what `cleanliness.rs` recorded for the
     /// read `recoverable` makes, and of git for one that goes on to act.
     cleanliness: crate::cleanliness::Policy,
+    /// Whether the branch is the head of the change request
+    /// [`close_change`](crate::close_change) is closing, so that change request — open
+    /// as the call starts, closed without merging once it has acted — is no reason to
+    /// keep it.
+    closing: bool,
 }
 
 /// What a census does with a merge a session left in progress in a worktree over a
@@ -991,6 +996,7 @@ impl<'a> Ask<'a> {
             recorded: None,
             merges: LeftMerges::Leave,
             cleanliness: crate::cleanliness::Policy::Git,
+            closing: false,
         }
     }
 
@@ -1005,6 +1011,7 @@ impl<'a> Ask<'a> {
             recorded: None,
             merges: LeftMerges::Leave,
             cleanliness: crate::cleanliness::Policy::Git,
+            closing: false,
         }
     }
 
@@ -1022,7 +1029,21 @@ impl<'a> Ask<'a> {
                 false => LeftMerges::Abort,
             },
             cleanliness: crate::cleanliness::Policy::Git,
+            closing: false,
         }
+    }
+
+    /// Whether this ask lets a branch kept for `reason` be deleted beside what `acting`
+    /// permits: only the change request being closed, as that call reads it.
+    fn admits(&self, acting: Acting, class: RetirementClass, reason: Option<KeepReason>) -> bool {
+        acting.permits(class, reason)
+            || self.closing
+                && acting == Acting::Discard
+                && class == RetirementClass::Keep
+                && matches!(
+                    reason,
+                    Some(KeepReason::OpenChangeRequest | KeepReason::ClosedChangeRequest)
+                )
     }
 }
 
@@ -3049,6 +3070,44 @@ pub(crate) fn retire_named(hosting: &dyn Hosting, request: &RetireRequest) -> Re
     )
 }
 
+/// Delete the head branch of the change request [`close_change`](crate::close_change) is
+/// closing, as `onevcs reclaim --discard` deletes a kept branch whose work nothing
+/// landed: every copy this host and its origin hold, each local one compared and
+/// deleted against the tip it was classified at and the origin's under a lease, every
+/// slot holding it returned, and the same `branch-retired` record. The one reason it
+/// admits beyond that deletion's is that change request itself, open or closed without
+/// merging; every other reason to keep the branch still keeps it.
+///
+/// A dry run classifies and deletes nothing, which is how the call decides before it
+/// writes anything. `None` where nothing on this host or its origin holds the branch.
+pub(crate) fn discard_closed_head(
+    hosting: &dyn Hosting,
+    identity: &str,
+    branch: &str,
+    dry_run: bool,
+) -> Result<Option<Retired>> {
+    let host = Host::read()?;
+    let census = host.census(identity, reach_for(dry_run))?;
+    let ask = Ask {
+        closing: true,
+        ..Ask::acting(Some(hosting), dry_run, &[])
+    };
+    let copies = census.copies(branch, &ask);
+    if copies.copies.is_empty() && copies.unreadable.is_empty() {
+        return Ok(None);
+    }
+    act(
+        &census,
+        branch,
+        copies,
+        Acting::Discard,
+        Trigger::Verb,
+        dry_run,
+        &ask,
+    )
+    .map(Some)
+}
+
 /// How far an operation that may be a dry run reaches: a rehearsal moves no ref, and
 /// still judges the base where the origin has it now.
 fn reach_for(dry_run: bool) -> Reach {
@@ -3288,7 +3347,11 @@ fn act(
     loop {
         let classified = census.classify(branch, copies, ask)?;
         let derivation = classified.derivation;
-        if !acting.permits(classified.retirement.class, classified.retirement.reason) {
+        if !ask.admits(
+            acting,
+            classified.retirement.class,
+            classified.retirement.reason,
+        ) {
             return Ok(Retired {
                 derivation,
                 ..Retired::nothing(classified.retirement, RetireOutcome::Kept)

@@ -696,7 +696,7 @@ impl Model {
         Some(node)
     }
 
-    /// One `PATCH` of a pull request: a new base and body, or a reopen.
+    /// One `PATCH` of a pull request: a new base and body, a reopen, or a close.
     pub(super) fn patched(&mut self, call: &Call) -> (String, String, i32) {
         let segments: Vec<&str> = call.path.split('/').collect();
         let Some(number) = (match segments.as_slice() {
@@ -725,6 +725,16 @@ impl Model {
             // (`reopen-ignored`) or that it reopened it (`reopen-misreported`).
             if !self.flag("reopen-ignored") && !self.flag("reopen-misreported") {
                 let _ = std::fs::remove_file(self.state.join(format!("closed-{number}")));
+            }
+        }
+        if call.fields.get("state").map(String::as_str) == Some("closed") {
+            if merged {
+                return refused("gh: Validation Failed: state cannot be changed (HTTP 422)");
+            }
+            // A host that accepts a close and leaves the change request open.
+            if !self.flag("close-ignored") {
+                std::fs::write(self.state.join(format!("closed-{number}")), "")
+                    .expect("a change request closed without merging");
             }
         }
         if let Some(base) = call.fields.get("base") {

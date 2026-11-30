@@ -212,6 +212,9 @@ pub enum EventKind {
     /// A closed change request was reopened over its restored base; carries its URL,
     /// the base branch restored on the origin, and the commit it was restored at.
     ChangeReopened,
+    /// An open change request was closed without merging, with a conversation comment
+    /// saying why; carries its URL, its head branch and the reason posted.
+    ChangeClosed,
     /// A publication decided whether to merge its moved base into the branch before
     /// pushing it; carries the branch, the base, the `decision` (`merged` or
     /// `skipped`) and `because`.
@@ -363,6 +366,7 @@ impl EventKind {
             EventKind::ChangeStandingsRead => "change-standings-read",
             EventKind::ChangeRetargeted => "change-retargeted",
             EventKind::ChangeReopened => "change-reopened",
+            EventKind::ChangeClosed => "change-closed",
             EventKind::BaseMerge => "base-merge",
             EventKind::MergeArmed => "merge-armed",
             EventKind::PublicationResumed => "publication-resumed",
@@ -467,11 +471,13 @@ impl PhaseOf for Phase {
             | EventKind::ReviewCommentsRead
             | EventKind::ReviewReplyPosted
             // Where each change request under review stands, and the moves that keep a
-            // stack of them true to the host — a base changed, a closed draft reopened:
-            // the change being ruled on, as the host reads and writes it.
+            // stack of them true to the host — a base changed, a closed draft reopened, a
+            // withdrawn one closed: the change being ruled on, as the host reads and
+            // writes it.
             | EventKind::ChangeStandingsRead
             | EventKind::ChangeRetargeted
-            | EventKind::ChangeReopened => Phase::Review,
+            | EventKind::ChangeReopened
+            | EventKind::ChangeClosed => Phase::Review,
             EventKind::ReleaseProbed
             | EventKind::ReleaseAcknowledged
             | EventKind::ReleaseObserved => Phase::Release,

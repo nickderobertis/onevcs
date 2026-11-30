@@ -330,6 +330,15 @@ impl RemoteHost for Patient<'_> {
         self.host.reopen_change(change)
     }
 
+    // Never sent again: a comment that landed would be posted twice.
+    fn close_change(
+        &self,
+        change: &crate::host::ChangeId,
+        comment: &str,
+    ) -> Result<crate::review::ReadCost> {
+        self.host.close_change(change, comment)
+    }
+
     fn head_activity(&self, cr: &ChangeRequest) -> Result<HeadActivity> {
         self.ask(|| self.host.head_activity(cr))
     }
