@@ -245,7 +245,7 @@ things are easy to undo.
 `standings.rs` is `change_standings`, `review_standings`, `retarget_change` and
 `reopen_change` (`onevcs change standings|retarget|reopen`); `standings/github.rs` is the
 GitHub transport. The amendment in `docs/contract.md` is the surface, and its consumers
-restate it. Six things are easy to undo.
+restate it. Seven things are easy to undo.
 
 - **One query per 50, and each base's required set is read once per call.** The first
   query of a call reads the repository's declarations (rulesets with their ref
@@ -283,6 +283,13 @@ restate it. Six things are easy to undo.
   (`git::restore_remote_branch`), leased on the branch not existing, and
   `remove_restored_base` deletes only a base a `change-reopened` on that change
   request's own stream names.
+- **`close_change` deletes through `retire::discard_closed_head`, never a deletion of its
+  own**: it is `reclaim --discard` (same census, compare-and-delete, lease, slot return
+  and `branch-retired` record) with one more admitted keep reason, the change request
+  being closed (`Ask::closing`). A dry run decides every refusal before the comment is
+  posted. A draft a person opened classifies as unmerged work, so only a draft this
+  host's publication opened exercises the admission — the journey for it is the one
+  that fails without it.
 
 The fake host answers the standings query and the two `PATCH` routes from
 `review_host.rs` (`standings_host.rs`), out of the same `pr-<n>.env` records
@@ -1608,7 +1615,7 @@ two file reads, and the occupancy question walks every process on the host.
 `$ONEVCS_HOME/workspaces.yml`, read leniently like the other two host files and
 matched on the one `RuleMatch`. `workspace::open` asks `pool::place` where a session
 goes and cuts or takes the slot itself; `workspace::close` returns one through
-`return_tree`. Seven things are easy to undo.
+`return_tree`. Eight things are easy to undo.
 
 - **A slot is structurally a run root.** Its directory is the session record's
   `run_root`, so the occupancy lease, `processes::holding`, the dirty-tree
@@ -1653,6 +1660,14 @@ goes and cuts or takes the slot itself; `workspace::close` returns one through
   `retained_branches` asks whether the lender reaches the tip, the same test
   `stranded` asks of stray work. A later session's `stray_work` passes over a branch
   another closed record of the identity names, because that record answers for it.
+- **`worktree_of` reuses a directory through the record's existing `run_root` and
+  `slot`, and adds nothing to the stored record**, so an older `onevcs` sharing the
+  state root reads every record it writes. Two closed records may then name one run
+  root, which is why `tree_is_its_own` asks `OpenRoots` of a closed run-root record too.
+  A run root is claimed *before* the continuation's search, which leases every closed
+  run clone it reads and would keep the exclusive claim out (and `checkouts_held` skips
+  a closed record whose clone is gone, which a claimed leftover is). A held slot is a
+  wait, never a decline: the same `PoolExhausted` and `admitted: false` as a full pool.
 
 `pool/maintain.rs` is the one verb that writes the maintenance claim, and four things
 about it are easy to undo. **It holds no schedule**: `--older-than` is the caller's
