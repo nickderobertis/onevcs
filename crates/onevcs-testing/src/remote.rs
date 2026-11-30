@@ -787,6 +787,37 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
         })
     }
 
+    /// Post `comment` as one conversation comment on an open change request and close
+    /// it without merging, the way [`MemoryHost::close_unmerged`] marks a person's close
+    /// — refused, as the real host refuses, for one that is merged or already closed.
+    /// Two REST requests.
+    fn close_change(&self, change: &ChangeId, comment: &str) -> Result<ReadCost> {
+        self.called("close_change", &[change], landings::rest(2))?;
+        self.store.with(|state| {
+            let opened = state
+                .changes
+                .iter()
+                .find(|held| held.id == *change)
+                .cloned()
+                .ok_or_else(|| Error::Invalid {
+                    reason: format!("no change request {:?} was opened on this host", change.0),
+                })?;
+            if matches!(state.merges.get(change), Some(MergeOutcome::Merged(_))) {
+                return Err(Error::Invalid {
+                    reason: format!("{} is merged, so its state cannot change", opened.url),
+                });
+            }
+            if state.closed.contains(change) {
+                return Err(Error::Invalid {
+                    reason: format!("{} is already closed", opened.url),
+                });
+            }
+            crate::review::converse(state, change, comment)?;
+            state.closed.insert(change.clone());
+            Ok(landings::rest(2))
+        })
+    }
+
     fn merge_time(&self, cr: &ChangeRequest) -> Result<Option<String>> {
         self.called("merge_time", &[&cr.id], landings::graphql(1))?;
         let state = self.store.snapshot()?;

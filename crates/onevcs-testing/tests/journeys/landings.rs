@@ -301,6 +301,57 @@ fn each_head_carries_its_own_checks_and_each_rollup_reads_as_the_watch_reads_it(
 }
 
 #[test]
+fn a_close_posts_its_reason_then_closes_and_refuses_a_merged_or_closed_change_request() {
+    let (host, remote) = host();
+    let withdrawn = open(remote.as_ref(), "feature/withdrawn", "main");
+    assert_eq!(
+        remote
+            .close_change(&withdrawn.id, "The plan withdrew it.")
+            .expect("the host closes it"),
+        ReadCost {
+            graphql_points: 0,
+            rest_requests: 2
+        }
+    );
+    let read = remote
+        .change_standings("main", &ids(&[&withdrawn]))
+        .expect("the host reads");
+    assert!(
+        matches!(read.standings[0].state, ChangeState::Closed { .. }),
+        "{:?}",
+        read.standings[0].state
+    );
+    let said = remote
+        .review_comments(&withdrawn.id, None)
+        .expect("the host reads its comments");
+    let bodies: Vec<&str> = said
+        .comments
+        .iter()
+        .map(|comment| comment.body.as_str())
+        .collect();
+    assert_eq!(bodies, vec!["The plan withdrew it."]);
+    assert_eq!(said.comments[0].kind, CommentKind::Conversation);
+
+    // Closed already, or merged: refused, and nothing more is posted.
+    assert!(remote.close_change(&withdrawn.id, "again").is_err());
+    let merged = open(remote.as_ref(), "feature/merged", "main");
+    host.merge_by_person(&merged.id, PersonMerge::Squash, MERGED_AT, HeadAfter::Kept)
+        .expect("a person merges it");
+    assert!(remote.close_change(&merged.id, "withdrawn").is_err());
+    let after = remote
+        .review_comments(&withdrawn.id, None)
+        .expect("the host reads its comments");
+    assert_eq!(after.comments.len(), 1);
+    let closes = host
+        .ledger()
+        .expect("the ledger")
+        .into_iter()
+        .filter(|call| call.method == "close_change")
+        .count();
+    assert_eq!(closes, 3, "every close asked is on the ledger");
+}
+
+#[test]
 fn a_retarget_moves_the_base_with_the_body_and_never_the_draft_and_a_reopen_restores_it() {
     let (host, remote) = host();
     let parent = open(remote.as_ref(), "feature/a", "main");
@@ -520,6 +571,8 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let closed = open(remote.as_ref(), "feature/two", "main");
     host.close_unmerged(&closed.id).expect("a person closes it");
     let _ = remote.reopen_change(&closed.id);
+    let withdrawn = open(remote.as_ref(), "feature/three", "main");
+    let _ = remote.close_change(&withdrawn.id, "Withdrawn.");
 
     let ledger = host.ledger().expect("the ledger");
     let called: BTreeSet<&str> = ledger.iter().map(|call| call.method.as_str()).collect();
@@ -586,6 +639,7 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
 
 fn session(vcs: &dyn Vcs, branch: &str) -> Session {
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some(branch.to_owned()),
         branch_name: None,

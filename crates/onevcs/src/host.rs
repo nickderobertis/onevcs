@@ -482,6 +482,18 @@ pub trait RemoteHost {
         })
     }
 
+    /// Post `comment` as one conversation comment on an open change request, then
+    /// close it without merging, and answer what the two writes cost. Its head branch
+    /// is the caller's to delete.
+    ///
+    /// What [`close_change`](crate::close_change) asks. Defaulted to the refusal for
+    /// the reason every other added method is.
+    fn close_change(&self, _change: &ChangeId, _comment: &str) -> Result<ReadCost> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::close_change",
+        })
+    }
+
     /// Whether work the host runs on the change request's head commit is still in
     /// progress: a workflow run, or a check suite that has at least one check run,
     /// not yet completed. Asked by a draft's watch only when its reported checks
@@ -2676,6 +2688,11 @@ impl RemoteHost for GitHub {
     /// One REST request — see `standings::github`.
     fn reopen_change(&self, change: &ChangeId) -> Result<ReadCost> {
         standings::github::reopen(&self.repo, change)
+    }
+
+    /// Two REST requests, the comment and then the close — see `standings::github`.
+    fn close_change(&self, change: &ChangeId, comment: &str) -> Result<ReadCost> {
+        standings::github::close(&self.repo, change, comment)
     }
 
     fn required_checks_on(&self, base: &str) -> Result<RequiredChecks> {

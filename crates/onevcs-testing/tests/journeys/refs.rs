@@ -69,6 +69,7 @@ fn git_accepts(name: &str) -> bool {
 /// What this crate says, asked the only way a consumer can ask it.
 fn provider_accepts(vcs: &MemoryVcs, name: &str) -> bool {
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some(name.to_owned()),
         branch_name: None,

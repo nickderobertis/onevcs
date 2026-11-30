@@ -32,6 +32,7 @@ use crate::world::World;
 
 fn request(branch: &str) -> SessionRequest {
     SessionRequest {
+        worktree_of: None,
         repo: "project".to_owned(),
         branch: Some(branch.to_owned()),
         branch_name: None,

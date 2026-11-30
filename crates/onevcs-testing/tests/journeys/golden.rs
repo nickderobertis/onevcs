@@ -650,6 +650,7 @@ fn a_version_16_document_reads_its_retirements_with_no_cause_and_is_written_back
     );
 
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -720,6 +721,7 @@ fn a_version_15_document_keeps_its_failures_and_is_written_back_at_this_one() {
     );
 
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -794,6 +796,7 @@ fn a_version_14_document_reads_its_sessions_as_opened_clean_and_is_written_back_
     assert_eq!(adopted.conflict, None);
 
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -877,6 +880,7 @@ fn a_version_13_document_publishes_under_the_lifecycle_and_is_written_back_at_th
     assert_eq!(read.required_checks, None);
 
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -953,6 +957,7 @@ fn a_version_12_document_reads_its_rows_as_unclassified_and_is_written_back_at_t
     );
 
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -1031,6 +1036,7 @@ fn a_version_11_document_reads_its_rows_as_unlabelled_and_is_written_back_at_thi
     // The next write carries it forward at this version and records what this
     // version added for the session it opened.
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -1103,6 +1109,7 @@ fn a_version_10_document_reads_its_rows_with_no_origin_and_is_written_back_at_th
     // The next write declares this version, and still names no origin for that row:
     // reading a document forward must not invent an answer it never gave.
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -1186,6 +1193,7 @@ fn a_version_9_document_keeps_its_failures_and_is_written_back_at_this_one() {
 
     // The next write carries it forward at this version, spelled as it was.
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,
@@ -1312,6 +1320,7 @@ fn a_version_8_document_is_read_and_written_back_at_this_one() {
         })
         .expect("the change request opens");
     vcs.open_session(SessionRequest {
+        worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/after-the-bump".to_owned()),
         branch_name: None,

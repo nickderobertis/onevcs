@@ -330,6 +330,16 @@ impl RemoteHost for Patient<'_> {
         self.host.reopen_change(change)
     }
 
+    // Never sent again: a comment that landed would be posted twice.
+    // llmlint: ignore[changed_behavior_has_e2e] uncovered: `Patient` wraps only the host a publication asks after its push, and no publication closes a change request, so no journey reaches this forward; it is here so the wrapper answers the whole trait rather than the defaulted refusal, exactly as `reopen_change` beside it is.
+    fn close_change(
+        &self,
+        change: &crate::host::ChangeId,
+        comment: &str,
+    ) -> Result<crate::review::ReadCost> {
+        self.host.close_change(change, comment)
+    }
+
     fn head_activity(&self, cr: &ChangeRequest) -> Result<HeadActivity> {
         self.ask(|| self.host.head_activity(cr))
     }

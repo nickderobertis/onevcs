@@ -62,6 +62,7 @@ fn a_state_root_that_cannot_hold_a_stream_does_not_fail_the_operation() {
     let vcs = MemoryVcs::seeded(one_repository());
     let session = vcs
         .open_session(onevcs::SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/unrecorded".to_owned()),
             branch_name: None,
@@ -153,6 +154,7 @@ fn an_unusable_state_root_is_refused_by_name() {
     // still a stream `onevcs events` reads.
     let session = vcs
         .open_session(onevcs::SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: None,
             branch_name: None,
@@ -355,6 +357,7 @@ fn a_branch_name_git_would_not_accept_is_refused_where_the_session_asks_for_it()
     ] {
         let refused = vcs
             .open_session(onevcs::SessionRequest {
+                worktree_of: None,
                 repo: "widgets".to_owned(),
                 branch: Some(name.to_owned()),
                 branch_name: None,
@@ -377,6 +380,7 @@ fn a_branch_name_git_would_not_accept_is_refused_where_the_session_asks_for_it()
     // …and a base is decided by the same parser as a branch.
     assert!(vcs
         .open_session(onevcs::SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: None,
             branch_name: None,
@@ -399,6 +403,7 @@ fn a_branch_name_git_would_not_accept_is_refused_where_the_session_asks_for_it()
     // stricter than the parser it stands in for.
     for name in ["main", "feature/one", "release-1.2", "user/fix_thing.v2"] {
         vcs.open_session(onevcs::SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some(name.to_owned()),
             branch_name: None,
@@ -423,6 +428,7 @@ fn a_session_whose_token_could_name_another_file_records_no_event_there() {
     // checked before it is joined — and, an event being a record rather than the
     // work, the operation itself still succeeds.
     let stranger = onevcs::Session {
+        worktree_reuse: None,
         token: onevcs::SessionToken("../escaped".to_owned()),
         worktree: home.path("tree"),
         branch: "feature/escaping".to_owned(),
@@ -456,6 +462,7 @@ fn a_file_backed_session_needs_somewhere_to_put_its_worktree() {
 
     let refused = vcs
         .open_session(onevcs::SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: None,
             branch_name: None,

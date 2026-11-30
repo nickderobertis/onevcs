@@ -127,6 +127,7 @@ fn a_session_that_refuses_conflicts_opens_clean_and_reports_none() {
 
     let again = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/two".to_owned()),
             branch_name: None,
@@ -151,6 +152,57 @@ fn a_session_that_refuses_conflicts_opens_clean_and_reports_none() {
 }
 
 #[test]
+fn a_session_naming_an_earlier_ones_directory_opens_where_it_always_does_and_says_why() {
+    // A provider keeps no directories between sessions, so there is never an earlier
+    // one to reuse: the open places the session as usual and declines, and a request
+    // naming none reports nothing.
+    let home = Home::new();
+    let vcs = MemoryVcs::seeded(one_repository());
+    let request = |worktree_of: Option<SessionToken>| SessionRequest {
+        repo: "widgets".to_owned(),
+        branch: Some("feature/redo".to_owned()),
+        branch_name: None,
+        branch_prefix: None,
+        base: None,
+        execution_checkout: None,
+        pool: None,
+        overflow: None,
+        labels: Default::default(),
+        refuse_conflicts: false,
+        caller_merges_base: false,
+        worktree_of,
+    };
+    let first = vcs.open_session(request(None)).expect("a session opens");
+    assert_eq!(first.worktree_reuse, None);
+    let second = vcs
+        .open_session(request(Some(first.token.clone())))
+        .expect("a session naming an earlier one opens");
+    assert_ne!(second.worktree, first.worktree);
+    let opened = |token: &SessionToken| home.events(&token.0)[0]["payload"].clone();
+    assert!(
+        opened(&first.token).get("worktree_reuse").is_none(),
+        "a request naming none writes the payload it always wrote"
+    );
+    assert_eq!(
+        opened(&second.token)["worktree_reuse"],
+        serde_json::to_value(&second.worktree_reuse).expect("serializes"),
+        "the event carries what the open answered"
+    );
+    match second.worktree_reuse {
+        Some(onevcs::WorktreeReuse::Declined { session, reason }) => {
+            assert_eq!(session, first.token);
+            assert!(reason.contains("keeps no session directories"), "{reason}");
+        }
+        other => panic!("declined, not {other:?}"),
+    }
+    assert_eq!(
+        vcs.state().sessions[1].worktree_reuse,
+        None,
+        "what the provider records is the handle every later read returns"
+    );
+}
+
+#[test]
 fn a_session_over_a_repository_the_provider_does_not_know_is_refused() {
     let _home = Home::new();
     let vcs = MemoryVcs::seeded(one_repository());
@@ -167,6 +219,7 @@ fn preserved_work_is_what_recoverable_reports() {
     let vcs = MemoryVcs::seeded(one_repository());
     let session = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/interrupted".to_owned()),
             branch_name: None,
@@ -263,6 +316,7 @@ fn preserving_the_same_branch_twice_reports_it_once() {
     let vcs = MemoryVcs::seeded(one_repository());
     let session = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "github.com/acme-corp/widgets".to_owned(),
             branch: Some("feature/twice".to_owned()),
             branch_name: None,
@@ -295,6 +349,7 @@ fn preserving_a_session_the_provider_never_opened_is_refused() {
     let _home = Home::new();
     let vcs = MemoryVcs::seeded(one_repository());
     let stranger = onevcs::Session {
+        worktree_reuse: None,
         token: SessionToken("s-elsewhere".to_owned()),
         worktree: std::path::PathBuf::from("/nowhere"),
         branch: "feature/stranger".to_owned(),
@@ -321,6 +376,7 @@ fn a_session_is_adopted_back_out_of_the_state_that_recorded_it() {
     let vcs = MemoryVcs::seeded(one_repository());
     let opened = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: None,
             branch_name: None,
@@ -439,6 +495,7 @@ fn a_name_to_cut_is_taken_as_the_branch_and_naming_both_is_refused() {
     // the same answer on either side.
     let refused = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/pinned".to_owned()),
             branch_name: Some("feature/proposed".to_owned()),

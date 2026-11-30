@@ -1223,7 +1223,7 @@ review       change-opened change-drafted draft-lifted change-described
              change-check change-merged draft-lifted-early draft-kept-for-review
              checks-settled gate-run:required-checks review-comments-read
              review-reply-posted change-standings-read change-retargeted
-             change-reopened merge-armed publication-resumed host-wait
+             change-reopened change-closed merge-armed publication-resumed host-wait
 release      release-probed release-acknowledged release-observed
 ```
 
@@ -2790,7 +2790,7 @@ answer to act on.
 ```
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 onevcs session holders REPO [--label KEY=VALUE]... [--json]
 ```
 
@@ -3248,7 +3248,7 @@ pub mod branches {                                       // the host setting, be
 ```
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 ```
 
 Event kinds added: none.
@@ -4128,7 +4128,7 @@ always did, now carrying the object below, and says on stderr in one line that t
 session opened with a merge in progress.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 ```
 
 ```json
@@ -6524,7 +6524,7 @@ merged exactly as before — left for the session, or refused under `refuse_conf
 **The command line.** `session open` gains `--caller-merges-base`, which sets the field.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
 ```
 
 **A reply reads the visibility this host recorded.** `reply_to_comment`'s public-boundary
@@ -6609,6 +6609,166 @@ resolutions are counted beside the other forms'. A file that cannot be written g
 warning on stderr and changes nothing about the read.
 
 Event kinds added: none.
+
+
+### A session reopens in the directory an earlier one of its identity worked in
+
+A coding harness files each conversation under the directory it ran in, and every
+session works in a directory of its own, so a later session on the same branch cannot
+resume the earlier session's conversation. A request may now name an earlier, closed
+session of the same identity, and the open places the new session in that session's own
+directory: the same pool slot, or a run root at the same path. Nothing is copied, and
+nothing outlives the session beyond what a session already leaves.
+
+```rust
+// Two declared types gain one field each, both serde default, omitted when None:
+//   SessionRequest     pub worktree_of: Option<SessionToken>
+//   Session            pub worktree_reuse: Option<WorktreeReuse>
+// and the capacity read gains one, serde default, omitted when None:
+//   WorkspaceCapacity  pub waiting_on: Option<SessionToken>
+pub enum WorktreeReuse {                 // serde: tagged "outcome", kebab-case
+    Reused { session: SessionToken, worktree: PathBuf },
+    Declined { session: SessionToken, reason: String },
+}
+```
+
+**The command line.** `session open` gains `--worktree-of`, which sets the field.
+
+```
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+```
+
+`worktree_of` names the earlier session by the token its open returned. `None` places the
+session exactly as before, and its `Session` and `session-opened` carry no
+`worktree_reuse`. With it set:
+
+- **A pool slot.** Where the earlier session worked in slot `n`, the open takes slot `n`,
+  swapping the branch in as taking a slot does. A broken slot `n` is recreated in place,
+  as a placement recreates one. Where slot `n` no longer exists — after `onevcs pool
+  prune`, say — it is cut again at the same path, provided the request's pool is at least
+  `n` and fewer than that many slots stand.
+- **A run root.** Where it worked in a run root under the identity's `runs/`, the new
+  session's run root is cut at that same path, with its own clone, as a fresh run root is
+  cut. `session close` removes a run root's worktree and leaves its clone for reclamation,
+  so the path may still hold the earlier session's own leftover. That leftover is replaced
+  by the new session's clone and worktree only where no open record names it, nothing
+  holds its occupancy lease, and its clone carries no branch the request's execution
+  checkout does not reach; `gate-logs/` stays, because `push` events name what is in it.
+  Anything that fails a check is occupied.
+- **Reaped as any session's is.** The new record names that directory as its own run
+  root, so `session close`, `onevcs sweep` and every other reaping return the slot or
+  remove the run root exactly as for any other session. The stored session record's
+  shape is unchanged: the directory is the record's existing `run_root` and `slot`.
+
+**Declined, with the reason.** Where the directory cannot be reused, the session is placed
+exactly as a request naming no earlier session is, and `worktree_reuse` is `Declined` with
+a reason naming the cause: no record of the named session on this host (or one this host
+cannot read); a session of another identity; the named session still open; a slot bound
+to a lender other than the request's execution checkout; a run-root path something else
+occupies; a slot the identity's pool no longer admits, which includes a request whose pool
+is `0`; or, for a run root on a pooled identity, an overflow that admits no run root now.
+A pinned branch an open session holds is resumed as before, and the reuse is declined
+naming that session.
+
+**A slot another session holds is waited for, not declined.** Where slot `n` is held by an
+open session — or by a live maintenance run — `workspace_capacity` over the same request
+answers `admitted: false` and `admits: 0`, whatever else the identity has free, and
+`waiting_on` names the open session holding it (`None` for a maintenance run). `session
+open` refuses that request with `Error::PoolExhausted`, exit `4`, its reason leading with
+the slot and its holder before naming every holder as that refusal always does. That is
+how both already report an identity with nothing left, so a caller holding a node on
+`admitted: false` holds this one too until the slot frees. `waiting_on` is what such a
+hold reports, never a further input to whether it holds.
+
+```json
+{"outcome": "reused", "session": "s-0123456789ab", "worktree": "/abs/pool/1/worktree"}
+{"outcome": "declined", "session": "s-0123456789ab", "reason": "session \"s-0123456789ab\" is still open in /abs/pool/1/worktree; its directory is reused only once it is closed"}
+```
+
+`Session` gains `worktree_reuse` and `SessionRequest` and `WorkspaceCapacity` a field each;
+none is `#[non_exhaustive]`, so a consumer building one with a struct literal adds the field
+— the break this release declares. `onevcs-testing`'s `Repository` keeps no directories
+between sessions, so it answers every `worktree_of` with `Declined`.
+
+Event kinds added: none.
+
+`session-opened` carries `worktree_reuse`, the same object, where the request named an
+earlier session.
+
+
+### A change request nobody wants is closed saying why, and its branch deleted with it
+
+A plan's node can be withdrawn after its draft change request was opened, and nothing
+could close that draft without a person doing it on the host — which left change requests
+open for work nobody wants and branches nobody cleaned up. A change request is now closed
+through `onevcs` with a stated reason, and its head branch is deleted with it. The host
+keeps the closed change request's commits, so the work stays recoverable from there.
+
+```rust
+pub struct CloseRequest {
+    /// The identity (normalized origin) or a registered checkout path, as `ReopenRequest`'s.
+    pub repo: String,
+    pub change: Url,
+    /// Why it is closed, posted on it as one conversation comment. Never blank.
+    pub reason: String,
+}
+pub struct Closed { pub change: Url, pub outcome: CloseOutcome, pub branch: String,
+                    pub branch_removal: BranchRemoval, pub cost: ReadCost }
+#[non_exhaustive]
+pub enum CloseOutcome { Closed, AlreadyClosed }      // serde: "closed" | "already-closed"
+#[non_exhaustive]
+pub enum BranchRemoval { Deleted, AlreadyGone }      // serde: "deleted" | "already-gone"
+pub fn close_change(providers: &Providers, request: &CloseRequest) -> Result<Closed>;
+
+pub trait RemoteHost {                   // one more defaulted method, answering NotImplemented:
+    fn close_change(&self, change: &ChangeId, comment: &str) -> Result<ReadCost>;
+}
+```
+
+```
+onevcs change close <URL> --reason <TEXT> [--repo <R>] [--json]
+```
+
+`branch` is the change request's head branch. `--json` prints the operation's value as one
+object; without it, one line a person reads, and the cost. `--repo` names the repository,
+or the URL does.
+
+- **An open change request.** One conversation comment carrying `reason` is posted, the
+  change request is closed, its standing is read again to confirm it, and one
+  `change-closed` `{change_url, branch, reason}` is recorded on the change request's own
+  stream. Its head branch is then deleted everywhere this host holds it — the origin's
+  copy, each registered checkout's and run clone's local copy, and any pool slot holding
+  it, which is returned — by the deletion `onevcs reclaim --discard` performs on a kept
+  branch whose work nothing landed: each local copy compared and deleted against the tip
+  it was classified at, the origin's under a lease, and that deletion's own
+  `branch-retired` record, mode `discard`. The one reason to keep a branch it admits
+  beyond that deletion's is this change request itself, open or closed without merging.
+- **A change request already closed.** `outcome` is `already-closed` and nothing is
+  posted. A head branch this host or its origin still holds is deleted as above, so an
+  interrupted close finishes and answers `deleted`; otherwise `branch_removal` is
+  `already-gone`, and the call writes nothing at all.
+- **Refused, with nothing written** — exit `2`, every one decided before the first write:
+  a merged change request; a blank `reason`; a head branch an open session holds, naming
+  it; and a head branch the deletion would keep for any reason but its work being
+  unmerged or this change request — checked out in a registered checkout, a worktree over
+  it dirty, a live holder, a read that failed — naming the class and reason it is kept
+  for.
+
+`RemoteHost::close_change` posts `comment` as one conversation comment and then closes the
+change request without merging; it is never sent twice by the waiting host, because a
+comment that landed would be posted again. On GitHub it is one REST `POST` of
+`repos/{owner}/{repo}/issues/{n}/comments` followed by one `PATCH` of
+`repos/{owner}/{repo}/pulls/{n}` setting `state=closed`, charged `rest_requests: 2`, the
+same shape as `reopen_change`'s one `PATCH`. `onevcs-testing`'s `MemoryHost` records the
+comment as a conversation comment by the authenticated user and closes the change request
+as `close_unmerged` marks one, refusing a merged or already-closed one as the host does.
+The comment is held to the public boundary before it is posted, as a description is.
+
+```json
+{"change": "https://github.com/acme-corp/widgets/pull/7", "outcome": "closed", "branch": "feature/withdrawn", "branch_removal": "deleted", "cost": {"graphql_points": 2, "rest_requests": 2}}
+```
+
+Event kinds added: `change-closed`.
 
 ## Prepared direct operation progress (#388)
 
@@ -6695,7 +6855,7 @@ The producer classification table is exhaustive over current kinds:
 | base-merge | progress | Current decision records are merged, skipped or deferred; typed failures use the universal override below |
 | release-probed | progress | blocker for not-answered; released and no-release remain progress |
 | branch-retired | progress | blocker for incomplete retirement; successful retirement remains progress |
-| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read | progress | Ordinary success or running |
+| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, change-closed, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read | progress | Ordinary success or running |
 
 Required check significance uses the watch's existing cached declaration, falling
 back to the host's per-check marking only when that declaration is unavailable.

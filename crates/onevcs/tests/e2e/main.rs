@@ -280,6 +280,10 @@ mod pool_maintenance;
 // reason.
 #[cfg(unix)]
 mod pool;
+// Unix only: built on the `world`, `pool` and `lifecycle` harnesses, which are Unix
+// only, over real slots and run roots cut and reaped through the binary.
+#[cfg(unix)]
+mod worktree_reuse;
 // Unix only: its journeys are built on the `world`, `pool` and `lifecycle` harnesses,
 // which are Unix only, and its repositories' hooks are executable shell scripts.
 #[cfg(unix)]

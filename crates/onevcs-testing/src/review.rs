@@ -161,6 +161,29 @@ pub(crate) fn reply<T: Store<HostState>>(
     })
 }
 
+/// Post `body` on `change` as one conversation comment by the authenticated user, as
+/// closing a change request with a reason posts it.
+pub(crate) fn converse(state: &mut HostState, change: &ChangeId, body: &str) -> Result<()> {
+    let change_url = change_url(state, change)?;
+    let login = state.authenticated_user.clone();
+    let comments = state.review_comments.entry(change.clone()).or_default();
+    let id = CommentId(format!("comment-{}-{}", change.0, comments.len() + 1));
+    let at = events::timestamp();
+    let revision = next_revision(comments);
+    comments.push(HostComment {
+        url: format!("{change_url}#issuecomment-{}", id.0),
+        id,
+        kind: CommentKind::Conversation,
+        author: login,
+        body: body.to_owned(),
+        created_at: at.clone(),
+        updated_at: at,
+        in_reply_to: None,
+        revision,
+    });
+    Ok(())
+}
+
 /// Hold one more comment on `change`, as a reviewer posting it would.
 pub(crate) fn add<T: Store<HostState>>(
     store: &T,

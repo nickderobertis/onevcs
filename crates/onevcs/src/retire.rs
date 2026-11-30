@@ -966,6 +966,10 @@ pub(crate) struct Ask<'a> {
     /// How a worktree's cleanliness is asked: from what `cleanliness.rs` recorded for the
     /// read `recoverable` makes, and of git for one that goes on to act.
     cleanliness: crate::cleanliness::Policy,
+    /// The change request [`close_change`](crate::close_change) is closing, whose head
+    /// the branch is: that change request — open as the call starts, closed without
+    /// merging once it has acted — is no reason to keep it, and any other one still is.
+    closing: Option<&'a Url>,
 }
 
 /// What a census does with a merge a session left in progress in a worktree over a
@@ -991,6 +995,7 @@ impl<'a> Ask<'a> {
             recorded: None,
             merges: LeftMerges::Leave,
             cleanliness: crate::cleanliness::Policy::Git,
+            closing: None,
         }
     }
 
@@ -1005,6 +1010,7 @@ impl<'a> Ask<'a> {
             recorded: None,
             merges: LeftMerges::Leave,
             cleanliness: crate::cleanliness::Policy::Git,
+            closing: None,
         }
     }
 
@@ -1022,7 +1028,34 @@ impl<'a> Ask<'a> {
                 false => LeftMerges::Abort,
             },
             cleanliness: crate::cleanliness::Policy::Git,
+            closing: None,
         }
+    }
+
+    /// Whether this ask lets a branch kept for `reason` be deleted beside what `acting`
+    /// permits: only for the change request being closed, where `opened` — the one this
+    /// host's records opened from the branch, if any — is that one.
+    fn admits(
+        &self,
+        acting: Acting,
+        retirement: &Retirement,
+        opened: impl FnOnce() -> Option<Url>,
+    ) -> bool {
+        if acting.permits(retirement.class, retirement.reason) {
+            return true;
+        }
+        let Some(closing) = self.closing else {
+            return false;
+        };
+        acting == Acting::Discard
+            && retirement.class == RetirementClass::Keep
+            && matches!(
+                retirement.reason,
+                Some(KeepReason::OpenChangeRequest | KeepReason::ClosedChangeRequest)
+            )
+            // A change request nothing here recorded opening is the one the caller read
+            // the host about; one recorded is admitted only where it is that one.
+            && opened().is_none_or(|opened| opened == *closing)
     }
 }
 
@@ -1436,6 +1469,21 @@ impl<'a> Census<'a> {
     /// The newest session record of this branch, whose stream is the branch's own.
     fn session_of(&self, branch: &str) -> Option<&Record> {
         crate::vcs::latest_session(self.sessions, &self.resolution.key, branch)
+    }
+
+    /// The change request this host's records opened from `branch`, where one is: the
+    /// one [`Census::consult`] asks the host about.
+    fn opened_url(&self, branch: &str) -> Option<Url> {
+        let session = self
+            .session_of(branch)
+            .map(|record| record.token.to_string());
+        status::opened_change(
+            self.streams,
+            &self.resolution.key,
+            branch,
+            session.as_deref(),
+        )
+        .map(|opened| opened.url)
     }
 
     /// The open session holding the branch whose owner is running or whose run root
@@ -3049,6 +3097,45 @@ pub(crate) fn retire_named(hosting: &dyn Hosting, request: &RetireRequest) -> Re
     )
 }
 
+/// Delete the head branch of the change request [`close_change`](crate::close_change) is
+/// closing, as `onevcs reclaim --discard` deletes a kept branch whose work nothing
+/// landed: every copy this host and its origin hold, each local one compared and
+/// deleted against the tip it was classified at and the origin's under a lease, every
+/// slot holding it returned, and the same `branch-retired` record. The one reason it
+/// admits beyond that deletion's is that change request itself, open or closed without
+/// merging; every other reason to keep the branch still keeps it.
+///
+/// A dry run classifies and deletes nothing, which is how the call decides before it
+/// writes anything. `None` where nothing on this host or its origin holds the branch.
+pub(crate) fn discard_closed_head(
+    hosting: &dyn Hosting,
+    identity: &str,
+    change: &Url,
+    branch: &str,
+    dry_run: bool,
+) -> Result<Option<Retired>> {
+    let host = Host::read()?;
+    let census = host.census(identity, reach_for(dry_run))?;
+    let ask = Ask {
+        closing: Some(change),
+        ..Ask::acting(Some(hosting), dry_run, &[])
+    };
+    let copies = census.copies(branch, &ask);
+    if copies.copies.is_empty() && copies.unreadable.is_empty() {
+        return Ok(None);
+    }
+    act(
+        &census,
+        branch,
+        copies,
+        Acting::Discard,
+        Trigger::Verb,
+        dry_run,
+        &ask,
+    )
+    .map(Some)
+}
+
 /// How far an operation that may be a dry run reaches: a rehearsal moves no ref, and
 /// still judges the base where the origin has it now.
 fn reach_for(dry_run: bool) -> Reach {
@@ -3288,7 +3375,7 @@ fn act(
     loop {
         let classified = census.classify(branch, copies, ask)?;
         let derivation = classified.derivation;
-        if !acting.permits(classified.retirement.class, classified.retirement.reason) {
+        if !ask.admits(acting, &classified.retirement, || census.opened_url(branch)) {
             return Ok(Retired {
                 derivation,
                 ..Retired::nothing(classified.retirement, RetireOutcome::Kept)
@@ -3881,6 +3968,7 @@ mod unknown_causes {
         providers
             .vcs
             .open_session(SessionRequest {
+                worktree_of: None,
                 repo: "project".to_owned(),
                 branch: Some(BRANCH.to_owned()),
                 branch_name: None,

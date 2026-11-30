@@ -103,6 +103,7 @@ fn session_adopt_hands_back_the_supplied_repository_sides_session() {
     // A real session, so the record `adopt` reads afterwards is a real one.
     let session = Git
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/adopted".to_owned()),
             branch_name: None,
@@ -162,6 +163,7 @@ fn publishing_goes_through_the_supplied_repository_side() {
     let vcs = knowing(&identity);
     let session = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/provided".to_owned()),
             branch_name: None,
@@ -224,6 +226,7 @@ fn closing_a_session_goes_through_the_supplied_repository_side() {
     let vcs = knowing(&identity);
     let session = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/closed".to_owned()),
             branch_name: None,
@@ -280,6 +283,7 @@ fn recovering_a_branch_opens_its_change_on_the_supplied_host() {
     // incomplete-step marker only `recover` may publish.
     let session = Git
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/interrupted".to_owned()),
             branch_name: None,
@@ -355,6 +359,7 @@ fn the_change_verbs_go_through_the_supplied_repository_side_and_host() {
     let vcs = knowing(&identity);
     let session = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/described".to_owned()),
             branch_name: None,

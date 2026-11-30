@@ -113,6 +113,7 @@ fn the_real_checks_on_a_real_pull_request_are_read_and_their_log_fetched() {
     let session = providers
         .vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: format!("github.com/{slug}"),
             branch: Some(branch.clone()),
             branch_name: None,

@@ -281,6 +281,12 @@ pub struct WorkspaceCapacity {
     /// Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ineligible: Vec<IneligibleSlot>,
+    /// The open session holding the slot the request's
+    /// [`worktree_of`](SessionRequest::worktree_of) names, which this request waits
+    /// for: set only then, with `admitted` false and `admits` nought, because that
+    /// open places nothing until the holder closes. Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_on: Option<SessionToken>,
 }
 
 /// What `pool status` reports: the capacity, and every slot.
@@ -633,7 +639,7 @@ fn state_of(
 /// a fact rather than a failure. One that is there and cannot be listed is `Err`,
 /// carrying git's refusal: a count nobody got is not a count of none, and what this
 /// decides is whether a slot may be removed.
-fn retained_branches(
+pub(crate) fn retained_branches(
     clone: &Path,
     lender: Option<&Path>,
 ) -> std::result::Result<Vec<String>, String> {
@@ -916,50 +922,276 @@ fn recreate_broken(survey: &Survey, ask: &Ask<'_>) -> Result<Option<Taken>> {
         if !matches!(slot.state, SlotState::Broken { .. }) {
             continue;
         }
-        // A probe until something is removed: most of a broken slot is kept.
-        let Some(_closing) = crate::checkout_reads::try_probing(&slot.clone_dir())? else {
-            continue;
-        };
-        let clone = slot.clone_dir();
-        let worktree = slot.worktree();
-        // A slot bound to another lender is not this request's to rebuild any more
-        // than to take.
-        if bound_lender(slot).is_some_and(|lender| lender != ask.execution) {
-            continue;
+        if let Some(taken) = recreate(slot, ask)? {
+            return Ok(Some(taken));
         }
-        let Some(held) = lock::try_exclusive(&workspace::occupancy_identity(&slot.dir))? else {
-            continue;
-        };
-        let cut = if git::is_repo(&clone) {
-            if git::is_repo(&worktree) {
-                Cut::Warm
-            } else {
-                if worktree.exists() {
-                    let _removing = crate::checkout_reads::try_closing(&clone)?;
-                    std::fs::remove_dir_all(&worktree)
-                        .map_err(error::at("remove the broken worktree at", &worktree))?;
-                }
-                // The clone still registers the worktree it lost; a fresh `worktree
-                // add` at the same path is refused until that registration is gone.
-                git::worktree_prune(&clone)?;
-                Cut::KeptClone
-            }
-        } else {
-            let _removing = crate::checkout_reads::try_closing(&clone)?;
-            std::fs::remove_dir_all(&slot.dir)
-                .map_err(error::at("remove the broken slot at", &slot.dir))?;
-            std::fs::create_dir(&slot.dir).map_err(error::at("create", &slot.dir))?;
-            Cut::Fresh
-        };
-        write_record(&slot.dir, &fresh_record(slot.number, ask))?;
-        return Ok(Some(Taken {
-            number: slot.number,
-            dir: slot.dir.clone(),
-            cut,
-            held,
-        }));
     }
     Ok(None)
+}
+
+/// One broken slot recreated in place for `ask`, or `None` where another lender's or
+/// another holder's it is.
+fn recreate(slot: &Surveyed, ask: &Ask<'_>) -> Result<Option<Taken>> {
+    // A probe until something is removed: most of a broken slot is kept.
+    let Some(_closing) = crate::checkout_reads::try_probing(&slot.clone_dir())? else {
+        return Ok(None);
+    };
+    let clone = slot.clone_dir();
+    let worktree = slot.worktree();
+    // A slot bound to another lender is not this request's to rebuild any more
+    // than to take.
+    if bound_lender(slot).is_some_and(|lender| lender != ask.execution) {
+        return Ok(None);
+    }
+    let Some(held) = lock::try_exclusive(&workspace::occupancy_identity(&slot.dir))? else {
+        return Ok(None);
+    };
+    let cut = if git::is_repo(&clone) {
+        if git::is_repo(&worktree) {
+            Cut::Warm
+        } else {
+            if worktree.exists() {
+                let _removing = crate::checkout_reads::try_closing(&clone)?;
+                std::fs::remove_dir_all(&worktree)
+                    .map_err(error::at("remove the broken worktree at", &worktree))?;
+            }
+            // The clone still registers the worktree it lost; a fresh `worktree
+            // add` at the same path is refused until that registration is gone.
+            git::worktree_prune(&clone)?;
+            Cut::KeptClone
+        }
+    } else {
+        let _removing = crate::checkout_reads::try_closing(&clone)?;
+        std::fs::remove_dir_all(&slot.dir)
+            .map_err(error::at("remove the broken slot at", &slot.dir))?;
+        std::fs::create_dir(&slot.dir).map_err(error::at("create", &slot.dir))?;
+        Cut::Fresh
+    };
+    write_record(&slot.dir, &fresh_record(slot.number, ask))?;
+    Ok(Some(Taken {
+        number: slot.number,
+        dir: slot.dir.clone(),
+        cut,
+        held,
+    }))
+}
+
+/// The directory of the earlier session a request's
+/// [`worktree_of`](SessionRequest::worktree_of) names, as far as the session records
+/// alone decide it — or why it cannot be reused.
+#[derive(Debug, Clone)]
+pub(crate) enum Earlier {
+    /// It worked in this slot of the identity's pool.
+    Slot { number: u32 },
+    /// It worked in this run root under the identity's `runs/`.
+    RunRoot { dir: PathBuf },
+    /// Its directory is not this request's to reuse.
+    Declined { reason: String },
+}
+
+/// Which directory the closed session `token` of this identity worked in, read from its
+/// record: every way that record does not name one this request may reuse is
+/// [`Earlier::Declined`], with the reason, and never a refusal of the open.
+pub(crate) fn earlier(
+    resolution: &Resolution,
+    identity_root: &Path,
+    token: &SessionToken,
+) -> Earlier {
+    let declined = |reason: String| Earlier::Declined { reason };
+    let record = match workspace::existing(&token.0) {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return declined(format!(
+                "no session {:?} is recorded on this host, so there is no directory of its to \
+                 reuse",
+                token.0
+            ))
+        }
+        Err(failure) => {
+            return declined(format!(
+                "the record of session {:?} could not be read: {failure}",
+                token.0
+            ))
+        }
+    };
+    if record.identity != resolution.key {
+        return declined(format!(
+            "session {:?} is a session of {}, not of {}, and a directory is reused only \
+             within one identity",
+            token.0, record.identity, resolution.key
+        ));
+    }
+    if record.state == Lifecycle::Open {
+        return declined(format!(
+            "session {:?} is still open in {}; its directory is reused only once it is \
+             closed",
+            token.0,
+            record.worktree.display()
+        ));
+    }
+    match record.slot {
+        Some(number) if record.run_root == pool_dir(identity_root).join(number.to_string()) => {
+            Earlier::Slot { number }
+        }
+        None if record.run_root.parent() == Some(identity_root.join("runs").as_path()) => {
+            Earlier::RunRoot {
+                dir: record.run_root,
+            }
+        }
+        // llmlint: ignore[changed_behavior_has_e2e] uncovered: every open writes its record's run root as exactly one of the two shapes matched above, so only a record edited by hand — or one a later build lays out differently — names anywhere else; it is declined rather than trusted, because reusing a path this build did not cut is how an open would come to work in somebody else's directory.
+        _ => declined(format!(
+            "session {:?} worked in {}, which is neither a slot of {}'s pool nor a run root \
+             under its runs/",
+            token.0,
+            record.run_root.display(),
+            resolution.key
+        )),
+    }
+}
+
+/// Place a session on slot `number` — the slot the earlier session its request names
+/// worked in — or say why it cannot be.
+///
+/// The slot is taken exactly as [`place`] takes one: warm where it is idle, recreated
+/// in place where it is broken, and cut again at the same path where it is gone and
+/// the pool still admits a slot of that number. A slot an open session or a live
+/// maintenance run holds is waited for rather than declined: refused as
+/// [`Error::PoolExhausted`], naming that holder, as [`place`] refuses an identity with
+/// nothing left — so a caller that holds on that answer holds on this one too.
+pub(crate) fn place_on(
+    ask: &Ask<'_>,
+    number: u32,
+    earlier: &SessionToken,
+) -> Result<std::result::Result<Placement, String>> {
+    let _reads = crate::checkout_reads::teardown(&ask.resolution.key)?;
+    let pool = pool_dir(ask.identity_root);
+    crate::home::ensure_dir(&pool)?;
+    let serial = placement_turn(&pool)?;
+    let mut survey = survey(&ask.resolution.key, &pool)?;
+    shed(&mut survey, ask.resolved.file_pool, ask.execution);
+    let pool_size = &ask.resolved.pool;
+    if pool_size.value == 0 {
+        return Ok(Err(format!(
+            "this open's pool is 0 (from {}), which places no session on a slot",
+            pool_size.from
+        )));
+    }
+    let found = survey.slots.iter().find(|slot| slot.number == number);
+    if let Some(slot) = found {
+        if matches!(
+            slot.state,
+            SlotState::InUse { .. } | SlotState::Maintaining { .. }
+        ) {
+            return Err(held_slot(ask, &survey, slot, earlier));
+        }
+    }
+    let taken = match found {
+        Some(slot) => {
+            if let Some(lender) = bound_lender(slot).filter(|lender| lender != ask.execution) {
+                return Ok(Err(format!(
+                    "slot {number} is bound to the execution checkout {}, not to this \
+                     request's {}",
+                    lender.display(),
+                    ask.execution.display()
+                )));
+            }
+            match &slot.state {
+                SlotState::Broken { .. } => recreate(slot, ask)?,
+                _ => match lock::try_exclusive(&workspace::occupancy_identity(&slot.dir))? {
+                    None => None,
+                    Some(held) => match occupants(slot) {
+                        pids if pids.is_empty() => Some(Taken {
+                            number,
+                            dir: slot.dir.clone(),
+                            cut: Cut::Warm,
+                            held,
+                        }),
+                        pids => {
+                            return Ok(Err(format!(
+                                "processes {pids:?} are still working inside slot {number}"
+                            )))
+                        }
+                    },
+                },
+            }
+            .ok_or_else(|| format!("slot {number} is held by another placement or a prune"))
+        }
+        None if number > pool_size.value
+            || u32::try_from(survey.slots.len()).unwrap_or(u32::MAX) >= pool_size.value =>
+        {
+            Err(format!(
+                "slot {number} is gone, and the pool of {} is {} (from {}) with {} slot(s) \
+                 standing, so it admits no slot {number}",
+                ask.resolution.key,
+                pool_size.value,
+                pool_size.from,
+                survey.slots.len()
+            ))
+        }
+        None => cut_at(&survey, ask, number)?
+            .ok_or_else(|| format!("slot {number} was cut by another open first")),
+    };
+    Ok(taken.map(|taken| Placement::Slot {
+        number: taken.number,
+        dir: taken.dir.clone(),
+        cut: taken.cut,
+        _held: taken.held,
+        _serial: serial,
+    }))
+}
+
+/// Whether an identity whose sessions are placed on its pool admits one more under
+/// `runs/` now, for a session reusing the run root an earlier one worked in: the
+/// placement, holding the pool's serialization through the record's save, or why not.
+pub(crate) fn place_run_root(ask: &Ask<'_>) -> Result<std::result::Result<Placement, String>> {
+    let _reads = crate::checkout_reads::teardown(&ask.resolution.key)?;
+    let pool = pool_dir(ask.identity_root);
+    crate::home::ensure_dir(&pool)?;
+    let serial = placement_turn(&pool)?;
+    let survey = survey(&ask.resolution.key, &pool)?;
+    let overflow_in_use = u32::try_from(survey.overflow().len()).unwrap_or(u32::MAX);
+    if ask.resolved.overflow.value.admits(overflow_in_use) {
+        return Ok(Ok(Placement::RunRoot {
+            _serial: Some(serial),
+        }));
+    }
+    Ok(Err(format!(
+        "the overflow of {} is {} (from {}) with {overflow_in_use} in use, so it admits no \
+         run root now",
+        ask.resolution.key, ask.resolved.overflow.value, ask.resolved.overflow.from
+    )))
+}
+
+/// The refusal of a request waiting on slot `slot`, which an open session or a live
+/// maintenance run holds: [`exhausted`]'s, led by which slot it waits on and who holds
+/// it.
+fn held_slot(ask: &Ask<'_>, survey: &Survey, slot: &Surveyed, earlier: &SessionToken) -> Error {
+    let holder = match &slot.state {
+        SlotState::InUse { session } => match survey
+            .open
+            .iter()
+            .find(|record| *record.token == *session.0)
+        {
+            Some(record) => describe(record),
+            None => format!("session {}", session.0),
+        },
+        SlotState::Maintaining { pid, since } => {
+            format!("a maintenance run, pid {pid}, since {since}")
+        }
+        _ => "nothing".to_owned(),
+    };
+    let rest = match exhausted(ask, survey) {
+        Error::PoolExhausted { reason } => reason,
+        other => other.to_string(),
+    };
+    Error::PoolExhausted {
+        reason: format!(
+            "slot {number}, where session {earlier} worked, is held by {holder}; this open \
+             waits for it to be returned — open again once it is. {rest}",
+            number = slot.number,
+            earlier = earlier.0,
+        ),
+    }
 }
 
 /// The processes still working inside an idle slot an open would otherwise take.
@@ -1088,6 +1320,26 @@ fn cut_new(survey: &Survey, ask: &Ask<'_>) -> Result<Taken> {
             held,
         });
     }
+}
+
+/// A new slot at exactly `number`, or `None` where another open cut it first.
+fn cut_at(survey: &Survey, ask: &Ask<'_>, number: u32) -> Result<Option<Taken>> {
+    let dir = survey.pool.join(number.to_string());
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+        Err(e) => return Err(error::at("create", &dir)(e)),
+    }
+    let Some(held) = lock::try_exclusive(&workspace::occupancy_identity(&dir))? else {
+        return Ok(None);
+    };
+    write_record(&dir, &fresh_record(number, ask))?;
+    Ok(Some(Taken {
+        number,
+        dir,
+        cut: Cut::Fresh,
+        held,
+    }))
 }
 
 fn fresh_record(number: u32, ask: &Ask<'_>) -> SlotRecord {
@@ -1319,6 +1571,31 @@ fn capacity_of(asked: &Asked, survey: &Survey, request: &SessionRequest) -> Work
     let admitted = resumes(asked, request)
         || (resolved.pool.value > 0 && (takeable_after > 0 || can_create > 0))
         || resolved.overflow.value.admits(overflow_in_use);
+    // A request reusing a slot somebody holds waits for that slot, whatever else the
+    // identity has free: its open is refused until the holder closes.
+    let held = request
+        .worktree_of
+        .as_ref()
+        .filter(|_| resolved.pool.value > 0)
+        .and_then(|token| {
+            let Earlier::Slot { number } = earlier(&asked.resolution, &asked.identity_root, token)
+            else {
+                return None;
+            };
+            survey
+                .slots
+                .iter()
+                .find(|slot| slot.number == number)
+                .and_then(|slot| match &slot.state {
+                    SlotState::InUse { session } => Some(Some(session.clone())),
+                    SlotState::Maintaining { .. } => Some(None),
+                    _ => None,
+                })
+        });
+    let (admits, admitted, waiting_on) = match held {
+        Some(holder) => (Bound::Bounded(0), false, holder),
+        None => (admits, admitted, None),
+    };
     WorkspaceCapacity {
         identity: asked.resolution.key.clone(),
         pool: resolved.pool.value,
@@ -1331,6 +1608,7 @@ fn capacity_of(asked: &Asked, survey: &Survey, request: &SessionRequest) -> Work
         admits,
         admitted,
         ineligible,
+        waiting_on,
     }
 }
 
@@ -1382,6 +1660,7 @@ pub fn pool_status(repo: &str) -> Result<PoolStatus> {
         labels: Default::default(),
         refuse_conflicts: false,
         caller_merges_base: false,
+        worktree_of: None,
     };
     let asked = asked(&request)?;
     let _reads = crate::checkout_reads::identity(&asked.resolution.key)?;
@@ -1412,6 +1691,7 @@ pub fn pool_prune(repo: &str) -> Result<PruneReport> {
         labels: Default::default(),
         refuse_conflicts: false,
         caller_merges_base: false,
+        worktree_of: None,
     };
     let asked = asked(&request)?;
     let _reads = crate::checkout_reads::teardown(&asked.resolution.key)?;

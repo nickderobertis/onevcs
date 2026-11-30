@@ -698,6 +698,14 @@ pub struct SessionOpenArgs {
     // contract-fixed `SessionRequest::caller_merges_base: bool`.
     #[arg(long)]
     pub caller_merges_base: bool,
+    /// Open in the directory the earlier, closed session TOKEN of this identity
+    /// worked in — its pool slot, or its run root — so a harness that files its
+    /// conversation by directory finds it again. Where that directory cannot be reused
+    /// the session is placed as usual and `worktree_reuse` says why; a slot another
+    /// open session holds is refused as exhausted until it is returned.
+    // llmlint: ignore[invalid_states_unrepresentable] typed text, wrapped into the contract's `SessionToken` in `app::session_open` as every other token argument here is; the open checks it with `ids::is_safe_name` and declines one that is not a token, naming it, rather than refusing the open.
+    #[arg(long, value_name = "TOKEN")]
+    pub worktree_of: Option<String>,
 }
 
 /// A session token, for the commands that take nothing else.
@@ -816,6 +824,9 @@ pub enum ChangeCommand {
     Retarget(ChangeRetargetArgs),
     /// Restore a closed change request's deleted base and reopen it as the draft it was.
     Reopen(ChangeReopenArgs),
+    /// Close a change request saying why, and delete its head branch from the origin
+    /// and from everywhere this host holds it.
+    Close(ChangeCloseArgs),
 }
 
 /// Arguments for `onevcs change standings`.
@@ -904,6 +915,26 @@ pub struct ChangeReopenArgs {
     #[arg(long, value_name = "R")]
     pub repo: Option<String>,
     /// Report what the reopen did as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `onevcs change close`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct ChangeCloseArgs {
+    /// The change request, by URL.
+    // llmlint: ignore[invalid_states_unrepresentable] typed text, parsed into a `Url` in
+    // `app::change_url`, where the refusal names what the operator typed.
+    #[arg(value_name = "URL")]
+    pub change: String,
+    /// Why it is closed, posted on it as one conversation comment. Never blank.
+    #[arg(long, value_name = "TEXT")]
+    pub reason: String,
+    /// The repository: its identity, or a registered checkout's path. Omitted, the one
+    /// the URL names.
+    #[arg(long, value_name = "R")]
+    pub repo: Option<String>,
+    /// Report what the close did as JSON.
     #[arg(long)]
     pub json: bool,
 }

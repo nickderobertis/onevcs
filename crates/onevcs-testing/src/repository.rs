@@ -23,6 +23,7 @@ use onevcs::{
     FailureKind, HeldBy, Holding, Hosting, Identity, Landed, Lifecycle, MergeOutcome, MergePolicy,
     PreservedBranch, Provenance, Publication, PublishOutcome, PublishRequest, Recoverable,
     RemoteHost, Result, Scope, Session, SessionRecord, SessionRequest, SessionToken, Sha, Vcs,
+    WorktreeReuse,
 };
 
 use crate::events::{self, Emission};
@@ -198,8 +199,21 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
                 base,
                 token: token.clone(),
                 conflict: None,
+                worktree_reuse: None,
             };
             state.sessions.push(session.clone());
+            // A provider keeps no directories between sessions, so an earlier one's is
+            // never there to reuse: the session opens where it always does, and says so.
+            let session = Session {
+                worktree_reuse: req
+                    .worktree_of
+                    .clone()
+                    .map(|earlier| WorktreeReuse::Declined {
+                        session: earlier,
+                        reason: "this provider keeps no session directories to reuse".to_owned(),
+                    }),
+                ..session
+            };
             state
                 .session_identities
                 .insert(token.clone(), identity.origin.clone());
@@ -208,12 +222,7 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
                     .session_labels
                     .insert(token.clone(), req.labels.clone());
             }
-            let emission = Emission {
-                stream: token.0.clone(),
-                identity: Some(identity.origin.clone()),
-                kind: EventKind::SessionOpened,
-                result: EmissionResult::Success,
-                payload: object(json!({
+            let mut payload = object(json!({
                     "token": token.0,
                     "identity": identity.origin,
                     "branch": session.branch,
@@ -228,7 +237,18 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
                     // that keeps no pool can make — and the one every real session
                     // gets on a host that configures none.
                     "placement": {"kind": "run-root"},
-                })),
+            }));
+            // Written only where the request named an earlier session, as the real
+            // open writes it.
+            if let Some(reuse) = &session.worktree_reuse {
+                payload.insert("worktree_reuse".to_owned(), json!(reuse));
+            }
+            let emission = Emission {
+                stream: token.0.clone(),
+                identity: Some(identity.origin.clone()),
+                kind: EventKind::SessionOpened,
+                result: EmissionResult::Success,
+                payload,
             };
             Ok((session, emission))
         })?;

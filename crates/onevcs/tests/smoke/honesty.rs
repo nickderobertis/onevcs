@@ -192,6 +192,7 @@ fn ready_to_publish(
 ) -> String {
     let session = vcs
         .open_session(SessionRequest {
+            worktree_of: None,
             repo: identity.to_owned(),
             branch: Some(branch.to_owned()),
             branch_name: None,

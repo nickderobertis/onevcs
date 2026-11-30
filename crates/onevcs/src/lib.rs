@@ -42,7 +42,8 @@
 //! [`publish_branch`], [`recover`], [`work_status`], [`import_branch`],
 //! [`integrate`], [`sync`], [`sweep`], [`rules_check`], [`read_artifact`],
 //! [`review_comments`], [`reply_to_comment`], [`change_standings`],
-//! [`review_standings`], [`retarget_change`], [`reopen_change`] and [`EventLines`] are
+//! [`review_standings`], [`retarget_change`], [`reopen_change`], [`close_change`] and
+//! [`EventLines`] are
 //! the rest, and a command with no such operation fails this crate's own contract
 //! suite.
 
@@ -210,7 +211,7 @@ pub use rules_apply::{rules_apply, RulesApplied, RulesApplyRequest};
 pub use session::{
     Detail, HeldBy, Holding, Lifecycle, LineChange, Liveness, NetNegative, OnOrigin, OpenConflict,
     PreservedBranch, Provenance, Recoverable, Scope, Selection, Session, SessionHolder,
-    SessionRecord, SessionRequest, SessionToken,
+    SessionRecord, SessionRequest, SessionToken, WorktreeReuse,
 };
 pub use stack_base::{StackBase, StackBaseOutcome, StackBaseRequest, StackParent};
 pub use standing_comment::{
@@ -218,11 +219,11 @@ pub use standing_comment::{
     StandingCommentRequest, StandingCommentStatus,
 };
 pub use standings::{
-    change_standings, follow_checks, reopen_change, retarget_change, review_standings,
-    ChangeStanding, ChangeStandings, ChangeStandingsRequest, ChangeState, ChecksVerdict,
-    FollowChecksRequest, FollowedChange, FollowedChecks, FollowedHead, ReopenRequest, Reopened,
-    RetargetOutcome, RetargetRequest, Retargeted, ReviewStandings, ReviewStandingsRequest,
-    ReviewTarget,
+    change_standings, close_change, follow_checks, reopen_change, retarget_change,
+    review_standings, BranchRemoval, ChangeStanding, ChangeStandings, ChangeStandingsRequest,
+    ChangeState, ChecksVerdict, CloseOutcome, CloseRequest, Closed, FollowChecksRequest,
+    FollowedChange, FollowedChecks, FollowedHead, ReopenRequest, Reopened, RetargetOutcome,
+    RetargetRequest, Retargeted, ReviewStandings, ReviewStandingsRequest, ReviewTarget,
 };
 pub use stream::{EventLine, EventLines, EventStream, OperationEvents};
 pub use sweep::Report as SweepReport;

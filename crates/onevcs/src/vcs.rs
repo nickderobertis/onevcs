@@ -199,11 +199,7 @@ impl Vcs for Git {
 
     fn open_session(&self, req: SessionRequest) -> Result<Session> {
         let registry = store::load()?;
-        let (record, _stream, conflict) = workspace::open(&registry, &req)?;
-        Ok(Session {
-            conflict,
-            ..record.session()
-        })
+        Ok(workspace::open(&registry, &req)?.session())
     }
 
     fn adopt_session(&self, token: SessionToken) -> Result<Session> {
