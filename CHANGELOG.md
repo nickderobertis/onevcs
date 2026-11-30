@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.0](https://github.com/nickderobertis/onevcs/compare/v0.69.2...v0.70.0) - 2026-11-30
+
+### Added
+
+- *(session)* [**breaking**] reopen a session where an earlier one worked, and close a change request deleting its branch ([#728](https://github.com/nickderobertis/onevcs/pull/728))
+
 ## [0.69.2](https://github.com/nickderobertis/onevcs/compare/v0.69.1...v0.69.2) - 2026-11-27
 
 ### Performance
