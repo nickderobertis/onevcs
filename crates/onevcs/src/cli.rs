@@ -703,6 +703,7 @@ pub struct SessionOpenArgs {
     /// conversation by directory finds it again. Where that directory cannot be reused
     /// the session is placed as usual and `worktree_reuse` says why; a slot another
     /// open session holds is refused as exhausted until it is returned.
+    // llmlint: ignore[invalid_states_unrepresentable] typed text, wrapped into the contract's `SessionToken` in `app::session_open` as every other token argument here is; the open checks it with `ids::is_safe_name` and declines one that is not a token, naming it, rather than refusing the open.
     #[arg(long, value_name = "TOKEN")]
     pub worktree_of: Option<String>,
 }

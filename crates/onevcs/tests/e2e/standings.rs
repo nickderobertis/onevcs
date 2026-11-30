@@ -3664,12 +3664,28 @@ fn a_withdrawn_draft_is_closed_saying_why_and_its_branch_deleted_everywhere_this
     assert_eq!(retired.len(), 1, "the discard's own record: {retired:?}");
     assert_eq!(retired[0]["payload"]["mode"], "discard", "{retired:?}");
 
-    // Again: already closed, already gone, and nothing written.
+    // Again: already closed, already gone, and nothing written — read as JSON and as
+    // the line a person reads.
     let events = change_events(world, number).len();
     let again_from = world.ledger().len();
     let again = succeeded(&close(world, number, reason));
     assert_eq!(again["outcome"], "already-closed");
     assert_eq!(again["branch_removal"], "already-gone");
+    let said = world
+        .onevcs()
+        .args(["change", "close", &url(number), "--reason", reason])
+        .output()
+        .expect("the binary runs");
+    assert!(said.status.success());
+    let said = String::from_utf8_lossy(&said.stdout);
+    assert!(
+        said.contains(&format!(
+            "{} was already closed; its branch {BRANCH} was already gone",
+            url(number)
+        )),
+        "{said}"
+    );
+    assert!(said.contains("cost: "), "{said}");
     assert!(writes(&since(world, again_from)).is_empty(), "no write");
     assert_eq!(change_events(world, number).len(), events, "no event");
     assert_eq!(
@@ -3900,9 +3916,21 @@ fn a_deletion_the_origin_declines_is_reported_and_the_next_close_finishes_it() {
 
     std::fs::remove_file(&declining).expect("the origin accepts");
     let before = world.ledger().len();
-    let finished = succeeded(&close(world, number, "withdrawn"));
-    assert_eq!(finished["outcome"], "already-closed");
-    assert_eq!(finished["branch_removal"], "deleted");
+    let finished = world
+        .onevcs()
+        .args(["change", "close", &url(number), "--reason", "withdrawn"])
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&finished.stdout);
+    assert!(finished.status.success(), "{said}");
+    assert!(
+        said.contains(&format!(
+            "{} was already closed; its branch feature/stuck deleted from the origin and \
+             this host",
+            url(number)
+        )),
+        "{said}"
+    );
     assert!(
         writes(&since(world, before)).is_empty(),
         "nothing posted again"

@@ -156,7 +156,7 @@ fn a_session_naming_an_earlier_ones_directory_opens_where_it_always_does_and_say
     // A provider keeps no directories between sessions, so there is never an earlier
     // one to reuse: the open places the session as usual and declines, and a request
     // naming none reports nothing.
-    let _home = Home::new();
+    let home = Home::new();
     let vcs = MemoryVcs::seeded(one_repository());
     let request = |worktree_of: Option<SessionToken>| SessionRequest {
         repo: "widgets".to_owned(),
@@ -178,6 +178,16 @@ fn a_session_naming_an_earlier_ones_directory_opens_where_it_always_does_and_say
         .open_session(request(Some(first.token.clone())))
         .expect("a session naming an earlier one opens");
     assert_ne!(second.worktree, first.worktree);
+    let opened = |token: &SessionToken| home.events(&token.0)[0]["payload"].clone();
+    assert!(
+        opened(&first.token).get("worktree_reuse").is_none(),
+        "a request naming none writes the payload it always wrote"
+    );
+    assert_eq!(
+        opened(&second.token)["worktree_reuse"],
+        serde_json::to_value(&second.worktree_reuse).expect("serializes"),
+        "the event carries what the open answered"
+    );
     match second.worktree_reuse {
         Some(onevcs::WorktreeReuse::Declined { session, reason }) => {
             assert_eq!(session, first.token);

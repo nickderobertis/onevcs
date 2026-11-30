@@ -940,6 +940,7 @@ pub struct Closed {
     /// Whether this call closed it.
     pub outcome: CloseOutcome,
     /// Its head branch.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract amendment fixes this field as `String`, the way `Reopened::restored_base` spells a branch, and the engine builds against exactly that; the value has passed `branch_name`'s git-grammar check before it is written here.
     pub branch: String,
     /// Whether this call deleted that branch.
     pub branch_removal: BranchRemoval,

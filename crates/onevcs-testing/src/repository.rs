@@ -222,12 +222,7 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
                     .session_labels
                     .insert(token.clone(), req.labels.clone());
             }
-            let emission = Emission {
-                stream: token.0.clone(),
-                identity: Some(identity.origin.clone()),
-                kind: EventKind::SessionOpened,
-                result: EmissionResult::Success,
-                payload: object(json!({
+            let mut payload = object(json!({
                     "token": token.0,
                     "identity": identity.origin,
                     "branch": session.branch,
@@ -242,7 +237,18 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
                     // that keeps no pool can make — and the one every real session
                     // gets on a host that configures none.
                     "placement": {"kind": "run-root"},
-                })),
+            }));
+            // Written only where the request named an earlier session, as the real
+            // open writes it.
+            if let Some(reuse) = &session.worktree_reuse {
+                payload.insert("worktree_reuse".to_owned(), json!(reuse));
+            }
+            let emission = Emission {
+                stream: token.0.clone(),
+                identity: Some(identity.origin.clone()),
+                kind: EventKind::SessionOpened,
+                result: EmissionResult::Success,
+                payload,
             };
             Ok((session, emission))
         })?;

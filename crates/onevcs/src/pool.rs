@@ -1038,6 +1038,7 @@ pub(crate) fn earlier(
                 dir: record.run_root,
             }
         }
+        // llmlint: ignore[changed_behavior_has_e2e] uncovered: every open writes its record's run root as exactly one of the two shapes matched above, so only a record edited by hand — or one a later build lays out differently — names anywhere else; it is declined rather than trusted, because reusing a path this build did not cut is how an open would come to work in somebody else's directory.
         _ => declined(format!(
             "session {:?} worked in {}, which is neither a slot of {}'s pool nor a run root \
              under its runs/",

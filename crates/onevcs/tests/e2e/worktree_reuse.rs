@@ -547,3 +547,81 @@ fn a_branch_an_open_session_holds_is_resumed_and_the_reuse_declined_naming_it() 
     assert!(reason.contains(&token(&holder)), "{reason}");
     close(&fixture, &token(&holder));
 }
+
+#[test]
+fn a_token_that_is_no_token_and_a_pool_of_nought_are_declined_and_placed_as_usual() {
+    let fixture = pooled(&sized(1, "unlimited"));
+    let unusable = open(&fixture, &["--worktree-of", "../elsewhere"]);
+    assert_declined(
+        &fixture,
+        &unusable,
+        "../elsewhere",
+        "is not a session token",
+    );
+    assert_eq!(
+        placement(&fixture, &unusable),
+        json!({"kind": "slot", "slot": 1, "created": true})
+    );
+    close(&fixture, &token(&unusable));
+
+    let fresh = open(
+        &fixture,
+        &["--pool", "0", "--worktree-of", &token(&unusable)],
+    );
+    assert_declined(&fixture, &fresh, &token(&unusable), "pool is 0");
+    assert_eq!(placement(&fixture, &fresh), json!({"kind": "run-root"}));
+    close(&fixture, &token(&fresh));
+}
+
+#[test]
+fn a_slot_a_leftover_worker_is_still_inside_is_declined_and_placed_as_usual() {
+    let fixture = pooled(&sized(1, "unlimited"));
+    let first = open(&fixture, &[]);
+    let slot_tree = worktree(&first);
+    close(&fixture, &token(&first));
+    // A worker the dispatch left behind, still writing into the returned tree.
+    std::fs::write(slot_tree.join("still-writing.log"), "...\n").expect("its output");
+    let worker = orphan_working_in(&slot_tree);
+    let later = open(&fixture, &["--worktree-of", &token(&first)]);
+    stop_orphan(worker);
+    assert_declined(
+        &fixture,
+        &later,
+        &token(&first),
+        "still working inside slot 1",
+    );
+    assert_eq!(placement(&fixture, &later), json!({"kind": "run-root"}));
+    close(&fixture, &token(&later));
+}
+
+#[test]
+fn closing_the_earlier_session_again_leaves_the_later_ones_reused_run_root_alone() {
+    let fixture = Fixture::local(&local_direct());
+    let first = open(&fixture, &["--branch", "feature/redo"]);
+    let tree = worktree(&first);
+    close(&fixture, &token(&first));
+    let second = open(
+        &fixture,
+        &["--branch", "feature/redo", "--worktree-of", &token(&first)],
+    );
+    assert_reused(&fixture, &second, &token(&first), &tree);
+    std::fs::write(tree.join("in-progress.txt"), "the later session's\n").expect("work");
+    // The earlier record names the same run root, and is no longer what owns it.
+    fixture
+        .world
+        .onevcs()
+        .args(["session", "close", &token(&first)])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read_to_string(tree.join("in-progress.txt")).expect("left alone"),
+        "the later session's\n"
+    );
+    assert_eq!(
+        fixture
+            .world
+            .git(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "feature/redo"
+    );
+    close(&fixture, &token(&second));
+}

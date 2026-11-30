@@ -1623,6 +1623,7 @@ fn claim_run_root(dir: &Path, lender: &Path) -> Result<std::result::Result<lock:
                 lender.display()
             ))))
         }
+        // llmlint: ignore[changed_behavior_has_e2e] uncovered: a leftover clone git reads as a repository and then will not list the branches of takes a damaged ref store, which no verb produces; `retained_branches` is the same read `pool prune` and the shed keep a slot on, and here as there a listing nobody got is not "nothing retained", so the path is declined as occupied and nothing in it is removed.
         Err(refusal) => {
             return Ok(Err(occupied(&format!(
                 "its clone could not be listed: {refusal}"
