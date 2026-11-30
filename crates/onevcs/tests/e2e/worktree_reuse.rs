@@ -625,3 +625,34 @@ fn closing_the_earlier_session_again_leaves_the_later_ones_reused_run_root_alone
     );
     close(&fixture, &token(&second));
 }
+
+#[test]
+fn a_pooled_identitys_run_root_is_reused_where_its_overflow_admits_one_and_counted_against_it() {
+    let fixture = pooled(&sized(1, "1"));
+    inhabit(&fixture.world);
+    let first = open(&fixture, &["--pool", "0"]);
+    assert_eq!(placement(&fixture, &first), json!({"kind": "run-root"}));
+    let tree = worktree(&first);
+    close(&fixture, &token(&first));
+    let second = open(&fixture, &["--worktree-of", &token(&first)]);
+    assert_reused(&fixture, &second, &token(&first), &tree);
+    assert_eq!(placement(&fixture, &second), json!({"kind": "run-root"}));
+    // It spends the overflow as any run root under `runs/` does.
+    let ordinary = onevcs::workspace_capacity(&SessionRequest {
+        repo: "project".to_owned(),
+        branch: None,
+        branch_name: None,
+        branch_prefix: None,
+        base: None,
+        execution_checkout: None,
+        pool: None,
+        overflow: None,
+        labels: Default::default(),
+        refuse_conflicts: false,
+        caller_merges_base: false,
+        worktree_of: None,
+    })
+    .expect("the capacity is answered");
+    assert_eq!(ordinary.overflow_in_use, 1, "{ordinary:?}");
+    close(&fixture, &token(&second));
+}
