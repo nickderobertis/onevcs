@@ -3812,3 +3812,131 @@ fn a_draft_this_hosts_publication_opened_is_closed_and_its_branch_deleted() {
     assert_eq!(retired.len(), 1, "{retired:?}");
     assert_eq!(retired[0]["payload"]["mode"], "discard");
 }
+
+#[test]
+fn a_host_that_answers_a_comment_or_a_close_other_than_as_asked_is_refused() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    stack.branch("feature/odd", "main", "odd.txt");
+    let number = stack.open("feature/odd", "main", true);
+    stack.reviews.pull(1);
+    let still_held = || {
+        assert!(stack.origin_refs().contains("refs/heads/feature/odd "));
+        assert!(holds_branch(world, &stack.checkout, "feature/odd"));
+    };
+
+    // A comment answered without the body it was given: nothing is closed.
+    stack.reviews.strip_next_post("body");
+    let before = world.ledger().len();
+    refused(&close(world, number, "withdrawn"), 2, "without the body");
+    let written: Vec<String> = writes(&since(world, before))
+        .iter()
+        .map(|entry| entry["method"].as_str().expect("a method").to_owned())
+        .collect();
+    assert_eq!(
+        written,
+        vec![format!("api POST repos/{SLUG}/issues/{number}/comments")],
+        "the close was withheld"
+    );
+    assert_eq!(world.change_request(number)["CLOSED"], "false");
+    still_held();
+
+    // A close the host answers as still open.
+    host_misbehaves(world, "close-ignored");
+    refused(&close(world, number, "withdrawn"), 2, "answered its state");
+    assert_eq!(world.change_request(number)["CLOSED"], "false");
+    still_held();
+    host_behaves(world, "close-ignored");
+
+    // A close the host answers as closed and still reports open when read again.
+    host_misbehaves(world, "close-misreported");
+    refused(
+        &close(world, number, "withdrawn"),
+        2,
+        "still reports it open",
+    );
+    still_held();
+    assert!(kinds(&change_events(world, number), "change-closed").is_empty());
+    host_behaves(world, "close-misreported");
+
+    let answered = succeeded(&close(world, number, "withdrawn"));
+    assert_eq!(answered["outcome"], "closed");
+    assert_eq!(answered["branch_removal"], "deleted");
+}
+
+#[test]
+fn a_deletion_the_origin_declines_is_reported_and_the_next_close_finishes_it() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    stack.branch("feature/stuck", "main", "stuck.txt");
+    let number = stack.open("feature/stuck", "main", true);
+    stack.reviews.pull(1);
+    // The origin declines every push while a file beside it says so.
+    let declining = stack.origin.join("declining");
+    let hook = stack.origin.join("hooks/pre-receive");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif [ -e '{}' ]; then echo 'declined by policy' >&2; exit 1; fi\n",
+            declining.display()
+        ),
+    )
+    .expect("a pre-receive hook");
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("an executable hook");
+    std::fs::write(&declining, "").expect("the origin declines");
+
+    refused(
+        &close(world, number, "withdrawn"),
+        2,
+        "was not deleted everywhere",
+    );
+    assert_eq!(
+        world.change_request(number)["CLOSED"],
+        "true",
+        "the close itself happened"
+    );
+    assert!(stack.origin_refs().contains("refs/heads/feature/stuck "));
+
+    std::fs::remove_file(&declining).expect("the origin accepts");
+    let before = world.ledger().len();
+    let finished = succeeded(&close(world, number, "withdrawn"));
+    assert_eq!(finished["outcome"], "already-closed");
+    assert_eq!(finished["branch_removal"], "deleted");
+    assert!(
+        writes(&since(world, before)).is_empty(),
+        "nothing posted again"
+    );
+    assert!(!stack.origin_refs().contains("refs/heads/feature/stuck "));
+    assert!(!holds_branch(world, &stack.checkout, "feature/stuck"));
+}
+
+#[test]
+fn a_close_whose_reason_the_public_boundary_refuses_writes_nothing() {
+    let (host, reviews) = boundary_stack();
+    let world = &host.world;
+    reviews.pull(1);
+    let change = "https://github.com/sample-owner/openwidget/pull/1";
+    let before = world.ledger().len();
+    let output = world
+        .onevcs()
+        .args([
+            "change",
+            "close",
+            change,
+            "--reason",
+            "Superseded by the quietharbor port.",
+        ])
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("public output carries a term of a private repository in its body"),
+        "{stderr}"
+    );
+    crate::boundary::assert_neutral(&stderr);
+    assert!(writes(&since(world, before)).is_empty());
+    assert_eq!(world.change_request(1)["CLOSED"], "false");
+    assert!(reviews.conversation_bodies(1).is_empty());
+}

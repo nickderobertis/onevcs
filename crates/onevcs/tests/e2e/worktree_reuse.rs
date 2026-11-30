@@ -7,6 +7,7 @@
 //! where a session went is read off the disk. The held-slot journey also asks the typed
 //! `workspace_capacity`, which no binary prints, in process.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] these journeys drive nothing but this crate's own `session open`, `session close` and `pool prune` over the same harness `pool.rs` uses, and every file under `crates/` that `onevcs-e2e` names as an input can change where a session is placed; all of them together run in about a second, so a project edge of their own would split one placement surface across two tiers to save nothing.
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
@@ -461,6 +462,7 @@ fn a_slot_a_live_maintenance_run_claims_is_waited_for_and_names_no_session() {
     let slot = worktree(&first).parent().expect("the slot").to_path_buf();
     close(&fixture, &first_token);
     let worker = orphan_working_in(&fixture.checkout);
+    // llmlint: ignore[tests_mirror_real_usage] `pool maintain` claims a slot only with its own pid for exactly as long as its command runs, so a live claim the open has to wait on is staged the way `pool.rs`'s maintenance journeys stage one — `claim_slot` writes the declared record naming a process this journey started; every assertion goes through `workspace_capacity` and `session open`.
     claim_slot(&slot.join("slot.json"), worker, creation_identity(worker));
 
     let held = capacity("feature/redo", &first_token);

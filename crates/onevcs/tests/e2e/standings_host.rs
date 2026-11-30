@@ -731,8 +731,9 @@ impl Model {
             if merged {
                 return refused("gh: Validation Failed: state cannot be changed (HTTP 422)");
             }
-            // A host that accepts a close and leaves the change request open.
-            if !self.flag("close-ignored") {
+            // A host that accepts a close and leaves the change request open, answering
+            // that it did (`close-ignored`) or that it closed it (`close-misreported`).
+            if !self.flag("close-ignored") && !self.flag("close-misreported") {
                 std::fs::write(self.state.join(format!("closed-{number}")), "")
                     .expect("a change request closed without merging");
             }
@@ -771,8 +772,11 @@ impl Model {
         }
         let record = self.record(number).expect("a change request's record");
         let field = |key: &str| record.get(key).cloned().unwrap_or_default();
-        let open =
-            (!self.flag(&format!("closed-{number}")) || self.flag("reopen-misreported")) && !merged;
+        let misreported_close = call.fields.get("state").map(String::as_str) == Some("closed")
+            && self.flag("close-misreported");
+        let open = (!self.flag(&format!("closed-{number}")) || self.flag("reopen-misreported"))
+            && !merged
+            && !misreported_close;
         // A host that answers a base other than the one it holds.
         let base = if self.flag("patch-misreports-base") {
             "elsewhere".to_owned()
