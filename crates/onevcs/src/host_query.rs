@@ -17,7 +17,8 @@
 //!   identity resolved through the registry, and the host is `gh`, never `Hosting`.
 //! - **Every request is counted where it is made.** `Reader` owns every call
 //!   that reaches GitHub, and it appends the request to the answer's `cost` before
-//!   asking, so a request a query makes and does not report cannot exist.
+//!   asking, so a request a query makes and does not report cannot exist — a failed
+//!   query's included: `Reader::answer` attaches what it spent to the error.
 //! - **A read that failed is never an empty list.** Every list in an answer is `[]`
 //!   only where GitHub answered and recorded none; anything else is a
 //!   [`HostQueryError`], exit 1.
@@ -47,11 +48,16 @@ const TOKEN_VARIABLES: [&str; 2] = ["GITHUB_TOKEN", "GH_TOKEN"];
 /// URL anywhere else would be handed to `gh` with the caller's token.
 const API_ORIGIN: &str = "https://api.github.com/";
 
-/// Why a query has no answer: exit 1, with this one line on stderr.
+/// Why a query has no answer, and what it spent finding that out: exit 1, with
+/// `reason` as the one line on stderr and both on stdout.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HostQueryError {
     /// What went wrong, naming the API path where one was asked.
     pub reason: String,
+    /// Every request the query made, the failing one included: `QueryCost::default()`
+    /// for a query refused before its first request.
+    pub cost: QueryCost,
 }
 
 impl fmt::Display for HostQueryError {
@@ -70,6 +76,7 @@ fn failed(reason: impl Into<String>) -> HostQueryError {
     let reason: String = reason.into();
     HostQueryError {
         reason: reason.split_whitespace().collect::<Vec<_>>().join(" "),
+        cost: QueryCost::default(),
     }
 }
 
@@ -619,95 +626,100 @@ pub fn host_schema() -> Value {
 
 /// The merged pull requests a release tag carries.
 pub fn release_changes(request: &ReleaseChangesRequest) -> HostQueryResult<ReleaseChanges> {
-    let mut reader = Reader::new(&request.repository)?;
-    let repo = request.repository.as_str();
-    let previous_tag = match &request.previous_tag {
-        Some(tag) => tag.clone(),
-        None => previous_release(&mut reader, &request.tag)?,
-    };
+    Reader::answer(&request.repository, |reader| {
+        let repo = request.repository.as_str();
+        let previous_tag = match &request.previous_tag {
+            Some(tag) => tag.clone(),
+            None => previous_release(reader, &request.tag)?,
+        };
 
-    let range = format!("{}...{}", encode(&previous_tag), encode(&request.tag));
-    let what = format!("the comparison {previous_tag}...{}", request.tag);
-    let mut shas: Vec<CommitSha> = Vec::new();
-    let mut previous: Option<(CommitSha, Timestamp)> = None;
-    reader.walk(
-        format!("repos/{repo}/compare/{range}?per_page={PER_PAGE}"),
-        &what,
-        |body, path| {
-            if previous.is_none() {
-                let base = field(body, "base_commit", path)?;
-                let committer = field(field(base, "commit", path)?, "committer", path)?;
-                previous = Some((sha(base, "sha", path)?, timestamp(committer, "date", path)?));
-            }
-            for commit in array(body, "commits", path)? {
-                shas.push(sha(commit, "sha", path)?);
-            }
-            Ok(Paging::More)
-        },
-    )?;
-    let (previous_commit, previous_time) =
-        previous.ok_or_else(|| failed(format!("{what} was never read")))?;
-    let commit = shas.last().cloned().ok_or_else(|| {
-        failed(format!(
-            "{what} lists no commit, so {} names no commit after {previous_tag}",
-            request.tag
-        ))
-    })?;
+        let range = format!("{}...{}", encode(&previous_tag), encode(&request.tag));
+        let what = format!("the comparison {previous_tag}...{}", request.tag);
+        let mut shas: Vec<CommitSha> = Vec::new();
+        let mut previous: Option<(CommitSha, Timestamp)> = None;
+        reader.walk(
+            format!("repos/{repo}/compare/{range}?per_page={PER_PAGE}"),
+            &what,
+            |body, path| {
+                if previous.is_none() {
+                    let base = field(body, "base_commit", path)?;
+                    let committer = field(field(base, "commit", path)?, "committer", path)?;
+                    previous = Some((sha(base, "sha", path)?, timestamp(committer, "date", path)?));
+                }
+                for commit in array(body, "commits", path)? {
+                    shas.push(sha(commit, "sha", path)?);
+                }
+                Ok(Paging::More)
+            },
+        )?;
+        let (previous_commit, previous_time) =
+            previous.ok_or_else(|| failed(format!("{what} was never read")))?;
+        let commit = shas.last().cloned().ok_or_else(|| {
+            failed(format!(
+                "{what} lists no commit, so {} names no commit after {previous_tag}",
+                request.tag
+            ))
+        })?;
 
-    // The closed pull requests, most recently updated first, until every commit is
-    // mapped or the listing has passed the previous tag's commit.
-    let mut wanted: BTreeSet<&CommitSha> = shas.iter().collect();
-    let mut merged: BTreeMap<CommitSha, Change> = BTreeMap::new();
-    reader.walk(
-        format!("repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page={PER_PAGE}"),
-        "the closed pull requests",
-        |body, path| {
-            let pulls = top_array(body, path)?;
-            for pull in pulls {
-                let change = change(pull, path)?;
-                let Some(commit) = change.merge_commit_sha.clone() else {
-                    continue;
+        // The closed pull requests, most recently updated first, until every commit is
+        // mapped or the listing has passed the previous tag's commit.
+        let mut wanted: BTreeSet<&CommitSha> = shas.iter().collect();
+        let mut merged: BTreeMap<CommitSha, Change> = BTreeMap::new();
+        reader.walk(
+            format!(
+                "repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page={PER_PAGE}"
+            ),
+            "the closed pull requests",
+            |body, path| {
+                let pulls = top_array(body, path)?;
+                for pull in pulls {
+                    let change = change(pull, path)?;
+                    let Some(commit) = change.merge_commit_sha.clone() else {
+                        continue;
+                    };
+                    if change.merged_at.is_some() && wanted.remove(&commit) {
+                        merged.insert(commit, change);
+                    }
+                }
+                let passed = match pulls.last() {
+                    Some(last) => {
+                        timestamp(last, "updated_at", path)?.instant < previous_time.instant
+                    }
+                    None => true,
                 };
-                if change.merged_at.is_some() && wanted.remove(&commit) {
-                    merged.insert(commit, change);
+                Ok(if wanted.is_empty() || passed {
+                    Paging::Done
+                } else {
+                    Paging::More
+                })
+            },
+        )?;
+
+        let mut commits = Vec::with_capacity(shas.len());
+        let mut changes: Vec<Change> = Vec::new();
+        for sha in &shas {
+            let found = merged.get(sha);
+            if let Some(found) = found {
+                if !changes.iter().any(|c| c.number == found.number) {
+                    changes.push(found.clone());
                 }
             }
-            let passed = match pulls.last() {
-                Some(last) => timestamp(last, "updated_at", path)?.instant < previous_time.instant,
-                None => true,
-            };
-            Ok(if wanted.is_empty() || passed {
-                Paging::Done
-            } else {
-                Paging::More
-            })
-        },
-    )?;
-
-    let mut commits = Vec::with_capacity(shas.len());
-    let mut changes: Vec<Change> = Vec::new();
-    for sha in &shas {
-        let found = merged.get(sha);
-        if let Some(found) = found {
-            if !changes.iter().any(|c| c.number == found.number) {
-                changes.push(found.clone());
-            }
+            commits.push(ReleaseCommit {
+                sha: sha.clone(),
+                change: found.map(|c| c.number),
+            });
         }
-        commits.push(ReleaseCommit {
-            sha: sha.clone(),
-            change: found.map(|c| c.number),
-        });
-    }
-    Ok(ReleaseChanges {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repository.clone(),
-        tag: request.tag.clone(),
-        commit,
-        previous_tag,
-        previous_commit,
-        commits,
-        changes,
-        cost: reader.cost(),
+        Ok(ReleaseChanges {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repository.clone(),
+            tag: request.tag.clone(),
+            commit,
+            previous_tag,
+            previous_commit,
+            commits,
+            changes,
+            cost: reader.cost(),
+        })
     })
 }
 
@@ -798,85 +810,89 @@ impl Version {
 /// A pull request's final checks: the latest `pull_request` run per workflow at its
 /// head, created at or before its merge, each with its latest attempt's jobs.
 pub fn change_checks(request: &ChangeChecksRequest) -> HostQueryResult<ChangeChecks> {
-    let mut reader = Reader::new(&request.repository)?;
-    let mut latest: BTreeMap<u64, Run> = BTreeMap::new();
-    for run in runs_at(&mut reader, &request.head, Some("pull_request"))? {
-        if run.event != "pull_request" {
-            continue;
+    Reader::answer(&request.repository, |reader| {
+        let mut latest: BTreeMap<u64, Run> = BTreeMap::new();
+        for run in runs_at(reader, &request.head, Some("pull_request"))? {
+            if run.event != "pull_request" {
+                continue;
+            }
+            let created = run.created_at.instant;
+            if request
+                .merged_at
+                .as_ref()
+                .is_some_and(|merged| created > merged.instant)
+            {
+                continue;
+            }
+            // llmlint: ignore[changed_behavior_has_e2e] GitHub stamps `created_at` to the
+            // second, so two runs of one workflow created in one second tie, and the run id —
+            // GitHub's own creation order — breaks it. No recording carries such a pair, and
+            // the criteria forbid a hand-written one.
+            let newer = latest
+                .get(&run.workflow_id)
+                .is_none_or(|kept| (created, run.id) > (kept.created_at.instant, kept.id));
+            if newer {
+                latest.insert(run.workflow_id, run);
+            }
         }
-        let created = run.created_at.instant;
-        if request
-            .merged_at
-            .as_ref()
-            .is_some_and(|merged| created > merged.instant)
-        {
-            continue;
+        let mut selected: Vec<Run> = latest.into_values().collect();
+        selected.sort_by(|a, b| {
+            (a.workflow_name.as_str(), a.workflow_id)
+                .cmp(&(b.workflow_name.as_str(), b.workflow_id))
+        });
+        let mut runs = Vec::with_capacity(selected.len());
+        for run in selected {
+            let jobs = latest_jobs(reader, run.id)?;
+            runs.push(CheckedRun { run, jobs });
         }
-        // llmlint: ignore[changed_behavior_has_e2e] GitHub stamps `created_at` to the
-        // second, so two runs of one workflow created in one second tie, and the run id —
-        // GitHub's own creation order — breaks it. No recording carries such a pair, and
-        // the criteria forbid a hand-written one.
-        let newer = latest
-            .get(&run.workflow_id)
-            .is_none_or(|kept| (created, run.id) > (kept.created_at.instant, kept.id));
-        if newer {
-            latest.insert(run.workflow_id, run);
-        }
-    }
-    let mut selected: Vec<Run> = latest.into_values().collect();
-    selected.sort_by(|a, b| {
-        (a.workflow_name.as_str(), a.workflow_id).cmp(&(b.workflow_name.as_str(), b.workflow_id))
-    });
-    let mut runs = Vec::with_capacity(selected.len());
-    for run in selected {
-        let jobs = latest_jobs(&mut reader, run.id)?;
-        runs.push(CheckedRun { run, jobs });
-    }
-    Ok(ChangeChecks {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repository.clone(),
-        change: ChangeLabel {
-            number: request.change.get(),
-            head_sha: request.head.clone(),
-            merged_at: request.merged_at.clone(),
-        },
-        runs,
-        cost: reader.cost(),
+        Ok(ChangeChecks {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repository.clone(),
+            change: ChangeLabel {
+                number: request.change.get(),
+                head_sha: request.head.clone(),
+                merged_at: request.merged_at.clone(),
+            },
+            runs,
+            cost: reader.cost(),
+        })
     })
 }
 
 /// The runs GitHub recorded at a commit, of the given events, by creation.
 pub fn commit_runs(request: &CommitRunsRequest) -> HostQueryResult<CommitRuns> {
-    let mut reader = Reader::new(&request.repository)?;
-    let commit = match &request.commit {
-        CommitSelector::Commit(sha) => sha.clone(),
-        CommitSelector::Tag(tag) => tagged_commit(&mut reader, tag)?,
-    };
-    let mut runs: Vec<Run> = runs_at(&mut reader, &commit, None)?
-        .into_iter()
-        .filter(|run| request.events.is_empty() || request.events.contains(&run.event))
-        .collect();
-    runs.sort_by_key(|run| (run.created_at.instant, run.id));
-    Ok(CommitRuns {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repository.clone(),
-        commit,
-        events: request.events.clone(),
-        runs,
-        cost: reader.cost(),
+    Reader::answer(&request.repository, |reader| {
+        let commit = match &request.commit {
+            CommitSelector::Commit(sha) => sha.clone(),
+            CommitSelector::Tag(tag) => tagged_commit(reader, tag)?,
+        };
+        let mut runs: Vec<Run> = runs_at(reader, &commit, None)?
+            .into_iter()
+            .filter(|run| request.events.is_empty() || request.events.contains(&run.event))
+            .collect();
+        runs.sort_by_key(|run| (run.created_at.instant, run.id));
+        Ok(CommitRuns {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repository.clone(),
+            commit,
+            events: request.events.clone(),
+            runs,
+            cost: reader.cost(),
+        })
     })
 }
 
 /// The jobs of a run's latest attempt, in GitHub's order.
 pub fn run_jobs(request: &RunJobsRequest) -> HostQueryResult<RunJobs> {
-    let mut reader = Reader::new(&request.repository)?;
-    let jobs = latest_jobs(&mut reader, request.run.get())?;
-    Ok(RunJobs {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repository.clone(),
-        run_id: request.run.get(),
-        jobs,
-        cost: reader.cost(),
+    Reader::answer(&request.repository, |reader| {
+        let jobs = latest_jobs(reader, request.run.get())?;
+        Ok(RunJobs {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repository.clone(),
+            run_id: request.run.get(),
+            jobs,
+            cost: reader.cost(),
+        })
     })
 }
 
@@ -913,78 +929,80 @@ pub fn runs(request: &RunsRequest) -> HostQueryResult<HostRuns> {
     if request.branch.trim().is_empty() || request.event.trim().is_empty() {
         return Err(failed("branch and event must not be empty"));
     }
-    let mut reader = Reader::new(&request.repo)?;
-    let path = format!(
-        "repos/{}/actions/workflows/{}/runs?branch={}&event={}&status=completed&per_page={}",
-        request.repo.as_str(),
-        request.workflow.get(),
-        encode(&request.branch),
-        encode(&request.event),
-        request.limit
-    );
-    let page = reader.get(&path, "completed workflow runs")?;
-    let mut runs = array(&page.body, "workflow_runs", &path)?
-        .iter()
-        .map(|value| run(value, &path))
-        .collect::<HostQueryResult<Vec<_>>>()?;
-    runs.retain(|run| {
-        run.workflow_id == request.workflow.get()
-            && run.head_branch.as_deref() == Some(request.branch.as_str())
-            && run.event == request.event
-            && run.status == "completed"
-    });
-    runs.sort_by(|a, b| {
-        b.created_at
-            .instant
-            .cmp(&a.created_at.instant)
-            .then(b.id.cmp(&a.id))
-    });
-    runs.truncate(request.limit as usize);
-    Ok(HostRuns {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repo.as_str().to_owned(),
-        branch: request.branch.clone(),
-        runs,
-        cost: reader.cost(),
+    Reader::answer(&request.repo, |reader| {
+        let path = format!(
+            "repos/{}/actions/workflows/{}/runs?branch={}&event={}&status=completed&per_page={}",
+            request.repo.as_str(),
+            request.workflow.get(),
+            encode(&request.branch),
+            encode(&request.event),
+            request.limit
+        );
+        let page = reader.get(&path, "completed workflow runs")?;
+        let mut runs = array(&page.body, "workflow_runs", &path)?
+            .iter()
+            .map(|value| run(value, &path))
+            .collect::<HostQueryResult<Vec<_>>>()?;
+        runs.retain(|run| {
+            run.workflow_id == request.workflow.get()
+                && run.head_branch.as_deref() == Some(request.branch.as_str())
+                && run.event == request.event
+                && run.status == "completed"
+        });
+        runs.sort_by(|a, b| {
+            b.created_at
+                .instant
+                .cmp(&a.created_at.instant)
+                .then(b.id.cmp(&a.id))
+        });
+        runs.truncate(request.limit as usize);
+        Ok(HostRuns {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repo.as_str().to_owned(),
+            branch: request.branch.clone(),
+            runs,
+            cost: reader.cost(),
+        })
     })
 }
 
 /// List a run's artifacts, preserving expiration facts for the caller's selection.
 pub fn run_artifacts(request: &RunArtifactsRequest) -> HostQueryResult<HostArtifacts> {
-    let mut reader = Reader::new(&request.repo)?;
-    let mut artifacts = Vec::new();
-    reader.walk(
-        format!(
-            "repos/{}/actions/runs/{}/artifacts?per_page={PER_PAGE}",
-            request.repo.as_str(),
-            request.run_id.get()
-        ),
-        "run artifacts",
-        |body, path| {
-            for value in array(body, "artifacts", path)? {
-                artifacts.push(HostArtifact {
-                    id: integer(value, "id", path)?
-                        .to_string()
-                        .parse::<PositiveId>()
-                        .map_err(|reason| failed(format!("{path} id: {reason}")))?
-                        .get()
-                        .to_string(),
-                    name: string(value, "name", path)?.to_owned(),
-                    size_bytes: integer(value, "size_in_bytes", path)?,
-                    expired: field(value, "expired", path)?
-                        .as_bool()
-                        .ok_or_else(|| failed(format!("expired is not a boolean in {path}")))?,
-                });
-            }
-            Ok(Paging::More)
-        },
-    )?;
-    Ok(HostArtifacts {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repo.as_str().to_owned(),
-        run_id: request.run_id.get().to_string(),
-        artifacts,
-        cost: reader.cost(),
+    Reader::answer(&request.repo, |reader| {
+        let mut artifacts = Vec::new();
+        reader.walk(
+            format!(
+                "repos/{}/actions/runs/{}/artifacts?per_page={PER_PAGE}",
+                request.repo.as_str(),
+                request.run_id.get()
+            ),
+            "run artifacts",
+            |body, path| {
+                for value in array(body, "artifacts", path)? {
+                    artifacts.push(HostArtifact {
+                        id: integer(value, "id", path)?
+                            .to_string()
+                            .parse::<PositiveId>()
+                            .map_err(|reason| failed(format!("{path} id: {reason}")))?
+                            .get()
+                            .to_string(),
+                        name: string(value, "name", path)?.to_owned(),
+                        size_bytes: integer(value, "size_in_bytes", path)?,
+                        expired: field(value, "expired", path)?
+                            .as_bool()
+                            .ok_or_else(|| failed(format!("expired is not a boolean in {path}")))?,
+                    });
+                }
+                Ok(Paging::More)
+            },
+        )?;
+        Ok(HostArtifacts {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repo.as_str().to_owned(),
+            run_id: request.run_id.get().to_string(),
+            artifacts,
+            cost: reader.cost(),
+        })
     })
 }
 
@@ -992,30 +1010,31 @@ pub fn run_artifacts(request: &RunArtifactsRequest) -> HostQueryResult<HostArtif
 /// GitHub's archive route redirects to object storage: that transfer is not another
 /// GitHub REST request. Missing and expired archives are errors, never empty files.
 pub fn artifact(request: &ArtifactRequest) -> HostQueryResult<ArtifactDownload> {
-    let mut reader = Reader::new(&request.repo)?;
-    let path = format!(
-        "repos/{}/actions/artifacts/{}/zip",
-        request.repo.as_str(),
-        request.artifact_id.get()
-    );
-    let bytes = reader.download(&path)?;
-    let parent = request
-        .output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|e| failed(format!("cannot write {}: {e}", request.output.display())))?;
-    std::io::Write::write_all(&mut file, &bytes)
-        .map_err(|e| failed(format!("cannot write {}: {e}", request.output.display())))?;
-    file.persist(&request.output)
-        .map_err(|e| failed(format!("cannot save {}: {e}", request.output.display())))?;
-    Ok(ArtifactDownload {
-        schema_version: HOST_QUERY_SCHEMA_VERSION,
-        repository: request.repo.as_str().to_owned(),
-        artifact_id: request.artifact_id.get().to_string(),
-        path: request.output.to_string_lossy().into_owned(),
-        cost: reader.cost(),
+    Reader::answer(&request.repo, |reader| {
+        let path = format!(
+            "repos/{}/actions/artifacts/{}/zip",
+            request.repo.as_str(),
+            request.artifact_id.get()
+        );
+        let bytes = reader.download(&path)?;
+        let parent = request
+            .output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| failed(format!("cannot write {}: {e}", request.output.display())))?;
+        std::io::Write::write_all(&mut file, &bytes)
+            .map_err(|e| failed(format!("cannot write {}: {e}", request.output.display())))?;
+        file.persist(&request.output)
+            .map_err(|e| failed(format!("cannot save {}: {e}", request.output.display())))?;
+        Ok(ArtifactDownload {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repo.as_str().to_owned(),
+            artifact_id: request.artifact_id.get().to_string(),
+            path: request.output.to_string_lossy().into_owned(),
+            cost: reader.cost(),
+        })
     })
 }
 
@@ -1280,6 +1299,19 @@ impl Reader {
             )));
         }
         Ok(answer.stdout)
+    }
+
+    /// Run `query` against a reader for `repository`, attaching what it spent to any
+    /// failure: a reader that could not be made spent nothing.
+    fn answer<T>(
+        repository: &RepositorySlug,
+        query: impl FnOnce(&mut Self) -> HostQueryResult<T>,
+    ) -> HostQueryResult<T> {
+        let mut reader = Self::new(repository)?;
+        query(&mut reader).map_err(|error| HostQueryError {
+            cost: reader.cost(),
+            ..error
+        })
     }
 
     fn cost(&self) -> QueryCost {

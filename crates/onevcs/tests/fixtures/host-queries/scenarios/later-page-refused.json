@@ -1,0 +1,21 @@
+{
+  "about": "v0.72.0's comparison with v0.71.1, then the closed pull requests at five a page, whose third page GitHub refuses: a paginated read that made four requests and failed on the last of them.",
+  "serve": [
+    {
+      "recording": "onepipeline-release-v0.72.0/repos_nickderobertis_onepipeline_compare_v0_71_1_v0_72_0__per_page_100__1118b16acb.json"
+    },
+    {
+      "recording": "recorded-for-host-queries/onepipeline-pulls-closed-per-page-5-page-1.json",
+      "for": "repos/nickderobertis/onepipeline/pulls?state=closed&sort=updated&direction=desc&per_page=100",
+      "why": "a first page that maps none of the range, so the listing is followed"
+    },
+    {
+      "recording": "recorded-for-host-queries/onepipeline-pulls-closed-per-page-5-page-2.json"
+    },
+    {
+      "recording": "recorded-for-host-queries/onepipeline-runs-bad-credentials.json",
+      "for": "repositories/1327438417/pulls?state=closed&sort=updated&direction=desc&per_page=5&page=3",
+      "why": "GitHub's own refusal of a credential, served for the third page so the read fails after three answered requests"
+    }
+  ]
+}

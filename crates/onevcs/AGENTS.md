@@ -1773,7 +1773,8 @@ to undo.
   identity would migrate a CI job's registry on contact; `the_queries_leave_the_state_root_exactly_as_they_found_it`
   holds every file byte for byte.
 - **`Reader` owns every request and records it first**, including binary artifact downloads, so `cost.requests` is
-  every request made. The journeys hold it equal to what the replay served *and* to fixed
+  every request made — a failure's too: a query body runs inside `Reader::answer`, which
+  attaches the reader's cost to any `HostQueryError` it returns, so no call site attaches it. The journeys hold it equal to what the replay served *and* to fixed
   totals (27 for v0.72.0, 6 + 2 per pull request for the new shape): a new read moves both.
 - **Every selection rule has a journey that fails without it.** A rule that changes moves
   its journey, the amendment's text and its field block in the same change; the field

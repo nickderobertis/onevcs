@@ -214,7 +214,8 @@ mod host_waits;
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod graphql_replay;
 // Unix only: the program that replays GitHub's recorded responses as `gh` is POSIX
-// shell. Its own header carries the reason it is the one boundary doubled.
+// shell. Its own header carries the reason it is the one boundary doubled, and why one
+// journey reads a failed query's cost through the library in process.
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod host_queries;

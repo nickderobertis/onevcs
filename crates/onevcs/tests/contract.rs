@@ -4182,9 +4182,20 @@ fn the_readme_spells_the_host_queries_as_the_amendment_does() {
     }
     assert!(
         amendment.contains("**Exit status.** `0` answered. `2` an invalid invocation")
-            && amendment.contains("`1` everything else, with stdout empty and one line on stderr naming the reason and the API path")
+            && amendment.contains("`1` everything else, with one line on stderr naming the reason and the API path")
             && readme.contains("Exit `0` is an answer, `2` an invalid invocation, and `1` anything else, with one line on stderr naming the reason and the API path"),
         "README.md and docs/contract.md disagree about what the host queries exit with"
+    );
+    // A failure's stdout object, spelled once in each and the same in both.
+    let failure = r#"On exit 1 stdout carries one JSON object, `{"reason": "<reason>", "cost": {"graphql_points": N, "rest_requests": N, "requests": [...]}}`"#;
+    assert!(
+        readme.contains(failure) && amendment.contains(failure),
+        "README.md and docs/contract.md must both state a failed host query's stdout: {failure}"
+    );
+    let error = "HostQueryError { pub reason: String, pub cost: QueryCost }";
+    assert!(
+        readme.contains(error) && amendment.contains(error),
+        "README.md and docs/contract.md must both state {error:?}"
     );
 }
 
@@ -4197,6 +4208,10 @@ fn the_host_query_amendment_declares_the_operations_the_verbs_render() {
     let _: fn(&RunJobsRequest) -> HostQueryResult<RunJobs> = run_jobs;
     let _: fn() -> serde_json::Value = host_schema;
     let _: u32 = HOST_QUERY_SCHEMA_VERSION;
+    // The error's two declared fields, by name and type; `#[non_exhaustive]` is what
+    // stops this file building one, which the declaration above states.
+    let _: fn(HostQueryError) -> (String, QueryCost) = |error| (error.reason, error.cost);
+    let _: fn(&HostQueryError) -> String = ToString::to_string;
     let declarations = amendment_declaring("pub fn release_changes(");
     for declared in [
         "pub const HOST_QUERY_SCHEMA_VERSION: u32 = 1;",
@@ -4206,6 +4221,8 @@ fn the_host_query_amendment_declares_the_operations_the_verbs_render() {
         "pub fn run_jobs(request: &RunJobsRequest) -> HostQueryResult<RunJobs>;",
         "pub fn host_schema() -> serde_json::Value;",
         "pub type HostQueryResult<T> = std::result::Result<T, HostQueryError>;",
+        "#[derive(Debug, Clone, PartialEq, Eq)]\n#[non_exhaustive]\n\
+         pub struct HostQueryError { pub reason: String, pub cost: QueryCost }",
     ] {
         assert!(
             declarations.contains(declared),
