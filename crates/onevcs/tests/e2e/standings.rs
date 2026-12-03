@@ -829,7 +829,9 @@ fn a_hundred_and_twenty_change_requests_are_three_queries_and_no_rest_request() 
     assert_eq!(methods, ["graphql standings"; 3], "{calls:#?}");
     assert_eq!(charged(&calls)["rest_requests"], 0);
     assert_eq!(read["cost"], charged(&calls));
-    assert_eq!(read["cost"]["graphql_points"], 3);
+    // Two points for each query of 50 — each alias's last-commit, rollup and closures
+    // connections, 150 nodes with the declarations' 27 — and one for the query of 20.
+    assert_eq!(read["cost"]["graphql_points"], 5);
     let named: Vec<usize> = calls
         .iter()
         .map(|call| call["changes"].as_array().map_or(0, Vec::len))
@@ -868,7 +870,7 @@ fn drafts_sharing_a_base_read_its_required_set_once_per_call_across_batches() {
     assert_eq!(read["cost"], charged(&ledger));
     assert_eq!(
         read["cost"],
-        json!({"graphql_points": 3, "rest_requests": 0})
+        json!({"graphql_points": 5, "rest_requests": 0})
     );
 
     // What the three queries asked: the repository's declarations once, in the first,
@@ -1203,7 +1205,13 @@ fn a_declaration_read_in_part_leaves_a_base_pending_and_one_that_requires_nothin
 
 /// A rollup holding the one context `context` describes.
 fn rollup_of(context: Value) -> Value {
-    json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [context]}}}}})
+    last_commit(json!({"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [context]}}))
+}
+
+/// A change request's answer whose last commit carries `rollup`, as GitHub answers
+/// `commits(last: 1) { nodes { commit { statusCheckRollup } } }`.
+fn last_commit(rollup: Value) -> Value {
+    json!({"commits": {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}})
 }
 
 #[test]
@@ -2787,9 +2795,11 @@ fn following_51_change_requests_sends_two_standings_queries_and_no_rest_request(
         charged(&ledger),
         "the cost is the responses' own"
     );
+    // What GitHub charged the same two queries over the recorded repository's 51
+    // (`graphql_replay.rs`): two for the 50, one for the last.
     assert_eq!(
         read["cost"],
-        json!({"graphql_points": 2, "rest_requests": 0})
+        json!({"graphql_points": 3, "rest_requests": 0})
     );
     let calls: Vec<String> = world.host_calls().into_iter().skip(calls_before).collect();
     assert_eq!(
@@ -2999,11 +3009,13 @@ fn a_release_holdup_names_the_open_release_change_requests_into_the_base_with_ev
     let address = "https://github.com/acme-corp/stacked/actions/runs/7";
     std::fs::write(
         world.path(format!("gh-state/pull-{first}.json")),
-        json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
-            context("ci", "FAILURE", Some(address)),
-            context("lint", "FAILURE", None),
-            context("stale", "CANCELLED", Some(address)),
-        ]}}}}})
+        last_commit(
+            json!({"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
+                context("ci", "FAILURE", Some(address)),
+                context("lint", "FAILURE", None),
+                context("stale", "CANCELLED", Some(address)),
+            ]}}),
+        )
         .to_string(),
     )
     .expect("the older change request's rollup");
@@ -3205,6 +3217,86 @@ fn a_release_holdup_that_cannot_read_the_whole_answer_refuses_rather_than_answer
     );
 }
 
+/// Each check a follow read answered for its one change request: its name, whether it is
+/// required, and its conclusion.
+fn followed_checks(read: &Value) -> Vec<(String, bool, Value)> {
+    read["changes"][0]["checks"]
+        .as_array()
+        .expect("its checks")
+        .iter()
+        .map(|check| {
+            (
+                check["name"].as_str().expect("a name").to_owned(),
+                check["required"].as_bool().expect("required"),
+                check["conclusion"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_change_request_whose_head_branch_was_deleted_reports_its_last_commits_checks() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    let tip = stack.branch("feature/deleted", "main", "deleted.txt");
+    world.host_requires_on("main", &["ci"]);
+    world.host_checks_on(
+        &tip,
+        &[
+            check("ci", "success", true),
+            check("lint", "failure", false),
+        ],
+    );
+    let number = stack.open("feature/deleted", "main", true);
+    world.git(
+        &stack.checkout,
+        &["push", "-q", "origin", "--delete", "feature/deleted"],
+    );
+
+    let change = [format!("{}={tip}", url(number))];
+    let read = succeeded(&follow_output(&stack, &change, true));
+    assert_eq!(read["changes"][0]["head"], tip.as_str());
+    assert_eq!(
+        followed_checks(&read),
+        [
+            ("ci".to_owned(), true, json!("success")),
+            ("lint".to_owned(), false, json!("failure")),
+        ],
+        "the pull request's own last commit is read, whatever became of its branch"
+    );
+    // With no checks read, the required one would be waited on.
+    let read = stack.standings("main", &[number]);
+    assert_eq!(
+        standing(&read, number)["checks"],
+        json!({"verdict": "passed"})
+    );
+}
+
+#[test]
+fn a_change_request_with_no_last_commit_reads_as_no_checks_rather_than_refused() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    let tip = stack.branch("feature/empty", "main", "empty.txt");
+    world.host_requires_on("main", &["ci"]);
+    world.host_checks_on(&tip, &[check("ci", "success", true)]);
+    let number = stack.open("feature/empty", "main", true);
+    std::fs::write(
+        world.path(format!("gh-state/pull-{number}.json")),
+        json!({"commits": {"nodes": []}}).to_string(),
+    )
+    .expect("the host's answer for the change request");
+
+    let change = [format!("{}={tip}", url(number))];
+    let read = succeeded(&follow_output(&stack, &change, true));
+    assert_eq!(followed_checks(&read), []);
+    let read = stack.standings("main", &[number]);
+    assert_eq!(
+        standing(&read, number)["checks"],
+        json!({"verdict": "pending", "waiting": ["ci"]}),
+        "a required check with no run on a change with no commit is still waited on"
+    );
+}
+
 #[test]
 fn a_follow_read_whose_declarations_cannot_be_read_takes_requiredness_from_the_hosts_marking() {
     let stack = Stack::new(HELD_FOR_REVIEW);
@@ -3228,10 +3320,12 @@ fn a_follow_read_whose_declarations_cannot_be_read_takes_requiredness_from_the_h
     };
     std::fs::write(
         world.path(format!("gh-state/pull-{number}.json")),
-        json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
-            marked("ci", false),
-            marked("lint", true),
-        ]}}}}})
+        last_commit(
+            json!({"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
+                marked("ci", false),
+                marked("lint", true),
+            ]}}),
+        )
         .to_string(),
     )
     .expect("the change request's rollup");
@@ -3332,26 +3426,29 @@ fn a_follow_read_refuses_a_change_request_the_host_answers_without_a_usable_url_
         ),
         (json!({"headRefOid": "zz"}), "which is not a commit id"),
         // The rollup, answered without what says it is every check on the head.
-        (json!({"headRef": {}}), "check rollup without its target"),
+        (json!({"commits": null}), "check rollup without its commits"),
+        (json!({"commits": {}}), "check rollup without its commits"),
         (
-            json!({"headRef": {"target": {}}}),
+            json!({"commits": {"nodes": [{}]}}),
+            "check rollup without its commit",
+        ),
+        (
+            json!({"commits": {"nodes": [{"commit": {}}]}}),
             "check rollup without its statusCheckRollup",
         ),
         (
-            json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {
-                "pageInfo": {"hasNextPage": false},
-            }}}}}),
+            last_commit(json!({"contexts": {"pageInfo": {"hasNextPage": false}}})),
             "check rollup without its contexts",
         ),
         (
-            json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {
+            last_commit(json!({"contexts": {
                 "pageInfo": {"hasNextPage": false},
                 "nodes": {},
-            }}}}}),
+            }})),
             "check rollup without its contexts",
         ),
         (
-            json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {"nodes": []}}}}}),
+            last_commit(json!({"contexts": {"nodes": []}})),
             "without saying whether it holds every check",
         ),
     ] {
@@ -3455,9 +3552,7 @@ fn a_release_holdup_refuses_an_answer_it_cannot_read_rather_than_report_part_of_
         (json!({"headRefOid": "zz"}), "which is not a commit id"),
         (json!({"url": "not a url"}), "which is not one"),
         (
-            json!({"headRef": {"target": {"statusCheckRollup": {"contexts": {
-                "pageInfo": {"hasNextPage": false},
-            }}}}}),
+            last_commit(json!({"contexts": {"pageInfo": {"hasNextPage": false}}})),
             "check rollup without its contexts",
         ),
     ] {

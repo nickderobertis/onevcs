@@ -38,6 +38,12 @@ standings query gained that field so a follow or holdup read can refuse a head c
 more checks than one read returns, and the journey still sends that one query once.
 Edited deliberately with that change, and nothing else moved.
 
+That same query now reads the rollup through `commits(last: 1) { nodes { commit { … } } }`
+rather than `headRef { target { ... on Commit { … } } }`, so a pull request opened from a
+fork is read in the repository that owns it. It is the same request with the rollup
+reached another way, and the journey still sends it once. Edited deliberately with that
+change, and nothing else moved.
+
 **All four were re-recorded for onevcs#229**, on the change that moved a publication's
 post-push reads off GitHub's GraphQL API and onto REST — so a spent GraphQL allowance no
 longer leaves a pushed change unverified — with the same journeys, by the same method,

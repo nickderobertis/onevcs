@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 /// The recordings whose shape an answer is held to.
-const RECORDINGS: [&str; 7] = [
+const RECORDINGS: [&str; 9] = [
     "printobserver-holdup-listing",
     "printobserver-holdup-standings",
     "printobserver-standings-without-closes",
@@ -30,6 +30,8 @@ const RECORDINGS: [&str; 7] = [
     "printobserver-follow-51-second",
     "vscode-standings-rulesets",
     "pydantic-standings-status-context",
+    "pydantic-fork-listing",
+    "pydantic-fork-standings",
 ];
 
 /// What the recordings say: each place's admitted key sets, and the schema's types.
@@ -270,7 +272,7 @@ fn every_recorded_answer_conforms_to_the_shape_it_was_read_from() {
 #[test]
 fn an_answer_with_a_field_invented_omitted_or_null_where_the_schema_forbids_is_refused() {
     let mut answer = read("printobserver-holdup-standings.json");
-    let context = "/data/repository/c0/headRef/target/statusCheckRollup/contexts/nodes/0";
+    let context = "/data/repository/c0/commits/nodes/0/commit/statusCheckRollup/contexts/nodes/0";
     answer
         .pointer_mut(context)
         .and_then(Value::as_object_mut)
@@ -288,12 +290,12 @@ fn an_answer_with_a_field_invented_omitted_or_null_where_the_schema_forbids_is_r
 
     let mut answer = read("printobserver-holdup-listing.json");
     answer["data"]["repository"]["pullRequests"]["nodes"][0]["url"] =
-        "https://github.com/nickderobertis/printobserver/pull/298".into();
+        "https://github.com/nickderobertis/printobserver/pull/440".into();
     let why = conforms(&answer).expect_err("a field the listing does not select");
     assert!(why.contains("url"), "{why}");
 
     let mut answer = read("printobserver-holdup-listing.json");
-    answer["data"]["repository"]["pullRequests"]["nodes"][0]["number"] = "298".into();
+    answer["data"]["repository"]["pullRequests"]["nodes"][0]["number"] = "440".into();
     let why = conforms(&answer).expect_err("a number GitHub answers as an Int");
     assert!(why.contains("not the kind"), "{why}");
 }

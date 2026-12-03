@@ -577,7 +577,9 @@ impl Model {
         } else {
             Value::Null
         };
-        let head_ref = if self.holds(&head_branch) {
+        // The pull request's own last commit is its head whether or not its head branch
+        // is still there, so its rollup is served either way.
+        let last_commit = {
             let contexts: Vec<Value> = self
                 .rows_for(&head)
                 .iter()
@@ -603,12 +605,10 @@ impl Model {
             // are on the head than the page holds.
             let more = contexts.len() > 100;
             let contexts: Vec<Value> = contexts.into_iter().take(100).collect();
-            json!({"target": {"statusCheckRollup": {"contexts": {
+            json!({"nodes": [{"commit": {"statusCheckRollup": {"contexts": {
                 "pageInfo": {"hasNextPage": more},
                 "nodes": contexts,
-            }}}})
-        } else {
-            Value::Null
+            }}}}]})
         };
         let mut node = json!({
             "url": field("PR_URL"),
@@ -622,7 +622,7 @@ impl Model {
             "mergedAt": merged_at,
             "mergeCommit": merge_commit,
             "baseRef": base_ref,
-            "headRef": head_ref,
+            "commits": last_commit,
         });
         // The issues it closes, where the query asks: `closes-<n>`, one `owner/name#number`
         // a line, as `fixtures/gh` answers `gh pr view` from the same record.

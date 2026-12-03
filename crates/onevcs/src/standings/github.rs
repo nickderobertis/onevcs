@@ -83,11 +83,14 @@ author { login } state body url createdAt updatedAt lastEditedAt } }";
 const THREAD_COMMENT: &str = "fragment ThreadComment on PullRequestReviewComment { id \
 databaseId author { login } body url createdAt updatedAt lastEditedAt replyTo { id databaseId } }";
 
-/// The head commit's rollup, each context marked required or not for change request
-/// `number` — which is why it is spelled per alias rather than in a fragment.
+/// The rollup of the change request's own last commit, each context marked required or
+/// not for change request `number` — which is why it is spelled per alias rather than in a
+/// fragment. It is read through the pull request rather than its `headRef`, because a
+/// fork's head ref resolves in the fork, where `isRequired(pullRequestNumber:)` names no
+/// pull request and GitHub answers `NOT_FOUND`.
 fn rollup_fields(number: u64) -> String {
     format!(
-        "headRef {{ target {{ ... on Commit {{ statusCheckRollup {{ contexts(first: 100) {{ \
+        "commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ \
          pageInfo {{ hasNextPage }} nodes {{ __typename ... on CheckRun {{ name status conclusion startedAt completedAt \
          detailsUrl isRequired(pullRequestNumber: {number}) }} ... on StatusContext {{ context \
          state targetUrl createdAt isRequired(pullRequestNumber: {number}) }} }} }} }} }} }} }}"
@@ -859,21 +862,22 @@ fn nodes<'a>(connection: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
 /// Refuse a rollup that is not every check on the head: one with more contexts than a
 /// read returns, or one the host answered without the contexts it was asked for. A read
 /// that promises every check reads neither as fewer checks, because a check missing
-/// from it is one nobody is told is running or failed. A head branch that is gone, or a
-/// head with nothing reported on it, is answered `null` and is no check at all.
+/// from it is one nobody is told is running or failed. A pull request with no commit,
+/// or a last commit with nothing reported on it, is no check at all.
 fn whole_rollup(pull: &Value, number: u64) -> Result<()> {
-    let mut at = pull;
-    for field in ["headRef", "target", "statusCheckRollup"] {
-        match at.get(field) {
-            None => {
-                return Err(invalid(format!(
-                    "GitHub answered pull request {number}'s check rollup without its {field}"
-                )));
-            }
-            Some(Value::Null) => return Ok(()),
-            Some(found) => at = found,
+    let Some(at) = last_commit(pull, number)? else {
+        return Ok(());
+    };
+    let at = match at.get("statusCheckRollup") {
+        None => {
+            return Err(invalid(format!(
+                "GitHub answered pull request {number}'s check rollup without its \
+                 statusCheckRollup"
+            )));
         }
-    }
+        Some(Value::Null) => return Ok(()),
+        Some(found) => found,
+    };
     let contexts = at.get("contexts");
     if contexts
         .and_then(|found| found.get("nodes"))
@@ -900,11 +904,35 @@ fn whole_rollup(pull: &Value, number: u64) -> Result<()> {
     }
 }
 
-/// Every check the head commit's rollup reports, attached to that commit. A head
-/// branch that is gone has no rollup to read, which is no check at all.
+/// The change request's last commit as `commits(last: 1)` answers it, or `None` where it
+/// has none. Its commit is refused when absent rather than read as none, because what
+/// the host left out is not what it said is there.
+fn last_commit(pull: &Value, number: u64) -> Result<Option<&Value>> {
+    let unsaid = |field: &str| {
+        invalid(format!(
+            "GitHub answered pull request {number}'s check rollup without its {field}"
+        ))
+    };
+    let nodes = pull
+        .get("commits")
+        .ok_or_else(|| unsaid("commits"))?
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| unsaid("commits"))?;
+    let Some(node) = nodes.first() else {
+        return Ok(None);
+    };
+    node.get("commit")
+        .filter(|commit| commit.is_object())
+        .map(Some)
+        .ok_or_else(|| unsaid("commit"))
+}
+
+/// Every check the change request's last commit's rollup reports, attached to its head —
+/// which a deleted head branch does not change, since the commit is the pull request's.
 fn rollup(pull: &Value, number: u64, head: &Sha) -> Result<Vec<Check>> {
-    let Some(contexts) = pull
-        .pointer("/headRef/target/statusCheckRollup/contexts/nodes")
+    let Some(contexts) = last_commit(pull, number)?
+        .and_then(|commit| commit.pointer("/statusCheckRollup/contexts/nodes"))
         .and_then(Value::as_array)
     else {
         return Ok(Vec::new());
