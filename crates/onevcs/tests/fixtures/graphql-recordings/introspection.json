@@ -1175,102 +1175,6 @@
    }
   }
  },
- "GitObject": {
-  "data": {
-   "__type": {
-    "fields": [
-     {
-      "name": "abbreviatedOid",
-      "type": {
-       "kind": "NON_NULL",
-       "name": null,
-       "ofType": {
-        "kind": "SCALAR",
-        "name": "String",
-        "ofType": null
-       }
-      }
-     },
-     {
-      "name": "commitResourcePath",
-      "type": {
-       "kind": "NON_NULL",
-       "name": null,
-       "ofType": {
-        "kind": "SCALAR",
-        "name": "URI",
-        "ofType": null
-       }
-      }
-     },
-     {
-      "name": "commitUrl",
-      "type": {
-       "kind": "NON_NULL",
-       "name": null,
-       "ofType": {
-        "kind": "SCALAR",
-        "name": "URI",
-        "ofType": null
-       }
-      }
-     },
-     {
-      "name": "id",
-      "type": {
-       "kind": "NON_NULL",
-       "name": null,
-       "ofType": {
-        "kind": "SCALAR",
-        "name": "ID",
-        "ofType": null
-       }
-      }
-     },
-     {
-      "name": "oid",
-      "type": {
-       "kind": "NON_NULL",
-       "name": null,
-       "ofType": {
-        "kind": "SCALAR",
-        "name": "GitObjectID",
-        "ofType": null
-       }
-      }
-     },
-     {
-      "name": "repository",
-      "type": {
-       "kind": "NON_NULL",
-       "name": null,
-       "ofType": {
-        "kind": "OBJECT",
-        "name": "Repository",
-        "ofType": null
-       }
-      }
-     }
-    ],
-    "kind": "INTERFACE",
-    "name": "GitObject",
-    "possibleTypes": [
-     {
-      "name": "Blob"
-     },
-     {
-      "name": "Commit"
-     },
-     {
-      "name": "Tag"
-     },
-     {
-      "name": "Tree"
-     }
-    ]
-   }
-  }
- },
  "Issue": {
   "data": {
    "__type": {
@@ -3497,6 +3401,136 @@
     ],
     "kind": "OBJECT",
     "name": "PullRequest",
+    "possibleTypes": null
+   }
+  }
+ },
+ "PullRequestCommit": {
+  "data": {
+   "__type": {
+    "fields": [
+     {
+      "name": "commit",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "OBJECT",
+        "name": "Commit",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "id",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "SCALAR",
+        "name": "ID",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "pullRequest",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "OBJECT",
+        "name": "PullRequest",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "resourcePath",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "SCALAR",
+        "name": "URI",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "url",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "SCALAR",
+        "name": "URI",
+        "ofType": null
+       }
+      }
+     }
+    ],
+    "kind": "OBJECT",
+    "name": "PullRequestCommit",
+    "possibleTypes": null
+   }
+  }
+ },
+ "PullRequestCommitConnection": {
+  "data": {
+   "__type": {
+    "fields": [
+     {
+      "name": "edges",
+      "type": {
+       "kind": "LIST",
+       "name": null,
+       "ofType": {
+        "kind": "OBJECT",
+        "name": "PullRequestCommitEdge",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "nodes",
+      "type": {
+       "kind": "LIST",
+       "name": null,
+       "ofType": {
+        "kind": "OBJECT",
+        "name": "PullRequestCommit",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "pageInfo",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "OBJECT",
+        "name": "PageInfo",
+        "ofType": null
+       }
+      }
+     },
+     {
+      "name": "totalCount",
+      "type": {
+       "kind": "NON_NULL",
+       "name": null,
+       "ofType": {
+        "kind": "SCALAR",
+        "name": "Int",
+        "ofType": null
+       }
+      }
+     }
+    ],
+    "kind": "OBJECT",
+    "name": "PullRequestCommitConnection",
     "possibleTypes": null
    }
   }

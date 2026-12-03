@@ -6,41 +6,49 @@ binary handed `gh` for it, one argument a line (`printf '%s\n' "$@"`).
 
 ## How they were recorded
 
-On 2026-11-02, with the user's own credential, read-only:
+On 2026-12-03, with the user's own credential, read-only, when the standings query began
+reading each rollup through the pull request's own `commits(last: 1)` rather than its
+`headRef`. Every recording was made by the real binary, with `ONEVCS_GH` naming a wrapper
+that ran the real `gh` and kept each argument vector and answer; each repository was
+registered from a scratch checkout whose `origin` names it.
 
-- `printobserver-*` — the real binary was run against the public
-  `nickderobertis/printobserver` repository with `ONEVCS_GH` naming a wrapper that ran
-  the real `gh` and kept each argument vector and answer. `onevcs release holdup`
-  (a `release_change: {head: "release-plz-*"}` rule) made the listing and the one
-  standings read of its open release-plz pull request, #298;
+- `printobserver-*` — the public `nickderobertis/printobserver` repository.
+  `onevcs release holdup` (a `release_change: {head: "release-plz-*"}` rule) made the
+  listing and the one standings read of its open release-plz pull request, #440;
   `onevcs change follow-checks` over the repository's 51 newest pull requests, each at
   its head, made the two standings queries of 50 and 1.
-- `vscode-standings-rulesets` — the standings query with declarations, as the binary
-  builds it (the holdup's second query with only the pull request number changed), sent
-  for `microsoft/vscode`'s #345592. `printobserver` declares no ruleset, and this answer
-  carries rulesets whose rules have `null`, `{}` and `requiredStatusChecks` parameters.
 - `printobserver-standings-without-closes` — the holdup's standings query with its
   `closingIssuesReferences` selection taken out: the query a read asks again where a
-  credential may not see the issues a change request closes.
-- `pydantic-standings-status-context` — the standings query with declarations sent for
-  `pydantic/pydantic`'s #14022, whose head carries a commit status: the one answer here
-  with a `StatusContext` node. (A pull request from a fork is no use for this: GitHub
-  resolves its `headRef` in the fork and answers `isRequired(pullRequestNumber:)` there
-  `NOT_FOUND`.)
+  credential may not see the issues a change request closes. The wrapper turned the
+  first standings query down with the refusal GitHub gives such a credential, so the
+  binary built and sent this one, which the real `gh` answered.
+- `vscode-standings-rulesets` — `onevcs change follow-checks` of `microsoft/vscode`'s
+  #345592 at its head: the standings query with declarations. `printobserver` declares no
+  ruleset, and this answer carries rulesets whose rules have `null`, `{}` and
+  `requiredStatusChecks` parameters.
+- `pydantic-standings-status-context` — the same read of `pydantic/pydantic`'s #14022,
+  whose last commit carries a commit status: the one answer here with a `StatusContext`
+  node.
+- `pydantic-fork-*` — `pydantic/pydantic`'s #14069, opened from a fork. A
+  `release_change: {head: "abi3-support"}` rule made `onevcs release holdup` read the
+  listing and the standings of that pull request; `onevcs change follow-checks` and
+  `onevcs change standings` of it sent that same standings query, byte for byte. Its
+  head ref resolves in the fork, where `isRequired(pullRequestNumber:)` is answered
+  `NOT_FOUND`; its own last commit is what this query reads, and GitHub marks each
+  context required or not for it.
 - `introspection.json` — GitHub's own introspection of each type those queries select
   (`__type(name:)` with every field's type), one request a type, keyed by type name. It
-  is what says which fields GitHub's schema lets be `null`.
-
-Later the same day, when the standings query began asking each rollup's `contexts`
-for `pageInfo { hasNextPage }`, every recording of that query was asked again from
-its own `.args` with only that selection added, through the real `gh`; the listing,
-which does not read a rollup, was left as it was.
+  is what says which fields GitHub's schema lets be `null`. `PullRequestCommitConnection`
+  and `PullRequestCommit` were asked on 2026-12-03 with the query that answers the
+  committed `PageInfo` byte for byte; `GitObject`, which only `headRef { target }`
+  selected, was dropped.
 
 `onevcs boundary check --destination public` passes every file here.
 
 ## Who reads them
 
-- `tests/e2e/graphql_replay.rs` serves the `printobserver` recordings byte for byte, each
+- `tests/e2e/graphql_replay.rs` serves the `printobserver` and `pydantic-fork-*`
+  recordings byte for byte, each
   only for the argument vector it was recorded with, so the journeys there fail when
   the queries this build sends stop being the ones GitHub answered.
 - `tests/e2e/recorded_shape.rs` holds every answer the substituted host in

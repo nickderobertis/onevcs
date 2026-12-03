@@ -1,6 +1,7 @@
-//! `onevcs release holdup` and `onevcs change follow-checks` over GitHub's own answers:
-//! the GraphQL responses recorded under `tests/fixtures/graphql-recordings/`, replayed
-//! byte for byte through `ONEVCS_GH` to the request each was recorded for.
+//! `onevcs release holdup`, `onevcs change follow-checks` and — for a pull request opened
+//! from a fork — `onevcs change standings` over GitHub's own answers: the GraphQL
+//! responses recorded under `tests/fixtures/graphql-recordings/`, replayed byte for byte
+//! through `ONEVCS_GH` to the request each was recorded for.
 //!
 //! The double serves a recording only when it is asked the very argument vector that
 //! recording was made with — the query text included — so a journey here passing also
@@ -27,6 +28,11 @@ use serde_json::Value;
 use crate::support::onevcs;
 
 const IDENTITY: &str = "github.com/nickderobertis/printobserver";
+
+/// The repository the fork pull request was recorded in, and that pull request: opened
+/// from a fork, so its head branch resolves in the fork and not here.
+const FORK_IDENTITY: &str = "github.com/pydantic/pydantic";
+const FORK_CHANGE: &str = "https://github.com/pydantic/pydantic/pull/14069";
 
 /// The program `ONEVCS_GH` names: it answers with the recording whose argument vector
 /// is exactly the one it was handed, and records which it served.
@@ -69,9 +75,9 @@ fn aliases(response: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// The contexts a recorded change request's head reports.
+/// The contexts a recorded change request's last commit reports.
 fn contexts(pull: &Value) -> Vec<Value> {
-    pull.pointer("/headRef/target/statusCheckRollup/contexts/nodes")
+    pull.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
@@ -99,13 +105,21 @@ fn required_on_main(response: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A scratch state root with the recorded repository registered, and the double.
+/// A scratch state root with a recorded repository registered, and the double.
 struct Replay {
     dir: tempfile::TempDir,
 }
 
 impl Replay {
     fn new() -> Self {
+        Self::of(IDENTITY)
+    }
+
+    /// A replay with `identity` — `github.com/<owner>/<name>` — registered.
+    fn of(identity: &str) -> Self {
+        let slug = identity
+            .strip_prefix("github.com/")
+            .expect("a GitHub identity");
         let dir = tempfile::tempdir().expect("a replay directory");
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).expect("a bin directory");
@@ -116,8 +130,9 @@ impl Replay {
             std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod");
         }
-        let checkout = dir.path().join("printobserver");
+        let checkout = dir.path().join("checkout");
         std::fs::create_dir_all(&checkout).expect("a checkout");
+        let origin = format!("https://github.com/{slug}.git");
         for args in [
             &["init", "-q", "-b", "main"][..],
             &[
@@ -131,12 +146,7 @@ impl Replay {
                 "-m",
                 "init",
             ],
-            &[
-                "remote",
-                "add",
-                "origin",
-                "https://github.com/nickderobertis/printobserver.git",
-            ],
+            &["remote", "add", "origin", &origin],
         ] {
             let status = std::process::Command::new("git")
                 .args(args)
@@ -153,11 +163,15 @@ impl Replay {
             .output()
             .expect("the binary runs");
         assert!(registered.status.success(), "{registered:?}");
+        // The fork pull request's head branch is the release change of its repository,
+        // so a holdup reads it as it reads a release tool's.
         std::fs::write(
             replay.home().join("releases.yml"),
             "version: 1\ndefault:\n  adoption: fast\nrepositories:\n  - match: {host: \
              github.com, owner: nickderobertis, name: printobserver}\n    adoption: \
-             published\n    release_change: {head: \"release-plz-*\"}\n",
+             published\n    release_change: {head: \"release-plz-*\"}\n  - match: {host: \
+             github.com, owner: pydantic, name: pydantic}\n    adoption: published\n    \
+             release_change: {head: \"abi3-support\"}\n",
         )
         .expect("a release-targets file");
         replay
@@ -219,7 +233,8 @@ fn strings(args: &[&str]) -> Vec<String> {
 type Answered = (String, bool, Value, String, Value);
 
 /// What the read must answer for each recorded context: `required` as the declaration
-/// decides, and everything else as GitHub reported it.
+/// decides, and everything else as GitHub reported it — its address as a URL reads it,
+/// which gives a bare host its `/`.
 fn expected_checks(pull: &Value, required: &[String]) -> Vec<Answered> {
     contexts(pull)
         .iter()
@@ -229,7 +244,10 @@ fn expected_checks(pull: &Value, required: &[String]) -> Vec<Answered> {
             (
                 name.clone(),
                 required.contains(&name),
-                node["detailsUrl"].clone(),
+                node["detailsUrl"]
+                    .as_str()
+                    .and_then(|address| url::Url::parse(address).ok())
+                    .map_or(Value::Null, |address| address.as_str().into()),
                 node["status"]
                     .as_str()
                     .expect("a status")
@@ -425,4 +443,132 @@ fn following_51_change_requests_reads_githubs_own_answers_in_two_queries_and_no_
         assert_eq!(answer["outstanding"], outstanding, "{answer:#}");
         assert_eq!(answered_checks(answer), expected, "{}", pull["url"]);
     }
+}
+
+/// The contexts the recorded repository's one ruleset requires on its default branch —
+/// the only declaration it carries, since it has no classic protection rule.
+fn required_by_its_ruleset(response: &Value) -> Vec<String> {
+    let repository = &response["data"]["repository"];
+    assert_eq!(
+        repository["branchProtectionRules"]["nodes"],
+        serde_json::json!([]),
+        "the recorded repository declares no classic protection rule"
+    );
+    let rulesets = repository["rulesets"]["nodes"]
+        .as_array()
+        .expect("its rulesets");
+    assert_eq!(rulesets.len(), 1, "{rulesets:?}");
+    assert_eq!(
+        rulesets[0]["conditions"]["refName"]["include"],
+        serde_json::json!(["~DEFAULT_BRANCH"])
+    );
+    rulesets[0]["rules"]["nodes"]
+        .as_array()
+        .expect("its rules")
+        .iter()
+        .filter(|rule| rule["type"] == "REQUIRED_STATUS_CHECKS")
+        .flat_map(|rule| {
+            rule["parameters"]["requiredStatusChecks"]
+                .as_array()
+                .expect("its required checks")
+                .iter()
+                .map(|check| check["context"].as_str().expect("a context").to_owned())
+        })
+        .collect()
+}
+
+/// A pull request opened from a fork is read through its own last commit, in the
+/// repository that owns it, by all three reads that share the standings query: a head
+/// ref read would resolve in the fork, where GitHub answers `isRequired` `NOT_FOUND`.
+#[test]
+fn a_fork_pull_requests_checks_are_read_and_classified_by_standings_a_follow_and_a_holdup() {
+    let replay = Replay::of(FORK_IDENTITY);
+    let listing = recorded("pydantic-fork-listing");
+    let standings = recorded("pydantic-fork-standings");
+    let required = required_by_its_ruleset(&standings);
+    assert_eq!(required, ["check"]);
+    let pull = aliases(&standings).remove(0);
+    assert_eq!(pull["url"], FORK_CHANGE);
+    let head = pull["headRefOid"].as_str().expect("a head");
+    let expected = expected_checks(&pull, &required);
+    assert!(
+        expected.iter().any(|check| check.1) && expected.iter().any(|check| !check.1),
+        "the recording holds a required check and checks nothing requires"
+    );
+    // GitHub's own marking for this very pull request agrees with the declaration, which
+    // is the marking a head ref read in the fork could not give.
+    for node in contexts(&pull) {
+        let name = node["name"].as_str().expect("a name");
+        assert_eq!(
+            node["isRequired"],
+            required.contains(&name.to_owned()),
+            "{name}"
+        );
+    }
+    let skipped = expected
+        .iter()
+        .filter(|check| spelled(check) == "skipped")
+        .count();
+    assert!(skipped > 0, "the recording holds checks that were skipped");
+    let cost = |response: &Value| {
+        response["data"]["rateLimit"]["cost"]
+            .as_u64()
+            .expect("a cost")
+    };
+
+    let (output, served) = replay.run(&strings(&[
+        "change",
+        "follow-checks",
+        FORK_IDENTITY,
+        "--root",
+        "main",
+        "--change",
+        &format!("{FORK_CHANGE}={head}"),
+        "--json",
+    ]));
+    let read = answered(&output);
+    assert_eq!(served, ["pydantic-fork-standings"]);
+    let followed = read["changes"].as_array().expect("its changes");
+    assert_eq!(followed.len(), 1, "{read:#}");
+    assert_eq!(followed[0]["change"], FORK_CHANGE);
+    assert_eq!(followed[0]["head"], head);
+    assert_eq!(answered_checks(&followed[0]), expected);
+
+    let (output, served) = replay.run(&strings(&["release", "holdup", FORK_IDENTITY, "--json"]));
+    let read = answered(&output);
+    assert_eq!(served, ["pydantic-fork-listing", "pydantic-fork-standings"]);
+    assert_eq!(
+        read["cost"],
+        serde_json::json!({"graphql_points": cost(&listing) + cost(&standings), "rest_requests": 0})
+    );
+    let changes = read["changes"].as_array().expect("its changes");
+    assert_eq!(changes.len(), 1, "{read:#}");
+    assert_eq!(changes[0]["url"], FORK_CHANGE);
+    assert_eq!(changes[0]["head_branch"], pull["headRefName"]);
+    assert_eq!(answered_checks(&changes[0]), expected);
+    // Every required check passed, and the skipped ones are not required: had the
+    // required one gone unread the verdict would be pending, and had a skipped one been
+    // read as required it would be passed-with-skipped.
+    assert_eq!(
+        changes[0]["verdict"],
+        serde_json::json!({"verdict": "passed"})
+    );
+
+    let (output, served) = replay.run(&strings(&[
+        "change",
+        "standings",
+        FORK_IDENTITY,
+        "--root",
+        "main",
+        "--change",
+        FORK_CHANGE,
+        "--json",
+    ]));
+    let read = answered(&output);
+    assert_eq!(served, ["pydantic-fork-standings"]);
+    let standing = &read["standings"].as_array().expect("its standings")[0];
+    assert_eq!(standing["url"], FORK_CHANGE);
+    assert_eq!(standing["head"], head);
+    assert_eq!(standing["state"], serde_json::json!({"state": "open"}));
+    assert_eq!(standing["checks"], serde_json::json!({"verdict": "passed"}));
 }

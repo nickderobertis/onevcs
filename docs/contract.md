@@ -6340,8 +6340,9 @@ object; without it, one line per change request a person reads, and the cost.
 **One query per 50 change requests.** `change_standings` reads every named change request
 through one aliased GraphQL query per 50 of them — each an alias of `repository {
 pullRequest(number:) }` carrying its state, merge commit and time, base and head ref,
-head oid, draft flag and body, its head commit's status-check rollup with each context's
-`isRequired` for that change request, and whether its base ref still exists — never a
+head oid, draft flag and body, the status-check rollup of its own last commit
+(`commits(last: 1)`) with each context's `isRequired` for that change request, and
+whether its base ref still exists — never a
 REST request and never a call per change request, and reports `cost` from each
 response's own `rateLimit.cost`. **Each distinct base's required set is read at most
 once per call:** the first query of a call also reads the repository's declarations —
@@ -6360,10 +6361,11 @@ cannot be evaluated so — one holding a brace, an escape, or a class that is em
 closes — where it could decide what applies to a base, leaves that base's required set
 unknown, so a required check with no run reads `Pending` and never `NoneRequired`. No
 alias reads its base's rules, so drafts sharing a base
-never read them again, and no second call is made for them. Each change request's rollup
-contexts are its one connection and the declarations add 27 (25 rulesets of 25 rules,
-and the classic rules), so a query of 50 asks for 77 nodes, which GitHub's published
-rule charges one point. A base the origin no longer holds has no declaration to apply,
+never read them again, and no second call is made for them. Each change request reads
+three connections — its last commit, that commit's rollup contexts, and the issues it
+closes — and the declarations add 27 (25 rulesets of 25 rules, and the classic rules),
+so a query of 50 asks for 177 nodes, which GitHub's published rule charges two points,
+and one of 40 or fewer one point. A base the origin no longer holds has no declaration to apply,
 so its verdict is read off the rollup's own marking, and declarations holding more than
 one page are read as unknown rather than as a whole answer. The standings come back one
 per change request asked about, in the order asked; every URL must be one of the
@@ -6381,8 +6383,8 @@ read's own cost, so nothing is answered from part of it. Each `ReviewRead`'s own
 is zero for a change answered from the batched query — the batch's charge is the whole
 read's `cost` — and that paged read's charge for one that was not. `spike-quota-round`
 measured the aliased review query at 6 points over 10 drafts and 3 over 5 (GitHub's
-published rule over its 54 connections a change request and the declarations' 27: 5.67
-and 2.97, rounded), and
+published rule over its 55 connections a change request — the last commit's among them
+— and the declarations' 27: 5.77 and 3.02, rounded), and
 the standings-only query at 1 point up to at least 10 drafts.
 
 **The verdict reads as a publication's watch reads.** One classifier decides both: the
@@ -6391,8 +6393,20 @@ to the same rollup against the same declaration. A declared context with no run 
 `Pending` naming it, `skipped` is never read as passed (`PassedWithSkipped`, naming it),
 `cancelled` and `stale` are no verdict (`Pending`, naming them), a failure is `Failed`
 naming the checks, and a base that requires nothing, by the host's complete answer, is
-`NoneRequired`. A head branch that is gone has no rollup to read, so its checks read as
-none.
+`NoneRequired`.
+
+**The rollup is the pull request's own last commit's.** Every rollup this amendment reads
+— `change_standings`, `review_standings`, `follow_checks` and `release_holdup` alike — is
+read through the change request's own `commits(last: 1)`, in the repository that owns
+the change request, never through its head ref. So a change request opened from a fork is
+read exactly as one from the same repository: its head ref resolves in the fork, where
+`isRequired(pullRequestNumber:)` names no pull request and GitHub answers `NOT_FOUND`,
+while its last commit is the pull request's own and is marked for it. A change request
+whose head branch was deleted reports its last commit's checks, each classified required
+or not, as it did before the branch went — not none. A change request whose last-commit
+connection is empty, or whose last commit has no rollup, has no checks; a connection
+answered without its nodes, or a node without its commit, is refused (exit 2) as a rollup
+answered without its contexts is.
 
 **A landing is recorded.** A change request reported merged into `root` has its landing
 written exactly as `publish::reconcile_late_merge` writes one: the publication checkout
