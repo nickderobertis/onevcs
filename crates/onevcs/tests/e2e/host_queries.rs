@@ -247,10 +247,9 @@ impl Replay {
     }
 
     /// Run a query that must fail: exit 1, one line on stderr, and the failure object
-    /// on stdout.
+    /// on stdout, whose `cost` names exactly the requests the double served.
     fn refusal(&self, args: &[&str]) -> String {
-        let output = self.query(args).output().expect("the query ran");
-        refused(&output)
+        self.failure(args).0
     }
 
     /// Run a query that must fail, returning its stderr line, its failure object, and
@@ -1837,6 +1836,37 @@ fn a_paginated_read_refused_on_a_later_page_reports_every_request_it_made() {
         }),
         "the three answered requests and the refused one are all reported"
     );
+}
+
+#[test]
+fn change_checks_refused_on_a_later_runs_jobs_reports_every_request_it_made() {
+    let replay = Replay::new("checks-jobs-refused");
+    let head = "4e3dee6c0842603388d96db3d4e8a6f64aac99d2";
+    let (stderr, failure, served) = replay.failure(&[
+        "change-checks",
+        "--repo",
+        ONEPIPELINE,
+        "--change",
+        "919",
+        "--head",
+        head,
+        "--merged-at",
+        "2026-10-14T22:42:57Z",
+    ]);
+    let refused_jobs = jobs_path(38_553_682_932);
+    assert_eq!(
+        stderr,
+        format!("onevcs: GitHub answered 401 for {refused_jobs}: Bad credentials\n")
+    );
+    assert_eq!(
+        served,
+        [
+            pull_request_runs_path(head),
+            jobs_path(38_553_682_939),
+            refused_jobs
+        ]
+    );
+    assert_eq!(failure["cost"]["rest_requests"], 3, "{failure}");
 }
 
 #[test]
