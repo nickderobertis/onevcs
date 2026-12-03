@@ -288,7 +288,8 @@ fn boundary_schema(_args: &BoundarySchemaArgs) -> Result<u8> {
     Ok(0)
 }
 
-/// Print a host query's answer, or its one-line reason and exit 1.
+/// Print a host query's answer; or its one-line reason on stderr, its reason and
+/// what it spent on stdout, and exit 1.
 ///
 /// A query's failure is never `Error`'s: every one of them is exit 1, and the
 /// publication vocabulary `Error` maps onto exit codes through is not this verb's.
@@ -303,6 +304,11 @@ fn host_answer<T: serde::Serialize>(answer: crate::host_query::HostQueryResult<T
         }
         Err(error) => {
             eprintln!("onevcs: {error}");
+            let failure = serde_json::json!({ "reason": error.reason, "cost": error.cost });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&failure).map_err(serialization)?
+            );
             Ok(1)
         }
     }

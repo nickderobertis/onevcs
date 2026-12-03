@@ -1,0 +1,16 @@
+{
+  "about": "#919's pull_request runs at its head and the jobs of the first run change-checks selects (CI), then GitHub's refusal for the second's jobs: a query that fails after two answered reads.",
+  "serve": [
+    {
+      "recording": "onepipeline-release-v0.72.0/repos_nickderobertis_onepipeline_actions_runs__per_page_100_head_sha_4e3dee6c0842603388d96db3d4e8a6f64aac99__73847a707a.json"
+    },
+    {
+      "recording": "onepipeline-release-v0.72.0/repos_nickderobertis_onepipeline_actions_runs_38553682939_jobs__per_page_100_filter_latest__5ce35da94d.json"
+    },
+    {
+      "recording": "recorded-for-host-queries/onepipeline-runs-bad-credentials.json",
+      "for": "repos/nickderobertis/onepipeline/actions/runs/38553682932/jobs?per_page=100&filter=latest",
+      "why": "GitHub's own refusal of a credential, served for the second selected run's jobs so the query fails after two answered reads"
+    }
+  ]
+}

@@ -10,6 +10,10 @@
 //! the recordings by leaving runs out of a listing, and its sidecar names each run it
 //! keeps. The program records every request it served and the token it was handed,
 //! which is what the `cost` assertions are held against.
+//!
+//! One journey calls `onevcs::host_query` in process instead of spawning the binary,
+//! against the same double: a failed query's `HostQueryError::cost` is what a linking
+//! consumer reads, and the binary only ever shows it rendered.
 
 // llmlint: ignore-file[e2e_not_mocked] GitHub is the boundary these queries exist to
 // read, and an offline, credential-free gate cannot reach it. What stands in for it
@@ -242,22 +246,55 @@ impl Replay {
         (answer, served)
     }
 
-    /// Run a query that must fail: exit 1, stdout empty, and one line on stderr.
+    /// Run a query that must fail: exit 1, one line on stderr, and the failure object
+    /// on stdout, whose `cost` names exactly the requests the double served.
     fn refusal(&self, args: &[&str]) -> String {
+        self.failure(args).0
+    }
+
+    /// Run a query that must fail, returning its stderr line, its failure object, and
+    /// the requests the double served for it — which that object's `cost` must name
+    /// exactly.
+    fn failure(&self, args: &[&str]) -> (String, Value, Vec<String>) {
+        let before = self.served().len();
         let output = self.query(args).output().expect("the query ran");
-        refused(&output)
+        let stderr = refused(&output);
+        let failure = failure_of(&output);
+        let served = self.served()[before..].to_vec();
+        assert_cost(&failure, &served);
+        (stderr, failure, served)
     }
 }
 
+/// A refusal: exit 1, one line on stderr, and on stdout one JSON object carrying that
+/// line's reason and the query's cost, and nothing else.
 fn refused(output: &std::process::Output) -> String {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(
-        output.stdout.is_empty(),
-        "a refusal prints no answer: {output:?}"
-    );
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
     assert_eq!(stderr.trim_end().lines().count(), 1, "one line: {stderr:?}");
+    let failure = failure_of(output);
+    assert_eq!(
+        failure
+            .as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>()),
+        Some(vec!["reason".to_owned(), "cost".to_owned()]),
+        "a refusal prints its reason and cost and no answer: {failure}"
+    );
+    assert_eq!(
+        format!(
+            "onevcs: {}\n",
+            failure["reason"].as_str().expect("a reason")
+        ),
+        stderr,
+        "stdout's reason is stderr's line"
+    );
     stderr
+}
+
+/// A refusal's stdout, as the one JSON object it is.
+fn failure_of(output: &std::process::Output) -> Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("a refusal's stdout is one JSON object ({e}): {output:?}"))
 }
 
 #[cfg(unix)]
@@ -1751,6 +1788,173 @@ fn a_tag_with_no_version_needs_its_previous_tag_named() {
         replay.lines("invocations").is_empty(),
         "nothing can be derived, so nothing is asked"
     );
+}
+
+/// What `release-changes --tag v0.72.0 --previous-tag v0.71.1` asks before the
+/// `later-page-refused` replay refuses it: the comparison, then the closed pull
+/// requests through their `Link`s to the third page, which is refused.
+fn later_page_refused_requests() -> [String; 4] {
+    let pulls = "pulls?state=closed&sort=updated&direction=desc";
+    let linked = |page: u8| format!("repositories/1327438417/{pulls}&per_page=5&page={page}");
+    [
+        format!("repos/{ONEPIPELINE}/compare/v0.71.1...v0.72.0?per_page=100"),
+        format!("repos/{ONEPIPELINE}/{pulls}&per_page=100"),
+        linked(2),
+        linked(3),
+    ]
+}
+
+#[test]
+fn a_paginated_read_refused_on_a_later_page_reports_every_request_it_made() {
+    let replay = Replay::new("later-page-refused");
+    let (stderr, failure, served) = replay.failure(&[
+        "release-changes",
+        "--repo",
+        ONEPIPELINE,
+        "--tag",
+        "v0.72.0",
+        "--previous-tag",
+        "v0.71.1",
+    ]);
+    let refused_page = &later_page_refused_requests()[3];
+    assert_eq!(
+        stderr,
+        format!("onevcs: GitHub answered 401 for {refused_page}: Bad credentials\n"),
+        "the stderr line is the one a refusal always wrote"
+    );
+    assert_eq!(
+        served,
+        later_page_refused_requests(),
+        "four requests were made"
+    );
+    assert_eq!(
+        failure["cost"],
+        serde_json::json!({
+            "graphql_points": 0,
+            "rest_requests": 4,
+            "requests": later_page_refused_requests(),
+        }),
+        "the three answered requests and the refused one are all reported"
+    );
+}
+
+#[test]
+fn change_checks_refused_on_a_later_runs_jobs_reports_every_request_it_made() {
+    let replay = Replay::new("checks-jobs-refused");
+    let head = "4e3dee6c0842603388d96db3d4e8a6f64aac99d2";
+    let (stderr, failure, served) = replay.failure(&[
+        "change-checks",
+        "--repo",
+        ONEPIPELINE,
+        "--change",
+        "919",
+        "--head",
+        head,
+        "--merged-at",
+        "2026-10-14T22:42:57Z",
+    ]);
+    let refused_jobs = jobs_path(38_553_682_932);
+    assert_eq!(
+        stderr,
+        format!("onevcs: GitHub answered 401 for {refused_jobs}: Bad credentials\n")
+    );
+    assert_eq!(
+        served,
+        [
+            pull_request_runs_path(head),
+            jobs_path(38_553_682_939),
+            refused_jobs
+        ]
+    );
+    assert_eq!(failure["cost"]["rest_requests"], 3, "{failure}");
+}
+
+#[test]
+fn a_query_refused_before_any_request_reports_no_cost() {
+    let replay = Replay::new("onepipeline-v0.72.0");
+    let zero = serde_json::json!({"graphql_points": 0, "rest_requests": 0, "requests": []});
+    let output = replay
+        .command(&replay.dir.path().join("home"))
+        .args([
+            "host",
+            "run-jobs",
+            "--repo",
+            ONEPIPELINE,
+            "--run",
+            "38795754984",
+        ])
+        .output()
+        .expect("ran");
+    assert_eq!(
+        refused(&output),
+        "onevcs: no GitHub token: set GITHUB_TOKEN or GH_TOKEN to a token with actions: \
+         read, contents: read and pull-requests: read\n"
+    );
+    assert_eq!(failure_of(&output)["cost"], zero);
+
+    let (stderr, failure, served) = replay.failure(&[
+        "runs",
+        "--repo",
+        ONEPIPELINE,
+        "--branch",
+        "main",
+        "--workflow",
+        "1",
+        "--event",
+        "push",
+        "--limit",
+        "101",
+    ]);
+    assert_eq!(stderr, "onevcs: limit must be between 1 and 100\n");
+    assert_eq!(failure["cost"], zero);
+    assert!(served.is_empty(), "nothing was asked");
+    assert!(replay.lines("invocations").is_empty(), "gh was never run");
+}
+
+#[test]
+fn the_library_reports_a_failed_querys_cost_on_its_error() {
+    use onevcs::host_query::{release_changes, QueryCost, ReleaseChangesRequest};
+    // In process: the library is what a linking consumer calls, with no stdout to read.
+    // nextest runs each test in its own process, so these variables are this test's.
+    let replay = Replay::new("later-page-refused");
+    let request = ReleaseChangesRequest {
+        repository: ONEPIPELINE.parse().expect("a slug"),
+        tag: "v0.72.0".to_owned(),
+        previous_tag: Some("v0.71.1".to_owned()),
+    };
+    std::env::set_var("ONEVCS_GH", replay.dir.path().join("bin/gh"));
+    std::env::remove_var("GITHUB_TOKEN");
+    std::env::remove_var("GH_TOKEN");
+
+    let before = release_changes(&request).expect_err("no token, no answer");
+    assert_eq!(before.cost, QueryCost::default());
+    assert!(before.reason.contains("no GitHub token"), "{before}");
+    assert_eq!(
+        before.to_string(),
+        before.reason,
+        "Display is the reason alone"
+    );
+    assert!(replay.served().is_empty(), "nothing was asked");
+
+    std::env::set_var("GH_TOKEN", TOKEN);
+    let later = release_changes(&request).expect_err("the third page is refused");
+    let requests = later_page_refused_requests().to_vec();
+    assert_eq!(replay.served(), requests, "four requests were made");
+    assert_eq!(
+        later.cost,
+        QueryCost {
+            graphql_points: 0,
+            rest_requests: 4,
+            requests,
+        },
+        "the three answered requests and the refused one are all reported"
+    );
+    assert_eq!(
+        later.to_string(),
+        later.reason,
+        "Display is the reason alone"
+    );
+    assert!(later.reason.contains("GitHub answered 401"), "{later}");
 }
 
 /// Every file under `root`, by relative path, with its bytes.

@@ -329,7 +329,11 @@ token is `GITHUB_TOKEN`, else `GH_TOKEN` (`actions: read`, `contents: read`,
 naming a program that answers `gh api --include` is the supported way to replay recorded
 responses**, as the journeys in `crates/onevcs/tests/e2e/host_queries.rs` do. Exit `0` is an
 answer, `2` an invalid invocation, and `1` anything else, with one line on stderr naming the
-reason and the API path.
+reason and the API path. On exit 1 stdout carries one JSON object, `{"reason": "<reason>",
+"cost": {"graphql_points": N, "rest_requests": N, "requests": [...]}}`, so a failed query's
+requests — the failing one included — are counted like an answer's; one refused before
+asking anything costs zero. The library's `HostQueryError { pub reason: String, pub cost:
+QueryCost }` carries the same two.
 
 ## Install
 

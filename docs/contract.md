@@ -7230,12 +7230,20 @@ onevcs host schema --json
   the query made, in order, each as the path and query string it asked for (`repos/...`,
   and for a followed `Link` the URL's own path and query, such as `repositories/<id>/...`);
   `rest_requests` is its length. No request is made that a query's reads below do not name.
+  **A query that fails reports its cost too**: every request it made, the failing one
+  included, so a paginated read refused on a later page still counts the pages before it;
+  a query refused before its first request (no token, an argument refused) costs
+  `{"graphql_points": 0, "rest_requests": 0, "requests": []}`.
 - **Exit status.** `0` answered. `2` an invalid invocation: clap's usage error, or `--repo`
   not `OWNER/NAME`, `--change` or `--run` not a positive integer, `--commit` or `--head` not
   40 hex characters, `--merged-at` not an RFC 3339 timestamp. `1` everything else, with
-  stdout empty and one line on stderr naming the reason and the API path: no token, `gh`
+  one line on stderr naming the reason and the API path: no token, `gh`
   missing or failing, an API error status (a 404 says the tag, comparison, run or commit was
-  not found), or a response missing a field this section reads.
+  not found), or a response missing a field this section reads. On exit 1 stdout carries
+  one JSON object, `{"reason": "<reason>", "cost": {"graphql_points": N, "rest_requests":
+  N, "requests": [...]}}`: `reason` is the stderr line without its `onevcs: ` prefix, and
+  `cost` is serialized exactly as an answer's is. This holds for every `onevcs host` query
+  that answers through it — `runs`, `run-artifacts` and `artifact` included.
 
 **The objects.** A **run**: `id`, `workflow_id`, `workflow_name` (GitHub's `name`), `event`,
 `head_sha`, `head_branch` (or `null`), `run_attempt`, `status`, `conclusion` (or `null`),
@@ -7333,6 +7341,12 @@ every event.
 itself is not read. Answer: `{"schema_version", "repository", "run_id", "jobs", "cost"}`. An
 unknown run exits 1 as not found. A job still in progress is reported as GitHub reports it.
 
+`HostQueryError::cost` is the accumulated cost of every request the query made, the
+failing one included, and `QueryCost::default()` for a failure before any request; its
+`Display` renders `reason` alone. The field and `#[non_exhaustive]` were added together,
+a breaking change to `onevcs::host_query::HostQueryError`: a consumer that built one or
+matched it exhaustively now reads `reason` and `cost` by name.
+
 **`host schema --json`** prints `{"schema_version": 1, "release-changes", "change-checks",
 "commit-runs", "run-jobs"}`, each the JSON Schema of that answer, generated from the Rust
 definitions the way `boundary schema --json` is.
@@ -7345,7 +7359,9 @@ pub fn change_checks(request: &ChangeChecksRequest) -> HostQueryResult<ChangeChe
 pub fn commit_runs(request: &CommitRunsRequest) -> HostQueryResult<CommitRuns>;
 pub fn run_jobs(request: &RunJobsRequest) -> HostQueryResult<RunJobs>;
 pub fn host_schema() -> serde_json::Value;
-pub struct HostQueryError { pub reason: String }
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HostQueryError { pub reason: String, pub cost: QueryCost }
 pub type HostQueryResult<T> = std::result::Result<T, HostQueryError>;
 pub struct RepositorySlug; pub struct CommitSha; pub struct PositiveId; pub struct Timestamp;
 pub enum CommitSelector { Commit(CommitSha), Tag(String) }

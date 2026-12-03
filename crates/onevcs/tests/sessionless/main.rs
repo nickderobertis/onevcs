@@ -855,6 +855,37 @@ fn host_queries_filter_one_page_keep_latest_attempt_and_download_binary_archives
     assert_eq!(empty["cost"]["rest_requests"], 1);
 }
 
+/// A failed host query: exit 1, its one stderr line, and on stdout that line's reason
+/// beside a `cost` naming the first `made` GitHub requests the host saw from `before`
+/// on — an artifact's object-store transfer, which follows its archive request, is not one.
+fn assert_failed_with_cost(host: &Boundary, before: usize, output: &Output, made: usize) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let failure: Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("a failure's stdout is one JSON object ({e}): {output:?}"));
+    assert_eq!(
+        format!("onevcs: {}\n", failure["reason"].as_str().unwrap()),
+        String::from_utf8_lossy(&output.stderr),
+        "stdout's reason is stderr's one line"
+    );
+    let made_paths: Vec<_> = host.requests()[before..]
+        .iter()
+        .take(made)
+        .map(|request| {
+            request["path"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches('/')
+                .to_owned()
+        })
+        .collect();
+    assert_eq!(made_paths.len(), made, "the host saw {made} requests");
+    assert_eq!(
+        failure["cost"],
+        json!({"graphql_points": 0, "rest_requests": made, "requests": made_paths}),
+        "{failure}"
+    );
+}
+
 #[test]
 fn host_queries_report_expired_missing_auth_and_leave_existing_output_intact() {
     let host = Boundary::new();
@@ -907,8 +938,9 @@ fn host_queries_report_expired_missing_auth_and_leave_existing_output_intact() {
                 "--json",
             ],
         ] {
+            let before = host.requests().len();
             let output = host.run(&args);
-            assert_eq!(output.status.code(), Some(1));
+            assert_failed_with_cost(&host, before, &output, 1);
             let diagnostic = String::from_utf8_lossy(&output.stderr);
             assert!(diagnostic.contains(&status.to_string()), "{diagnostic}");
         }
@@ -927,7 +959,7 @@ fn host_queries_report_expired_missing_auth_and_leave_existing_output_intact() {
         ])
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_failed_with_cost(&host, host.requests().len(), &output, 0);
     assert!(String::from_utf8_lossy(&output.stderr).contains("no GitHub token"));
 }
 
@@ -1493,7 +1525,7 @@ fn host_query_pages_validation_and_output_failures() {
             limit,
             "--json",
         ]);
-        assert_eq!(output.status.code(), Some(1));
+        assert_failed_with_cost(&host, 0, &output, 0);
     }
     assert!(
         host.requests().is_empty(),
@@ -1573,6 +1605,7 @@ fn host_query_pages_validation_and_output_failures() {
         entry[field] = value;
         state["artifacts"] = json!([entry]);
         host.set(&state);
+        let before = host.requests().len();
         let output = host.run(&[
             "host",
             "run-artifacts",
@@ -1582,7 +1615,7 @@ fn host_query_pages_validation_and_output_failures() {
             "9",
             "--json",
         ]);
-        assert!(!output.status.success());
+        assert_failed_with_cost(&host, before, &output, 1);
         assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
     }
     state["artifacts"] = json!([]);
@@ -1593,6 +1626,7 @@ fn host_query_pages_validation_and_output_failures() {
         (host.root.path().join("missing/archive.zip"), "cannot write"),
         (output_dir, "cannot save"),
     ] {
+        let before = host.requests().len();
         let output = host.run(&[
             "host",
             "artifact",
@@ -1604,7 +1638,8 @@ fn host_query_pages_validation_and_output_failures() {
             path.to_str().unwrap(),
             "--json",
         ]);
-        assert_eq!(output.status.code(), Some(1));
+        // The archive was downloaded before the write failed, so its request counts.
+        assert_failed_with_cost(&host, before, &output, 1);
         assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
     }
     let file = host.root.path().join("replace.zip");
