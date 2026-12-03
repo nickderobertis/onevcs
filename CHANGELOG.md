@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.1](https://github.com/nickderobertis/onevcs/compare/v0.71.0...v0.71.1) - 2026-12-03
+
+### Fixed
+
+- *(standings)* read check rollups through the pull request's last commit so fork pull requests stay readable ([#737](https://github.com/nickderobertis/onevcs/pull/737))
+
 ## [0.71.0](https://github.com/nickderobertis/onevcs/compare/v0.70.0...v0.71.0) - 2026-12-03
 
 ### Fixed
