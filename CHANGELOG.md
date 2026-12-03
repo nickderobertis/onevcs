@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0](https://github.com/nickderobertis/onevcs/compare/v0.70.0...v0.71.0) - 2026-12-03
+
+### Fixed
+
+- *(host-query)* [**breaking**] carry the requests a failed host query already spent ([#734](https://github.com/nickderobertis/onevcs/pull/734))
+
 ## [0.70.0](https://github.com/nickderobertis/onevcs/compare/v0.69.2...v0.70.0) - 2026-11-30
 
 ### Added
