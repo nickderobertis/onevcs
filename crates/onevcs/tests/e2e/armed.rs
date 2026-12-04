@@ -266,6 +266,25 @@ fn the_substituted_gh_answers_the_auto_merge_setting_as_the_real_one_does() {
             "{answer}"
         );
     }
+
+    // A repository its variables do not name is not resolved, and never addresses a
+    // path outside the world's own state.
+    let unnamed: Vec<&str> = args
+        .iter()
+        .map(|arg| {
+            if arg.starts_with("owner=") {
+                "owner=.."
+            } else {
+                arg
+            }
+        })
+        .collect();
+    let refused = ask_the_substituted_gh(&hosted.world, &unnamed);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Could not resolve to a Repository"),
+        "{refused:?}"
+    );
 }
 
 #[test]

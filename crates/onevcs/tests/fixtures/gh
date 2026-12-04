@@ -29,6 +29,11 @@ if [ "${1:-}" = "api" ] && [ "${2:-}" = "graphql" ]; then
     esac
   done
   if [ "$auto_merge_read" = 1 ] && [ "$repo_given" = 0 ]; then
+    # The variables reach a path below, so they are held to a slug here as `--repo` is.
+    if ! [[ "$read_owner/$read_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      printf 'gh: Could not resolve to a Repository with the name %s/%s.\n' "$read_owner" "$read_name" >&2
+      exit 1
+    fi
     called_repo="$read_owner/$read_name"
   fi
 fi
