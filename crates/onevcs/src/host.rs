@@ -2719,9 +2719,10 @@ impl RemoteHost for GitHub {
     /// One GraphQL query, reading the one field GitHub decides it by:
     /// `repository.autoMergeAllowed`. `gh repo view --json` has no such field — gh 2.96.0
     /// and 2.100.0 refuse it while parsing their arguments — so it is asked of GitHub's
-    /// GraphQL API directly. A host that did not answer passes through unchanged, so
-    /// [`crate::patience`] still waits out its rate limit; any other failure of the
-    /// read is reported as that read failing, never as the repository saying no.
+    /// GraphQL API directly. A [`gh::Unanswered`] is left exactly as `gh::invoke` spelled
+    /// it, since that spelling is how [`crate::patience`] recognises a rate limit to wait
+    /// out; any other failure is reported as this read failing, never as the repository
+    /// saying no.
     fn allows_auto_merge(&self) -> Result<bool> {
         let read = format!(
             "GitHub's GraphQL read of repository.autoMergeAllowed for {}",
@@ -2743,7 +2744,9 @@ impl RemoteHost for GitHub {
         ])
         .and_then(|raw| gh::json(&raw))
         .map_err(|failed| match failed {
-            Error::Invalid { reason } => invalid(format!("{read} failed: {reason}")),
+            Error::Invalid { reason } if gh::Unanswered::of(&failed).is_none() => {
+                invalid(format!("{read} failed: {reason}"))
+            }
             other => other,
         })?;
         answered
@@ -2757,8 +2760,8 @@ impl RemoteHost for GitHub {
     }
 }
 
-/// The query [`GitHub::allows_auto_merge`] asks: whether the repository lets a change
-/// request be armed to merge itself once its required checks pass.
+/// Recorded against GitHub as `tests/fixtures/graphql-recordings/printobserver-auto-merge-allowed`,
+/// which the substituted host's answer is held to.
 const AUTO_MERGE_ALLOWED: &str = "query($owner: String!, $name: String!) { \
 repository(owner: $owner, name: $name) { autoMergeAllowed } }";
 

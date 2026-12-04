@@ -1,4 +1,4 @@
-# Recorded GitHub GraphQL responses for `follow_checks` and `release_holdup`
+# Recorded GitHub GraphQL responses for `follow_checks`, `release_holdup` and `allows_auto_merge`
 
 Nothing here is hand-written. Each `<name>.json` is exactly what `gh api graphql`
 printed for GitHub's answer, and `<name>.args` is the argument vector the `onevcs`
@@ -36,6 +36,14 @@ registered from a scratch checkout whose `origin` names it.
   head ref resolves in the fork, where `isRequired(pullRequestNumber:)` is answered
   `NOT_FOUND`; its own last commit is what this query reads, and GitHub marks each
   context required or not for it.
+- `printobserver-auto-merge-allowed` — `repository.autoMergeAllowed` of the same public
+  repository, recorded on 2026-12-04 with gh 2.96.0 (onevcs#447), by handing the real `gh`
+  the argument vector the binary's `allows_auto_merge` sends — taken from the substituted
+  host's call log, the repository's owner and name swapped in — because the binary asks
+  it only after a publication's check wait elapses, which a read-only recording cannot
+  bring about. The same `gh` refused `gh repo view --json autoMergeAllowed` with
+  `Unknown JSON field: "autoMergeAllowed"`, which is why the read is GraphQL's.
+  `Repository.autoMergeAllowed` is already in `introspection.json` as `Boolean!`.
 - `introspection.json` — GitHub's own introspection of each type those queries select
   (`__type(name:)` with every field's type), one request a type, keyed by type name. It
   is what says which fields GitHub's schema lets be `null`. `PullRequestCommitConnection`
@@ -52,7 +60,8 @@ registered from a scratch checkout whose `origin` names it.
   only for the argument vector it was recorded with, so the journeys there fail when
   the queries this build sends stop being the ones GitHub answered.
 - `tests/e2e/recorded_shape.rs` holds every answer the substituted host in
-  `standings_host.rs` serves to these queries to the recordings' shape: every object
+  `standings_host.rs` serves to these queries, and the auto-merge answer the `gh`
+  stand-in serves (`tests/e2e/armed.rs`), to the recordings' shape: every object
   carries exactly the keys GitHub's answer to the same selection carried, and a value is
   `null` only where `introspection.json` says the field is nullable.
 

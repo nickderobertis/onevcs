@@ -1,0 +1,8 @@
+api
+graphql
+-f
+query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { autoMergeAllowed } }
+-f
+owner=nickderobertis
+-f
+name=printobserver

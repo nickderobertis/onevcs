@@ -1,4 +1,4 @@
-//! The shape GitHub answers the standings and open-listing queries in, read off the
+//! The shape GitHub answers the standings, open-listing and auto-merge-setting queries in, read off the
 //! recordings under `tests/fixtures/graphql-recordings/`, and the check every answer
 //! the substituted host serves to those queries is held to.
 //!
@@ -22,8 +22,9 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 /// The recordings whose shape an answer is held to.
-const RECORDINGS: [&str; 9] = [
+const RECORDINGS: [&str; 10] = [
     "printobserver-holdup-listing",
+    "printobserver-auto-merge-allowed",
     "printobserver-holdup-standings",
     "printobserver-standings-without-closes",
     "printobserver-follow-51-first",
@@ -245,8 +246,8 @@ impl Recorded {
     }
 }
 
-/// Whether `answer` — a whole `gh api graphql` answer to the standings or the
-/// open-listing query — is in the shape GitHub answers those queries in; why not if not.
+/// Whether `answer` — a whole `gh api graphql` answer to the standings, the
+/// open-listing or the auto-merge-setting query — is in the shape GitHub answers those queries in; why not if not.
 pub fn conforms(answer: &Value) -> Result<(), String> {
     let recorded = recorded();
     let object = answer
