@@ -2719,8 +2719,8 @@ impl RemoteHost for GitHub {
     /// One GraphQL query, reading the one field GitHub decides it by:
     /// `repository.autoMergeAllowed`. `gh repo view --json` has no such field — gh 2.96.0
     /// and 2.100.0 refuse it while parsing their arguments — so it is asked of GitHub's
-    /// GraphQL API directly. A [`gh::Unanswered`] is left exactly as `gh::invoke` spelled
-    /// it, since that spelling is how [`crate::patience`] recognises a rate limit to wait
+    /// GraphQL API directly. A `gh::Unanswered` is left exactly as `gh::invoke` spelled
+    /// it, since that spelling is how `crate::patience` recognises a rate limit to wait
     /// out; any other failure is reported as this read failing, never as the repository
     /// saying no.
     fn allows_auto_merge(&self) -> Result<bool> {
