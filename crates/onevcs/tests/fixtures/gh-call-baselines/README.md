@@ -26,6 +26,12 @@ checks were still pending, so this journey's elapsed wait now arms it the way ev
 other elapsed wait always did — asking whether the repository allows auto-merge, and
 lifting any draft, first. Added deliberately with that change, and nothing else moved.
 
+That `repo view … --json autoMergeAllowed` line is now `api graphql -f
+query=…{ repository(…) { autoMergeAllowed } } -f owner=… -f name=…` (onevcs#447): `gh repo
+view` has no such field — gh 2.96.0 and 2.100.0 refuse it — so the same one GraphQL read is
+asked of GitHub's GraphQL API directly. It is the same request reached another way, asked
+once as before. Edited deliberately with that change, and nothing else moved.
+
 `watched-merge.log` carries one line `90e1833` did not ask: a second `pr view 1 … --json
 headRefOid,statusCheckRollup`, after `pr ready`. It is the publication's, not the
 closures read's: the checks now settle outside the identity's merge turn, so the
@@ -65,6 +71,6 @@ transport and nothing the closures read asks:
   call that way, because a journey's commits are its own.
 
 The merge, the draft lift, the merge-state view that carries the closures, `mergedAt`,
-`repo view … autoMergeAllowed` and the standings query stay GraphQL, unchanged:
+the `autoMergeAllowed` read and the standings query stay GraphQL, unchanged:
 `watched-merge.log` asked 10 GraphQL requests and 4 REST ones before, and asks 5 and 12
 now.

@@ -11,7 +11,7 @@ api repos/acme-corp/hosted/commits/{sha}/status?per_page=100 --include
 api repos/acme-corp/hosted/pulls/1 --include 
 api repos/acme-corp/hosted/commits/{sha}/check-runs?per_page=100 --include 
 api repos/acme-corp/hosted/commits/{sha}/status?per_page=100 --include 
-repo view acme-corp/hosted --json autoMergeAllowed 
+api graphql -f query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { autoMergeAllowed } } -f owner=acme-corp -f name=hosted 
 pr merge 1 --repo acme-corp/hosted --squash --auto 
 pr view 1 --repo acme-corp/hosted --json state,mergeCommit 
 pr view 1 --repo acme-corp/hosted --json state,mergeCommit,headRefOid 

@@ -2716,27 +2716,51 @@ impl RemoteHost for GitHub {
         }
     }
 
-    /// One `gh repo view`, reading the one field GitHub decides it by.
+    /// One GraphQL query, reading the one field GitHub decides it by:
+    /// `repository.autoMergeAllowed`. `gh repo view --json` has no such field — gh 2.96.0
+    /// and 2.100.0 refuse it while parsing their arguments — so it is asked of GitHub's
+    /// GraphQL API directly. A host that did not answer passes through unchanged, so
+    /// [`crate::patience`] still waits out its rate limit; any other failure of the
+    /// read is reported as that read failing, never as the repository saying no.
     fn allows_auto_merge(&self) -> Result<bool> {
-        let answer = gh::json(&gh::invoke(&[
-            "repo",
-            "view",
-            &self.repo,
-            "--json",
-            "autoMergeAllowed",
-        ])?)?;
-        answer
-            .get("autoMergeAllowed")
+        let read = format!(
+            "GitHub's GraphQL read of repository.autoMergeAllowed for {}",
+            self.repo
+        );
+        let (owner, name) = self
+            .repo
+            .split_once('/')
+            .ok_or_else(|| invalid(format!("{:?} does not name one repository", self.repo)))?;
+        let answered = gh::invoke(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={AUTO_MERGE_ALLOWED}"),
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+        ])
+        .and_then(|raw| gh::json(&raw))
+        .map_err(|failed| match failed {
+            Error::Invalid { reason } => invalid(format!("{read} failed: {reason}")),
+            other => other,
+        })?;
+        answered
+            .pointer("/data/repository/autoMergeAllowed")
             .and_then(serde_json::Value::as_bool)
             .ok_or_else(|| {
                 invalid(format!(
-                    "gh repo view answered about {} without saying whether it allows auto-merge: \
-                     {answer}",
-                    self.repo
+                    "{read} answered without saying whether it allows auto-merge: {answered}"
                 ))
             })
     }
 }
+
+/// The query [`GitHub::allows_auto_merge`] asks: whether the repository lets a change
+/// request be armed to merge itself once its required checks pass.
+const AUTO_MERGE_ALLOWED: &str = "query($owner: String!, $name: String!) { \
+repository(owner: $owner, name: $name) { autoMergeAllowed } }";
 
 /// The same refusal from the rulesets read, which is addressed to a base branch and
 /// names whatever asked about it — a change request's URL, or an identity.
