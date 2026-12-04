@@ -2854,7 +2854,7 @@ fn fetch_settled(cwd: &Path, args: &[&str]) -> Result<Output> {
         ),
     })?;
     fetching(cwd, || {
-        let started = Instant::now();
+        let mut clock = RerunClock::start();
         let mut pause = FETCH_RERUN_FIRST_PAUSE;
         let mut lost = 0_usize;
         loop {
@@ -2863,7 +2863,7 @@ fn fetch_settled(cwd: &Path, args: &[&str]) -> Result<Output> {
                 return Ok(output);
             }
             lost += 1;
-            if started.elapsed() + pause > bound {
+            if clock.elapsed() + pause > bound {
                 return Err(Error::Invalid {
                     reason: format!(
                         "git {command} lost its ref update to another writer on each of its \
@@ -2873,16 +2873,56 @@ fn fetch_settled(cwd: &Path, args: &[&str]) -> Result<Output> {
                          commit or at that writer's. Run it again once that writer stops, or \
                          raise {env}",
                         command = args.join(" "),
-                        waited = started.elapsed().as_secs_f64(),
+                        waited = clock.elapsed().as_secs_f64(),
                         env = lock::TIMEOUT_ENV,
                         checkout = cwd.display(),
                     ),
                 });
             }
-            std::thread::sleep(pause);
+            clock.pause(pause);
             pause = (pause * 2).min(FETCH_RERUN_PAUSE_LIMIT);
         }
     })
+}
+
+/// The clock [`fetch_settled`] measures its wait against the bound on: the wall
+/// clock, or — only where a test asked for it with `fetch_turns::pauses_only` — one
+/// that moves by the pauses between runs and nothing else, so how many runs fit
+/// inside the bound is the same arithmetic on every host however long git takes.
+struct RerunClock {
+    started: Instant,
+    paused: Option<Duration>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PAUSES_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+impl RerunClock {
+    fn start() -> Self {
+        #[cfg(test)]
+        let paused = PAUSES_ONLY
+            .with(std::cell::Cell::get)
+            .then_some(Duration::ZERO);
+        #[cfg(not(test))]
+        let paused = None;
+        Self {
+            started: Instant::now(),
+            paused,
+        }
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.paused.unwrap_or_else(|| self.started.elapsed())
+    }
+
+    fn pause(&mut self, pause: Duration) {
+        match &mut self.paused {
+            Some(paused) => *paused += pause,
+            None => std::thread::sleep(pause),
+        }
+    }
 }
 
 /// Whether git refused a ref update only because another process wrote, or was
@@ -7122,6 +7162,17 @@ mod fetch_turns {
     /// count of re-runs would outlast.
     const LOST_RUNS: usize = 15;
 
+    /// Run `body` with [`fetch_settled`] measuring its wait on a clock only its own
+    /// pauses move ([`RerunClock`]). Each run's loss is the hook's to decide, so with
+    /// this clock the churn tests' answers are a function of the hook and the retry
+    /// policy alone, never of how long a git run takes on the host running them.
+    fn pauses_only<T>(body: impl FnOnce() -> T) -> T {
+        let before = PAUSES_ONLY.with(|flag| flag.replace(true));
+        let answer = body();
+        PAUSES_ONLY.with(|flag| flag.set(before));
+        answer
+    }
+
     /// The hook body that makes each run of a fetch lose its update of `origin/main` —
     /// a fresh commit written there inside its window, and the stale ref put back so
     /// the next run prunes, and so meets the hook, again — until `limit` fetches have
@@ -7142,6 +7193,10 @@ mod fetch_turns {
     /// A fetch that loses its update to [`LOST_RUNS`] writes in a row answers once the
     /// writer stops: churn is outlasted however many updates it makes, so no small
     /// fixed count of re-runs is what decides the answer.
+    ///
+    /// The hook takes each run's turn in order — it records the run, then loses it or,
+    /// past the limit, lets it win — and the wait is measured by [`pauses_only`], so
+    /// no runner is too slow for the losses to fit inside the bound.
     #[test]
     fn a_fetch_outlasts_a_writer_that_beats_it_many_times_and_then_stops() {
         let (_directory, root) = scratch();
@@ -7158,7 +7213,8 @@ mod fetch_turns {
         );
         assert_eq!(written, runs_file);
 
-        fetch(&checkout, "origin").expect("the fetch answers once the writer stops");
+        pauses_only(|| fetch(&checkout, "origin"))
+            .expect("the fetch answers once the writer stops");
         assert_eq!(
             runs(&written),
             LOST_RUNS + 1,
@@ -7168,7 +7224,8 @@ mod fetch_turns {
     }
 
     /// A writer that never stops is waited out for as long as a fetch waits for its
-    /// turn, and then reported as that — never as git's refusal of one run.
+    /// turn, and then reported as that — never as git's refusal of one run. Measured
+    /// by [`pauses_only`], the bound is spent after the same runs on every host.
     #[test]
     fn a_fetch_under_churn_that_never_stops_names_the_bound_it_waited() {
         let (_directory, root) = scratch();
@@ -7185,10 +7242,15 @@ mod fetch_turns {
             &churn(&runs_file, None),
         );
 
-        let failed = fetch(&checkout, "origin")
+        let failed = pauses_only(|| fetch(&checkout, "origin"))
             .expect_err("a ref rewritten for the whole bound")
             .to_string();
-        assert!(runs(&written) > 1, "the fetch was run again while it lost");
+        let ran = runs(&written);
+        assert!(ran > 1, "the fetch was run again while it lost");
+        assert!(
+            failed.contains(&format!("on each of its {ran} runs")),
+            "every run the hook took is one the refusal counts: {failed}"
+        );
         assert!(
             failed.contains(lock::TIMEOUT_ENV) && failed.contains("without pause"),
             "the bound is what is named: {failed}"
