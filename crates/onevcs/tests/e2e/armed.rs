@@ -93,6 +93,19 @@ fn asked(world: &World, prefix: &str) -> bool {
         .any(|call| call.starts_with(prefix))
 }
 
+/// Either route counts, so a journey asserting nothing was asked cannot pass because
+/// the read moved back to the `gh repo view` field no released `gh` has.
+fn asked_auto_merge(world: &World) -> bool {
+    world.host_calls().iter().any(|call| auto_merge_read(call)) || asked(world, "repo view")
+}
+
+fn auto_merge_read(call: &str) -> bool {
+    call.starts_with("api graphql ")
+        && call.contains("autoMergeAllowed")
+        && call.contains("owner=acme-corp")
+        && call.contains("name=hosted")
+}
+
 /// The one `merge-armed` a publication recorded.
 fn armed_event(world: &World, token: &str) -> Value {
     let armed = world.events_of(token, "merge-armed");
@@ -135,8 +148,8 @@ fn an_elapsed_wait_lifts_the_draft_and_arms_its_merge_and_a_later_publication_se
         let calls = hosted.world.host_calls();
         let allowed = calls
             .iter()
-            .position(|call| call.starts_with("repo view acme-corp/hosted --json autoMergeAllowed"))
-            .expect("the repository was asked whether it allows auto-merge");
+            .position(|call| auto_merge_read(call))
+            .expect("the repository was asked over GraphQL whether it allows auto-merge");
         let ready = calls
             .iter()
             .position(|call| call.starts_with("pr ready 1"))
@@ -183,6 +196,130 @@ fn an_elapsed_wait_lifts_the_draft_and_arms_its_merge_and_a_later_publication_se
         assert_eq!(opened.len(), 2, "{policy}");
         assert_eq!(opened[0]["payload"]["url"], opened[1]["payload"]["url"]);
     }
+}
+
+/// The recorded real-`gh` read of `repository.autoMergeAllowed` (see that directory's
+/// README): its argument vector, one argument a line, and GitHub's answer.
+fn recorded_auto_merge_read() -> (String, Value) {
+    let dir =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/graphql-recordings");
+    let args = std::fs::read_to_string(dir.join("printobserver-auto-merge-allowed.args"))
+        .expect("the recorded argument vector");
+    let answer = std::fs::read_to_string(dir.join("printobserver-auto-merge-allowed.json"))
+        .expect("the recorded answer");
+    (
+        args,
+        serde_json::from_str(&answer).expect("the recorded answer is JSON"),
+    )
+}
+
+/// What the substituted `gh` answers `args`, as a real `gh` call would be answered.
+fn ask_the_substituted_gh(world: &World, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(world.path("bin/gh"))
+        .args(args)
+        .env("ONEVCS_FAKE_GH_STATE", world.path("gh-state"))
+        .env("HOME", world.path(""))
+        .output()
+        .expect("the substituted host runs")
+}
+
+#[test]
+fn the_substituted_gh_answers_the_auto_merge_setting_as_the_real_one_does() {
+    // gh 2.96.0 and 2.100.0 refuse `repo view --json autoMergeAllowed` while parsing
+    // their arguments; a stand-in that answered it is what let a publication asking
+    // there pass every journey while failing every real elapsed wait.
+    let hosted = Hosted::new(AUTO);
+    let viewed = ask_the_substituted_gh(
+        &hosted.world,
+        &[
+            "repo",
+            "view",
+            "acme-corp/hosted",
+            "--json",
+            "autoMergeAllowed",
+        ],
+    );
+    assert!(!viewed.status.success(), "{viewed:?}");
+    assert!(
+        String::from_utf8_lossy(&viewed.stderr)
+            .starts_with("Unknown JSON field: \"autoMergeAllowed\"\nAvailable fields:\n"),
+        "{viewed:?}"
+    );
+
+    // The GraphQL read, asked exactly as it was recorded against GitHub, is answered in
+    // the shape GitHub answered it, whichever way the repository is set.
+    let (args, recorded) = recorded_auto_merge_read();
+    crate::recorded_shape::conforms(&recorded).expect("the recording is GitHub's shape");
+    let args: Vec<&str> = args.lines().collect();
+    for allowed in [true, false] {
+        if !allowed {
+            hosted.world.disallow_auto_merge();
+        }
+        let answered = ask_the_substituted_gh(&hosted.world, &args);
+        assert!(answered.status.success(), "{answered:?}");
+        let answer: Value =
+            serde_json::from_slice(&answered.stdout).expect("the stand-in answers JSON");
+        crate::recorded_shape::conforms(&answer)
+            .unwrap_or_else(|why| panic!("allowed={allowed}: {why}: {answer}"));
+        assert_eq!(
+            answer["data"]["repository"]["autoMergeAllowed"], allowed,
+            "{answer}"
+        );
+    }
+
+    // A repository its variables do not name is not resolved, and never addresses a
+    // path outside the world's own state.
+    let unnamed: Vec<&str> = args
+        .iter()
+        .map(|arg| {
+            if arg.starts_with("owner=") {
+                "owner=.."
+            } else {
+                arg
+            }
+        })
+        .collect();
+    let refused = ask_the_substituted_gh(&hosted.world, &unnamed);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("Could not resolve to a Repository"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn an_elapsed_wait_reads_auto_merge_over_graphql_since_gh_repo_view_has_no_such_field() {
+    let hosted = Hosted::new(AUTO);
+    hosted.world.host_checks(&[running()]);
+    let token = hosted.change("feature/graphql-armed", "feat: the graphql thing");
+    publish(&hosted, &token)
+        .code(1)
+        .stderr(predicate::str::contains("checks unsettled"))
+        .stderr(predicate::str::contains("Its merge is armed"))
+        .stderr(predicate::str::contains("autoMergeAllowed").not());
+    let head = hosted
+        .branch_on_origin("feature/graphql-armed")
+        .expect("the branch was pushed");
+    assert_eq!(armed_event(&hosted.world, &token)["head"], head.as_str());
+
+    // Asked once, over GraphQL, with the query that was recorded against GitHub.
+    let calls = hosted.world.host_calls();
+    let read: Vec<&String> = calls.iter().filter(|call| auto_merge_read(call)).collect();
+    assert_eq!(read.len(), 1, "{calls:?}");
+    let (recorded, _) = recorded_auto_merge_read();
+    let expected = recorded
+        .replace("owner=nickderobertis", "owner=acme-corp")
+        .replace("name=printobserver", "name=hosted")
+        .replace('\n', " ");
+    assert_eq!(read[0].trim(), expected.trim(), "{calls:?}");
+    assert!(!asked(&hosted.world, "repo view"), "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("pr merge 1") && call.contains("--auto")),
+        "the merge was armed: {calls:?}"
+    );
+    assert_eq!(hosted.origin_log().len(), 1, "nothing has landed yet");
 }
 
 #[test]
@@ -234,29 +371,60 @@ fn a_still_unsettled_wait_over_an_armed_change_ends_armed_again() {
 
 #[test]
 fn a_repository_that_does_not_allow_auto_merge_keeps_the_draft_unarmed_and_says_why() {
-    for (shape, said) in [
-        ("disallowed", "The repository does not allow auto-merge"),
+    // The repository saying no, and a read of the setting that failed — refused by the
+    // host, or answered without the field — are told apart: only GraphQL's own answer
+    // is the repository disallowing it, and a failed read names that read and what the
+    // host said.
+    const UNREAD: &str = "Whether the repository allows auto-merge could not be read";
+    const DISALLOWED: &str = "The repository does not allow auto-merge";
+    const READ: &str = "GitHub's GraphQL read of repository.autoMergeAllowed for acme-corp/hosted";
+    for (shape, said, unsaid) in [
+        ("disallowed", vec![DISALLOWED], vec![UNREAD, READ]),
         (
-            "unreadable",
-            "Whether the repository allows auto-merge could not be read",
+            "refused",
+            vec![
+                UNREAD,
+                READ,
+                "Resource not accessible by personal access token (repository)",
+            ],
+            vec![DISALLOWED],
+        ),
+        (
+            "fieldless",
+            vec![UNREAD, READ, "without saying whether it allows auto-merge"],
+            vec![DISALLOWED],
         ),
     ] {
         let hosted = Hosted::new(AUTO);
         hosted.world.host_checks(&[running()]);
         match shape {
             "disallowed" => hosted.world.disallow_auto_merge(),
-            _ => hosted.world.refuse_repository_reads(),
+            "refused" => hosted.world.refuse_auto_merge_read(),
+            _ => hosted.world.answer_auto_merge_without_the_field(),
         }
         let token = hosted.change("feature/unarmed", "feat: the unarmed thing");
 
-        publish(&hosted, &token)
+        let mut ended = publish(&hosted, &token)
             .code(1)
             .stderr(predicate::str::contains("checks unsettled"))
-            .stderr(predicate::str::contains(said))
             .stderr(predicate::str::contains(
                 "nothing lifted it or armed its merge",
             ))
             .stderr(predicate::str::contains("Its merge is armed").not());
+        for text in &said {
+            ended = ended.stderr(predicate::str::contains(*text));
+        }
+        for text in &unsaid {
+            ended = ended.stderr(predicate::str::contains(*text).not());
+        }
+        assert!(
+            hosted
+                .world
+                .host_calls()
+                .iter()
+                .any(|call| auto_merge_read(call)),
+            "{shape}: the setting was read over GraphQL"
+        );
         assert!(
             hosted.world.events_of(&token, "merge-armed").is_empty(),
             "{shape}"
@@ -271,6 +439,31 @@ fn a_repository_that_does_not_allow_auto_merge_keeps_the_draft_unarmed_and_says_
             "{shape}: the draft is still a draft"
         );
     }
+}
+
+#[test]
+fn a_rate_limited_auto_merge_read_is_reported_as_the_host_not_answering() {
+    // The read follows an elapsed watch, so its bound leaves no room to wait out the
+    // reset; what must survive is the refusal's own spelling — a host that did not
+    // answer, which `patience.rs` recognises only while it begins the reason unprefixed —
+    // and never the repository disallowing auto-merge.
+    let hosted = Hosted::new(AUTO);
+    hosted.world.host_checks(&[running()]);
+    hosted
+        .world
+        .host_does_not_answer("autoMergeAllowed", "rate-limited-for:3600");
+    let token = hosted.change("feature/limited", "feat: the limited thing");
+
+    publish(&hosted, &token)
+        .code(1)
+        .stderr(predicate::str::contains(
+            "could not be read (invalid input: the host did not answer: GitHub's GraphQL API \
+             (gh api graphql) is refused for its rate limit",
+        ))
+        .stderr(predicate::str::contains("does not allow auto-merge").not())
+        .stderr(predicate::str::contains("Its merge is armed").not());
+    assert!(hosted.world.events_of(&token, "merge-armed").is_empty());
+    assert!(!asked(&hosted.world, "pr ready") && !asked(&hosted.world, "pr merge"));
 }
 
 #[test]
@@ -341,7 +534,7 @@ fn a_held_draft_and_a_draft_kept_for_review_are_never_lifted_and_change_open_is_
         .success()
         .stdout(predicate::str::contains("open as a draft"));
     assert!(!asked(&hosted.world, "pr ready"));
-    assert!(!asked(&hosted.world, "repo view"));
+    assert!(!asked_auto_merge(&hosted.world));
     assert!(hosted.world.events_of(&token, "merge-armed").is_empty());
 
     // `change-open`, whether its green draft would be kept for review or lifted, asks
@@ -360,7 +553,7 @@ fn a_held_draft_and_a_draft_kept_for_review_are_never_lifted_and_change_open_is_
         assert!(
             !asked(&hosted.world, "pr ready")
                 && !asked(&hosted.world, "pr merge")
-                && !asked(&hosted.world, "repo view"),
+                && !asked_auto_merge(&hosted.world),
             "{policy}: {:?}",
             hosted.world.host_calls()
         );
@@ -559,7 +752,7 @@ fn a_ready_change_auto_merge_armed_by_its_watch_ends_marked_armed_when_the_wait_
         "nothing to lift: {calls:?}"
     );
     assert!(
-        !asked(&hosted.world, "repo view"),
+        !asked_auto_merge(&hosted.world),
         "an armed merge is not asked about again: {calls:?}"
     );
     assert_eq!(hosted.origin_log().len(), 1, "nothing landed yet");
@@ -601,5 +794,5 @@ fn a_merge_armed_by_the_watch_ends_unmarked_when_a_required_check_was_skipped() 
         1,
         "only the watch's own arming: {calls:?}"
     );
-    assert!(!asked(&hosted.world, "repo view") && !asked(&hosted.world, "pr ready"));
+    assert!(!asked_auto_merge(&hosted.world) && !asked(&hosted.world, "pr ready"));
 }

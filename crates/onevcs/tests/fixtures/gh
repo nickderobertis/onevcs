@@ -14,6 +14,29 @@ for argument in "$@"; do
   fi
   previous="$argument"
 done
+# GitHub's GraphQL read of whether a repository allows auto-merge
+# (`repository.autoMergeAllowed`), which names its repository by the `owner` and `name`
+# variables rather than `--repo`: it is answered here from that repository's own world
+# file, not by the review host every other GraphQL query is handed to.
+auto_merge_read=0
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "graphql" ]; then
+  read_owner=""; read_name=""
+  for argument in "$@"; do
+    case "$argument" in
+      query=*autoMergeAllowed*) auto_merge_read=1 ;;
+      owner=*) read_owner="${argument#owner=}" ;;
+      name=*) read_name="${argument#name=}" ;;
+    esac
+  done
+  if [ "$auto_merge_read" = 1 ] && [ "$repo_given" = 0 ]; then
+    # The variables reach a path below, so they are held to a slug here as `--repo` is.
+    if ! [[ "$read_owner/$read_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+      printf 'gh: Could not resolve to a Repository with the name %s/%s.\n' "$read_owner" "$read_name" >&2
+      exit 1
+    fi
+    called_repo="$read_owner/$read_name"
+  fi
+fi
 if [ "$previous" = "--repo" ] || { [ "$repo_given" = 1 ] && ! [[ "$called_repo" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; }; then
   printf 'invalid --repo: expected an owner/name repository slug\n' >&2
   exit 1
@@ -180,7 +203,7 @@ fi
 # other call is written here. `gh pr` subcommands are GraphQL on the real host, one point
 # each; `gh api` paths and `gh run` are REST requests, one each.
 delegated=0
-if [ "${1:-}" = "api" ] && [ -z "$rest_call" ]; then
+if [ "${1:-}" = "api" ] && [ -z "$rest_call" ] && [ "$auto_merge_read" = 0 ]; then
   case "${2:-}" in
     graphql|repos/*/*/pulls/*|repos/*/*/issues/*/comments) delegated=1 ;;
   esac
@@ -206,6 +229,7 @@ if [ "$delegated" = "0" ] && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ]; then
     pr|repo) ledger_points=1; ledger_rest=0 ;;
     *) ledger_points=0; ledger_rest=1 ;;
   esac
+  [ "$auto_merge_read" = 0 ] || { ledger_points=1; ledger_rest=0; }
   printf '{"method":"%s %s","changes":%s,"graphql_points":%s,"rest_requests":%s}\n' \
     "${1:-}" "${2:-}" "$ledger_changes" "$ledger_points" "$ledger_rest" >>"$STATE/ledger.ndjson"
 fi
@@ -522,6 +546,25 @@ case "$command" in
       if [ "$spent" -gt 0 ]; then remaining=0; reset="$spent"; else remaining=5000; reset=$((now + 3600)); fi
       printf '{"resources":{"core":{"limit":5000,"used":%s,"remaining":%s,"reset":%s},"graphql":{"limit":5000,"used":%s,"remaining":%s,"reset":%s}}}\n' \
         "$((5000 - remaining))" "$remaining" "$reset" "$((5000 - remaining))" "$remaining" "$reset"
+      exit 0
+    fi
+    # Whether the repository lets a change be armed to merge itself once its checks
+    # pass, as GitHub's GraphQL API answers it. The same world file that makes the
+    # arming itself refused says no here, so the two answers cannot disagree;
+    # `refuse-auto-merge-read` is a credential GitHub will not show the repository to,
+    # and `auto-merge-read-fieldless` an answer that does not carry the field.
+    if [ "$auto_merge_read" = 1 ]; then
+      if [ -f "$STATE/refuse-auto-merge-read" ]; then
+        printf 'GraphQL: Resource not accessible by personal access token (repository)\n' >&2
+        exit 1
+      fi
+      if [ -f "$STATE/auto-merge-read-fieldless" ]; then
+        printf '{"data":{"repository":{}}}\n'
+        exit 0
+      fi
+      allowed=true
+      [ ! -f "$STATE/auto-merge-unavailable" ] || allowed=false
+      printf '{"data":{"repository":{"autoMergeAllowed":%s}}}\n' "$allowed"
       exit 0
     fi
     # The REST reads of a change request and of a commit's checks are answered below,
@@ -851,21 +894,22 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
     exit 0
     ;;
   repo)
-    # `gh repo view --json autoMergeAllowed`: whether the repository lets a change be
-    # armed to merge itself once its checks pass. The same world file that makes the
-    # arming itself refused says no here, so the two answers cannot disagree.
+    # `gh repo view --json autoMergeAllowed` is refused while `gh` parses its
+    # arguments, before GitHub is asked anything, as gh 2.96.0 and 2.100.0 refuse it:
+    # `repo view` has no such field, and the setting is GraphQL's alone (above).
     if [ "${1:-}" != "view" ]; then
       printf 'fake gh: unsupported repo subcommand %s\n' "${1:-}" >&2
       exit 1
     fi
-    if [ -f "$STATE/refuse-repo-view" ]; then
-      printf 'GraphQL: Resource not accessible by personal access token (repository)\n' >&2
-      exit 1
-    fi
-    allowed=true
-    [ ! -f "$STATE/auto-merge-unavailable" ] || allowed=false
-    printf '{"autoMergeAllowed":%s}\n' "$allowed"
-    exit 0
+    for argument in "$@"; do
+      case "$argument" in
+        *autoMergeAllowed*)
+          printf 'Unknown JSON field: "autoMergeAllowed"\nAvailable fields:\n  mergeCommitAllowed\n  name\n  nameWithOwner\n  rebaseMergeAllowed\n  squashMergeAllowed\n' >&2
+          exit 1 ;;
+      esac
+    done
+    printf 'fake gh: unsupported repo view fields %s\n' "$*" >&2
+    exit 1
     ;;
   pr) ;;
   *)

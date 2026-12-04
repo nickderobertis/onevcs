@@ -660,20 +660,30 @@ impl World {
             .expect("a protection source requiring an up-to-date branch");
     }
 
-    /// Make the substituted repository disallow auto-merge: `gh repo view` says so,
-    /// and arming a change to merge itself is refused, as GitHub refuses it.
+    /// Make the substituted repository disallow auto-merge: GitHub's GraphQL
+    /// `repository.autoMergeAllowed` says so, and arming a change to merge itself is
+    /// refused, as GitHub refuses it.
     pub fn disallow_auto_merge(&self) {
         std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
         std::fs::write(self.path("gh-state/auto-merge-unavailable"), "")
             .expect("a repository that does not allow auto-merge");
     }
 
-    /// Make the substituted host refuse to say whether the repository allows
-    /// auto-merge, as a credential GitHub will not show the repository to is refused.
-    pub fn refuse_repository_reads(&self) {
+    /// Make the substituted host refuse the GraphQL read of whether the repository
+    /// allows auto-merge, as a credential GitHub will not show the repository to is
+    /// refused.
+    pub fn refuse_auto_merge_read(&self) {
         std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/refuse-repo-view"), "")
+        std::fs::write(self.path("gh-state/refuse-auto-merge-read"), "")
             .expect("a host that will not describe the repository");
+    }
+
+    /// Make the substituted host answer the GraphQL read of whether the repository
+    /// allows auto-merge without the field that says.
+    pub fn answer_auto_merge_without_the_field(&self) {
+        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
+        std::fs::write(self.path("gh-state/auto-merge-read-fieldless"), "")
+            .expect("a host that answers without the auto-merge setting");
     }
 
     /// What the substituted host reports once it has been asked for its check
