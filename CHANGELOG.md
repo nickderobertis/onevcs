@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.2](https://github.com/nickderobertis/onevcs/compare/v0.71.1...v0.71.2) - 2026-12-04
+
+### Fixed
+
+- *(host)* read whether a repository allows auto-merge through the GraphQL API gh supports ([#743](https://github.com/nickderobertis/onevcs/pull/743))
+
 ## [0.71.1](https://github.com/nickderobertis/onevcs/compare/v0.71.0...v0.71.1) - 2026-12-03
 
 ### Fixed
