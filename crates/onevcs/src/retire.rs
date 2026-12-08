@@ -956,6 +956,9 @@ pub(crate) struct Ask<'a> {
     /// Where a pass reuses the verdicts it recorded and records the ones it derives, or
     /// `None` for a classification that derives every verdict it answers.
     verdicts: Option<&'a crate::verdict::Store>,
+    /// Where a pass reuses what the host last answered about a change request that can
+    /// still change, or `None` for a classification that asks the host every time.
+    answers: Option<&'a crate::verdict::Answers>,
     /// The derivation a decision record kept for this branch, reused while it still
     /// describes the branch: the retirement's proofs, keyed by the tip the record is,
     /// and never the fresh checks around it.
@@ -992,6 +995,7 @@ impl<'a> Ask<'a> {
             remote: false,
             exclude: &[],
             verdicts: None,
+            answers: None,
             recorded: None,
             merges: LeftMerges::Leave,
             cleanliness: crate::cleanliness::Policy::Git,
@@ -1007,6 +1011,7 @@ impl<'a> Ask<'a> {
             remote: true,
             exclude: &[],
             verdicts: None,
+            answers: None,
             recorded: None,
             merges: LeftMerges::Leave,
             cleanliness: crate::cleanliness::Policy::Git,
@@ -1022,6 +1027,7 @@ impl<'a> Ask<'a> {
             remote: true,
             exclude,
             verdicts: None,
+            answers: None,
             recorded: None,
             merges: match dry_run {
                 true => LeftMerges::Leave,
@@ -1126,6 +1132,9 @@ impl Copies {
 pub(crate) struct Census<'a> {
     /// Keep the places below stable until their last classification is read.
     _reads: crate::checkout_reads::Turn,
+    /// Says, once the turn above is given back, that it was — declared after it, so
+    /// dropped after it.
+    _turn_noted: Option<TurnNoted>,
     registry: &'a Registry,
     resolution: Resolution,
     base: Option<String>,
@@ -1159,6 +1168,15 @@ pub(crate) struct Census<'a> {
     /// The read's one look at where processes work, where the read takes one; without
     /// it, each run root is asked of the host afresh.
     look: Option<&'a processes::Look>,
+}
+
+/// An identity's exclusive turn, for the diagnostics to say when it was given back.
+struct TurnNoted;
+
+impl Drop for TurnNoted {
+    fn drop(&mut self) {
+        crate::retire_diagnostics::note("turn-released");
+    }
 }
 
 impl<'a> Census<'a> {
@@ -1240,6 +1258,10 @@ impl<'a> Census<'a> {
             Reach::Fetch => crate::checkout_reads::teardown(identity)?,
             Reach::Offline | Reach::Remote => crate::checkout_reads::identity(identity)?,
         };
+        let _turn_noted = (reach == Reach::Fetch).then(|| {
+            crate::retire_diagnostics::note("turn-taken");
+            TurnNoted
+        });
         let mut places: Vec<Place> = vec![Place {
             kind: BranchHolderKind::Checkout,
             repo: publication.clone(),
@@ -1300,6 +1322,7 @@ impl<'a> Census<'a> {
         }
         Ok(Census {
             _reads,
+            _turn_noted,
             registry,
             heads: places.iter().map(|_| std::cell::OnceCell::new()).collect(),
             tracked: std::cell::OnceCell::new(),
@@ -1817,6 +1840,58 @@ impl<'a> Census<'a> {
         })
     }
 
+    /// What an answer about the branch's change request is tied to on this host, or
+    /// `None` where a stream that could be about the branch was not read whole — which
+    /// is never an unchanged one.
+    ///
+    /// Every copy is read from the census's listings, the origin's among them, so a
+    /// new tip on any holder is a different key; so is any change to a session record
+    /// of the branch, or to a stream its derivation reads.
+    fn answer_key(
+        &self,
+        branch: &str,
+        change: &Url,
+        target: &Ref,
+        session: Option<&str>,
+    ) -> Option<crate::verdict::AnswerKey> {
+        if self.stream_listing == status::Listing::Partial {
+            return None;
+        }
+        let ask = Ask {
+            remote: self.origin_heads.is_some(),
+            ..Ask::offline()
+        };
+        let copies = self.copies(branch, &ask);
+        if !copies.unreadable.is_empty() {
+            return None;
+        }
+        let chain: Vec<&Record> = self
+            .sessions
+            .iter()
+            .filter(|record| record.identity == self.resolution.key && *record.branch == *branch)
+            .collect();
+        Some(crate::verdict::AnswerKey {
+            identity: self.resolution.key.clone(),
+            branch: branch.to_owned(),
+            change: change.to_string(),
+            target: target.to_string(),
+            copies: copies
+                .copies
+                .iter()
+                .map(|copy| {
+                    let holder = self.holder(copy.at);
+                    crate::verdict::KeyedCopy {
+                        kind: holder.kind,
+                        location: holder.location,
+                        tip: Sha(copy.tip.clone()),
+                    }
+                })
+                .collect(),
+            records: status::recorded_digest(self.streams, &self.resolution.key, branch, session)?,
+            sessions: ids::digest(&format!("{chain:?}")),
+        })
+    }
+
     /// Whether a recorded retirement is about this branch as its copies now stand — the
     /// fields a key does not spell, held to what a derivation would write.
     fn describes(
@@ -2242,9 +2317,34 @@ impl<'a> Census<'a> {
             None => return (heard, Ok(Some(KeepReason::OpenChangeRequest))),
         };
         let change = change_request(&opened, id, target, head);
+        // What the host answered inside the window, to every pass on this host, under
+        // exactly what stands here now — taken only where this pass has not just asked.
+        let key = ask
+            .answers
+            .and_then(|_| self.answer_key(branch, &opened.url, target, session.as_deref()));
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let remembered = match (replies, ask.answers, &key) {
+            (None, Some(answers), Some(key)) => answers.read(key, now),
+            _ => None,
+        };
+        crate::retire_diagnostics::note(match remembered {
+            Some(_) => "answer-reused",
+            None => "host-asked",
+        });
+        let replies = replies.or(remembered.as_ref());
+        // Whether this call put a question to the host, which alone makes an answer new.
+        let asked = std::cell::Cell::new(false);
+        let keep = |heard: &crate::verdict::HostAnswer| {
+            if let (true, Some(answers), Some(key)) = (asked.get(), ask.answers, &key) {
+                answers.write(key, heard, now);
+            }
+        };
         heard.merged = match replies {
             Some(replied) if matches!(replied.merged, Reply::Answered(_)) => replied.merged.clone(),
-            _ => match host.merged_head(&change) {
+            _ => match {
+                asked.set(true);
+                host.merged_head(&change)
+            } {
                 Ok(merged) => Reply::Answered(merged),
                 Err(said) => {
                     failed(said);
@@ -2283,6 +2383,7 @@ impl<'a> Census<'a> {
                 }
                 // Merged is not open, whatever head it merged: the proofs decide the
                 // branch from here, and a head that does not carry it proves nothing.
+                keep(&heard);
                 return (heard, Ok(None));
             }
             Reply::Answered(None) => {}
@@ -2294,7 +2395,10 @@ impl<'a> Census<'a> {
         }
         heard.open = match replies {
             Some(replied) if matches!(replied.open, Reply::Answered(_)) => replied.open.clone(),
-            _ => match host.find_changes(branch, target) {
+            _ => match {
+                asked.set(true);
+                host.find_changes(branch, target)
+            } {
                 Ok(open) => {
                     Reply::Answered(match open.iter().any(|found| found.url == opened.url) {
                         true => ChangeState::Open,
@@ -2318,6 +2422,9 @@ impl<'a> Census<'a> {
             ))),
             Reply::NotAsked => Err(unanswered("whether it is still open was not asked")),
         };
+        if !heard.failed() {
+            keep(&heard);
+        }
         (heard, open)
     }
 
@@ -2810,15 +2917,29 @@ impl Host {
     fn with(sessions: Option<Vec<Record>>) -> Result<Self> {
         let registry = store::load()?;
         let (rules, _) = crate::policy::load(&registry)?;
+        // Both listings take what this process already parsed of a file that has not
+        // changed, so a caller sweeping the host one identity at a time reads each
+        // record once, and all of it before any identity's exclusive turn is taken.
+        let mut scanned = crate::remembered::Tally::default();
         let sessions = match sessions {
             Some(listed) => listed,
-            None => workspace::all()?,
+            None => {
+                let (listed, tally) = workspace::all_remembered()?;
+                scanned = tally;
+                listed
+            }
         };
         let sessions = sessions
             .into_iter()
             .filter(|record| record.sealing.root().is_none())
             .collect();
-        let (streams, stream_listing) = status::recorded_streams_whole(&mut Vec::new())?;
+        let (streams, stream_listing, tally) =
+            status::recorded_streams_remembered(&mut Vec::new())?;
+        crate::retire_diagnostics::note(&format!(
+            "records-scanned read={} reused={}",
+            scanned.read + tally.read,
+            scanned.reused + tally.reused
+        ));
         Ok(Host {
             sessions,
             streams,
@@ -3205,8 +3326,10 @@ pub(crate) fn pass_over(
         Scope::Repo(repo) => vec![store::resolve(&host.registry, repo)?.key],
     };
     let verdicts = crate::verdict::Store::open()?;
+    let answers = crate::verdict::Answers::open()?;
     let mut ask = Ask::acting(hosting, request.dry_run, &exclude);
     ask.verdicts = Some(&verdicts);
+    ask.answers = Some(&answers);
     let mut report = RetirementPassReport {
         dry_run: request.dry_run,
         examined: Vec::new(),
@@ -3220,6 +3343,7 @@ pub(crate) fn pass_over(
                 let copies = census.copies(&branch, &ask);
                 if copies.copies.is_empty() && copies.unreadable.is_empty() {
                     verdicts.forget(&identity, &branch);
+                    answers.forget(&identity, &branch);
                     continue;
                 }
                 report.examined.push(act(
@@ -3413,6 +3537,10 @@ fn act(
                         (ask.verdicts, finished.outcome)
                     {
                         verdicts.forget(&census.resolution.key, branch);
+                    }
+                    if let (Some(answers), RetireOutcome::Retired) = (ask.answers, finished.outcome)
+                    {
+                        answers.forget(&census.resolution.key, branch);
                     }
                     return Ok(Retired {
                         derivation,

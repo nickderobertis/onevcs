@@ -764,6 +764,34 @@ fn followable(record: &Record) -> Result<()> {
 /// reads, and a record being rewritten under a reader is skipped rather than
 /// refused.
 pub fn all() -> Result<Vec<Record>> {
+    listed_records(&mut |_, token| existing(token))
+}
+
+/// What this process has parsed of each session record it has listed.
+static REMEMBERED: crate::remembered::Files<Option<Record>> = crate::remembered::Files::new();
+
+/// [`all`], for a caller that lists the records again and again in one process: a record
+/// whose file has not changed since this process last read it is not read again. Answers
+/// how many were taken from what was kept beside the records.
+pub(crate) fn all_remembered() -> Result<(Vec<Record>, crate::remembered::Tally)> {
+    let directory = home::sessions_dir()?;
+    let mut tally = crate::remembered::Tally::default();
+    let mut listed = Vec::new();
+    let records = listed_records(&mut |path, token| {
+        listed.push(path.to_path_buf());
+        REMEMBERED.take(path, &mut tally, || {
+            existing(token).map(|record| (record, true))
+        })
+    })?;
+    REMEMBERED.forget_unlisted(&directory, &listed);
+    Ok((records, tally))
+}
+
+/// Every session record the directory lists, each read by `read` from its path and the
+/// token it is named for, in token order.
+fn listed_records(
+    read: &mut dyn FnMut(&Path, &str) -> Result<Option<Record>>,
+) -> Result<Vec<Record>> {
     let directory = home::sessions_dir()?;
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
@@ -787,7 +815,7 @@ pub fn all() -> Result<Vec<Record>> {
         else {
             continue;
         };
-        if let Some(record) = existing(&token)? {
+        if let Some(record) = read(&entry.path(), &token)? {
             records.push(record);
         }
     }

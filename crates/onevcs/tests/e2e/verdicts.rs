@@ -831,37 +831,59 @@ fn a_change_the_host_now_reports_closed_or_merged_is_derived_again_and_the_merge
     }]);
     held_open(&hosted, "feature/closing");
     held_open(&hosted, "feature/merging");
-    let pass = |args: &[&str]| -> Vec<Value> {
-        let mut argv = vec!["retire-finished", "--repo", "hosted"];
-        argv.extend_from_slice(args);
-        let (code, report) = crate::retire::verb(world, &argv);
-        assert_eq!(code, 0, "{report}");
+    // `window` is how long what the host last answered is reused: the default two hours,
+    // or none at all, which is every pass after those two hours have gone by.
+    let pass_within = |window: Option<&str>, args: &[&str]| -> Vec<Value> {
+        let mut command = world.onevcs();
+        if let Some(seconds) = window {
+            command.env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", seconds);
+        }
+        let output = command
+            .args(["retire-finished", "--repo", "hosted", "--json"])
+            .args(args)
+            .output()
+            .expect("the binary runs");
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("a report");
         report["examined"].as_array().expect("entries").clone()
     };
-    let first = pass(&["--dry-run"]);
+    let pass = |args: &[&str]| pass_within(Some("0"), args);
+    let first = pass_within(None, &["--dry-run"]);
     for branch in ["feature/closing", "feature/merging"] {
         let open = entry(&first, branch);
         assert_eq!(open["reason"], "open-change-request", "{open}");
         assert_eq!(open["derivation"], "derived", "{open}");
     }
-    // The host is asked again on a pass whose derivation asks it, and says the same.
+    // Inside the window nothing here has changed, so the host is not asked again.
     let asked = world.host_calls().len();
-    let again = pass(&["--dry-run"]);
+    let again = pass_within(None, &["--dry-run"]);
     for branch in ["feature/closing", "feature/merging"] {
         assert_eq!(entry(&again, branch)["derivation"], "reused", "{again:?}");
     }
-    assert!(
-        world.host_calls().len() > asked,
-        "the host was asked again rather than answered from the record"
+    assert_eq!(
+        world.host_calls().len(),
+        asked,
+        "an unchanged open change request was asked about again inside the window"
     );
 
-    // Closed without merging, and nothing else moves: the host's answer is the input.
+    // Closed without merging on the host alone, and nothing here moves: inside the
+    // window the last answer still stands, and past it the host's answer is the input.
     world.close_change_request(1);
+    let unseen = pass_within(None, &["--dry-run"]);
+    assert_eq!(
+        entry(&unseen, "feature/closing")["reason"],
+        "open-change-request"
+    );
+    assert_eq!(world.host_calls().len(), asked);
     let closed = pass(&["--dry-run"]);
     let closing = entry(&closed, "feature/closing");
     assert_eq!(closing["derivation"], "derived", "{closing}");
     assert_eq!(closing["reason"], "closed-change-request", "{closing}");
     assert_eq!(entry(&closed, "feature/merging")["derivation"], "reused");
+    assert!(
+        world.host_calls().len() > asked,
+        "past the window the host is asked again"
+    );
 
     // The other merges on the host's own clock, and the pass retires it.
     world.host_checks(&[Check {

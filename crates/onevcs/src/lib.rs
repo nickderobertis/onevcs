@@ -106,8 +106,11 @@ pub mod registry;
 mod release;
 pub mod releases;
 mod remainder;
+mod remembered;
+mod remote_observer;
 pub mod repository_config;
 mod retire;
+mod retire_diagnostics;
 mod review;
 pub mod rules;
 mod rules_apply;
@@ -196,6 +199,7 @@ pub use releases::{
     ReleaseSource, ReleaseStatus, ReleaseStyle, ReleaseTarget, ReleasesFile, RepositoryReleases,
     ResolvedAdoption, SupersededRelease, TargetName, TargetRelease, TargetSource,
 };
+pub use remote_observer::{with_remote_observer, RemoteInvocation, RemoteInvocationKind};
 pub use retire::{
     BranchHolder, BranchHolderKind, BranchRef, Derivation, FailedHolder, KeepReason, RetireMode,
     RetireOutcome, RetirePass, RetireRequest, Retired, Retirement, RetirementClass,
