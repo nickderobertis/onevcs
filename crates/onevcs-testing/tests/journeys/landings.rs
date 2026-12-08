@@ -639,6 +639,8 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
 
 fn session(vcs: &dyn Vcs, branch: &str) -> Session {
     vcs.open_session(SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some(branch.to_owned()),

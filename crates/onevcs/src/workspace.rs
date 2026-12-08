@@ -61,10 +61,16 @@ pub const RETAINED_DEAD_RUNS: usize = 3;
 /// A record outlives the command that wrote it and is read by the next one, so it
 /// is a stored contract like the registry document — and like that document, an
 /// unreadable version is refused by name rather than guessed at. There is no
-/// migration and deliberately so: a record names a clone, a worktree, and a lease
-/// that belong to a live process, and a build that guessed at one it does not
-/// understand would act on somebody else's tree.
-pub const RECORD_VERSION: u32 = 3;
+/// interpretation of unknown versions: a record names a live tree and lease.
+/// Shared records retain version 3 so released readers keep reading them. Only
+/// sealed records write version 4: an older reader must refuse those.
+pub const RECORD_VERSION: u32 = 4;
+pub(crate) const SHARED_RECORD_VERSION: u32 = 3;
+
+mod sealed;
+mod sealing;
+pub(crate) use sealed::{prepare_release, refuse_unreleased, release_session};
+pub(crate) use sealing::Sealing;
 
 /// One OS process instance's creation identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,6 +183,9 @@ impl std::fmt::Display for Ref {
 pub struct Record {
     /// The schema version this record was written at.
     pub version: u32,
+    /// Placement and release state, validated when its wire fields are read.
+    #[serde(flatten)]
+    pub(crate) sealing: sealing::Sealing,
     /// The token this session is addressed by.
     pub token: Token,
     /// The identity key the session belongs to.
@@ -381,6 +390,7 @@ impl Record {
     pub fn session(&self) -> Session {
         Session {
             token: SessionToken(self.token.to_string()),
+            sealed_bundle: self.sealing.bundle().cloned(),
             worktree: self.worktree.clone(),
             branch: self.branch.to_string(),
             base: self.base.to_string(),
@@ -553,7 +563,7 @@ pub(crate) fn existing(token: &str) -> Result<Option<Record>> {
 /// token than the file it was read from, or a branch git would not accept, is one
 /// nothing should act on.
 fn usable(path: &Path, token: &str, record: &Record) -> Result<()> {
-    if record.version != RECORD_VERSION {
+    if record.version != RECORD_VERSION && record.version != SHARED_RECORD_VERSION {
         return Err(error::invalid(format!(
             "the session record at {} declares version {}; this build reads version \
              {RECORD_VERSION}",
@@ -581,6 +591,35 @@ fn usable(path: &Path, token: &str, record: &Record) -> Result<()> {
                 path.display(),
                 value.display()
             )));
+        }
+    }
+    if let Some(root) = record.sealing.root() {
+        let identity = identity_dir(&record.identity)?;
+        let name = identity
+            .file_name()
+            .ok_or_else(|| error::invalid("sealed identity has no directory name"))?;
+        let expected = root.join("onevcs").join(name).join(&*record.token);
+        if record.slot.is_some()
+            || record.run_root != expected
+            || record.clone != expected.join("clone")
+            || record.worktree != expected.join("worktree")
+        {
+            return Err(error::invalid("sealed record paths must stay in its root/onevcs/identity/token directory, without a pool slot"));
+        }
+        if let Some(bundle) = record.sealing.bundle() {
+            let expected = root
+                .join("onevcs/bundles")
+                .join(format!("{}.bundle", record.branch.replace('/', "-")));
+            if bundle != &expected {
+                return Err(error::invalid(
+                    "sealed_bundle path does not name this session's branch bundle",
+                ));
+            }
+        }
+        if record.sealing.bundle().is_some() && record.state != Lifecycle::Closed {
+            return Err(error::invalid(
+                "open sealed session cannot have sealed_bundle",
+            ));
         }
     }
     Ok(())
@@ -660,6 +699,14 @@ fn save(record: &Record) -> Result<()> {
     let path = record_path(&record.token)?;
     let mut document = serde_json::to_value(record).map_err(error::at("serialize", &path))?;
     record.carried.restore(&mut document);
+    document["version"] = json!(if record.sealing.root().is_some() {
+        RECORD_VERSION
+    } else {
+        SHARED_RECORD_VERSION
+    });
+    if record.sealing.root().is_some() {
+        document["sealed"] = json!(true);
+    }
     let json = serde_json::to_string_pretty(&document).map_err(error::at("serialize", &path))?;
     home::atomic_write(&path, &format!("{json}\n"))
 }
@@ -1055,7 +1102,11 @@ pub(crate) fn checkouts_held(registry: &Registry, resolution: &Resolution) -> Re
     let sessions = all()?;
     let mut held = Vec::new();
     for record in &sessions {
-        if record.identity != resolution.key || record.slot.is_some() || !record.run_root.is_dir() {
+        if record.sealing.root().is_some()
+            || record.identity != resolution.key
+            || record.slot.is_some()
+            || !record.run_root.is_dir()
+        {
             continue;
         }
         // A closed session whose clone is gone leaves nothing here to search, and its
@@ -1098,7 +1149,8 @@ pub(crate) fn checkouts_among(
         }
     }
     for record in sessions {
-        if record.identity == resolution.key
+        if record.sealing.root().is_none()
+            && record.identity == resolution.key
             && !searched.contains(&record.clone)
             && !matches!(crate::checkout_reads::available(&record.clone), Ok(false))
         {
@@ -1177,6 +1229,12 @@ pub(crate) fn open_with(
     request: &SessionRequest,
     base_merge: BaseMerge,
 ) -> Result<Opening> {
+    if let crate::Placement::Sealed { root } = &request.placement {
+        return sealed::open(registry, request, root);
+    }
+    if request.resume_bundle.is_some() {
+        return Err(error::invalid("--from-bundle requires --sealed-root"));
+    }
     let resolution = store::resolve(registry, &request.repo)?;
     // A session is opened to be published, and a publication of an identity whose own
     // policy declaration cannot be read refuses — so the open refuses first, rather
@@ -1503,7 +1561,8 @@ pub(crate) fn open_with(
     };
 
     let record = Record {
-        version: RECORD_VERSION,
+        version: SHARED_RECORD_VERSION,
+        sealing: Sealing::Shared,
         token: Token::try_from(token.clone()).map_err(error::invalid)?,
         identity: resolution.key.clone(),
         alias: resolution.alias.clone(),
@@ -1981,7 +2040,8 @@ fn resumable_record(
     execution: &Path,
 ) -> Result<Option<Record>> {
     let mut held = all()?.into_iter().filter(|record| {
-        record.identity == identity
+        record.sealing.root().is_none()
+            && record.identity == identity
             && record.branch == *branch
             && record.base == *base
             // Closing a session is the statement that it is finished: it hands the
@@ -3036,6 +3096,9 @@ struct Stray {
 /// delete existed is a report an operator has no way to disbelieve.
 pub fn close(token: &str) -> Result<Record> {
     let record = load(token)?;
+    if record.sealing.root().is_some() {
+        return sealed::close(&record);
+    }
     let closing = if record.tree_is_its_own()? {
         Some(crate::checkout_reads::closing(&record.clone)?)
     } else {
@@ -3438,6 +3501,7 @@ fn hand_back(record: &Record) -> bool {
 /// fact about origin, and [`git::record_on_origin`] writes only a commit the
 /// destination holds and never moves the ref back.
 pub(crate) fn copy_back(record: &Record, destination: &Path, branch: &str) -> Result<bool> {
+    refuse_unreleased(record)?;
     let copied = git::copy_branch(&record.clone, destination, branch);
     if let Some(head) =
         crate::status::pushed_on(&record.token.to_string(), &record.identity, branch)
@@ -3844,6 +3908,8 @@ mod reclaim_race {
         Providers::real()
             .vcs
             .open_session(SessionRequest {
+                placement: crate::Placement::Shared,
+                resume_bundle: None,
                 worktree_of: None,
                 repo: "project".to_owned(),
                 branch: None,
@@ -4345,6 +4411,8 @@ mod probe_reads {
     fn open_on(branch: Option<&str>, pool: u32) -> crate::Session {
         crate::Git
             .open_session(crate::SessionRequest {
+                placement: crate::Placement::Shared,
+                resume_bundle: None,
                 worktree_of: None,
                 repo: "project".to_owned(),
                 branch: branch.map(str::to_owned),
@@ -4668,6 +4736,7 @@ mod process_tests {
     fn holder_for(owner_started: Option<ProcessStart>) -> SessionHolder {
         SessionHolder::from(Record {
             version: RECORD_VERSION,
+            sealing: super::Sealing::Shared,
             token: Token::try_from("s-process-test".to_owned()).expect("a token"),
             identity: "identity".to_owned(),
             alias: "alias".to_owned(),

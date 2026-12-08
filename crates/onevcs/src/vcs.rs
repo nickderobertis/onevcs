@@ -50,6 +50,25 @@ pub trait Vcs {
     /// Release a session's worktree and its lease, keeping its branch.
     fn close_session(&self, token: &SessionToken) -> Result<Session>;
 
+    /// Prepare the complete candidate inside a sealed clone.
+    fn prepare_release(&self, _token: &SessionToken) -> Result<crate::Candidate> {
+        Err(crate::error::invalid(
+            "session is shared; sealed placement is required",
+        ))
+    }
+
+    /// Export exactly the screened tree as one commit on the session base.
+    fn release_session(
+        &self,
+        _token: &SessionToken,
+        _tree: &str,
+        _message: &crate::ReleaseMessage,
+    ) -> Result<crate::Released> {
+        Err(crate::error::invalid(
+            "session is shared; sealed placement is required",
+        ))
+    }
+
     /// Commit the session's work onto a branch that outlives it, recording why.
     fn preserve(&self, s: &Session, provenance: Provenance) -> Result<PreservedBranch>;
 
@@ -211,18 +230,34 @@ impl Vcs for Git {
         crate::recovery_cache::scope(|| git::memoized(|| self.session_read(token)))
     }
 
+    fn prepare_release(&self, token: &SessionToken) -> Result<crate::Candidate> {
+        workspace::prepare_release(token)
+    }
+
+    fn release_session(
+        &self,
+        token: &SessionToken,
+        tree: &str,
+        message: &crate::ReleaseMessage,
+    ) -> Result<crate::Released> {
+        workspace::release_session(token, tree, message)
+    }
+
     fn close_session(&self, token: &SessionToken) -> Result<Session> {
         let record = workspace::close(&token.0)?;
         // The moment the facts about this branch are known: its session is done with
         // it, and where its landing is recorded and it provably holds nothing beyond
         // its base, it is retired here rather than left for somebody to find.
-        crate::retire::after_close(&record);
+        if record.sealing.root().is_none() {
+            crate::retire::after_close(&record);
+        }
         crate::decisions::refresh(&record.publication_checkout, &record.branch);
         Ok(record.session())
     }
 
     fn preserve(&self, s: &Session, provenance: Provenance) -> Result<PreservedBranch> {
         let record = workspace::load(&s.token.0)?;
+        workspace::refuse_unreleased(&record)?;
         let mut stream = Stream::open(&s.token.0)?;
         preserve_into(&record, &mut stream, provenance)
     }
@@ -290,6 +325,7 @@ pub fn preserve_into(
     stream: &mut Stream,
     kind: Provenance,
 ) -> Result<PreservedBranch> {
+    workspace::refuse_unreleased(record)?;
     refuse_unfinished_merge(
         &record.worktree,
         &record.branch,

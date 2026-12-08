@@ -32,6 +32,8 @@ use crate::world::World;
 
 fn request(branch: &str) -> SessionRequest {
     SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "project".to_owned(),
         branch: Some(branch.to_owned()),

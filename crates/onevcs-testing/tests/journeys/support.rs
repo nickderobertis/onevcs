@@ -92,6 +92,7 @@ pub fn one_repository() -> VcsState {
 pub fn full_vcs_state() -> VcsState {
     let token = SessionToken("s-testing-1".to_owned());
     let session = Session {
+        sealed_bundle: None,
         worktree_reuse: None,
         token: token.clone(),
         worktree: PathBuf::from("/scratch/s-testing-1/worktree"),

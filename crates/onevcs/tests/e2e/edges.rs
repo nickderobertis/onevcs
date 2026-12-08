@@ -3088,14 +3088,14 @@ fn a_stored_record_that_disagrees_with_itself_is_rejected_where_it_is_read() {
         (
             "version",
             serde_json::json!(99),
-            "declares version 99; this build reads version 3",
+            "declares version 99; this build reads version 4",
         ),
         // A record written by the build before this one is a prior version, and the
         // policy for one is the same: refused by name, never migrated or guessed at.
         (
             "version",
             serde_json::json!(2),
-            "declares version 2; this build reads version 3",
+            "declares version 2; this build reads version 4",
         ),
     ] {
         let mut broken = original.clone();

@@ -50,7 +50,8 @@ pub fn write_session(home: &Path, seed: &SessionSeed) -> Result<()> {
     crate::label::validate(&seed.labels)?;
 
     let record = Record {
-        version: workspace::RECORD_VERSION,
+        version: workspace::SHARED_RECORD_VERSION,
+        sealing: workspace::Sealing::Shared,
         token: seed.token.clone(),
         identity: seed.identity.clone(),
         alias: seed.alias.clone(),

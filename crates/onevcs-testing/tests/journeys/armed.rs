@@ -74,6 +74,8 @@ fn checks_now(home: &Home, host: &FileHost, checks: Vec<Check>) {
 
 fn session(vcs: &MemoryVcs) -> SessionToken {
     vcs.open_session(SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/armed".to_owned()),

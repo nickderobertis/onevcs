@@ -71,6 +71,8 @@ fn unreadable() -> RequiredChecks {
 fn published(vcs: &MemoryVcs, host: &MemoryHost, home: &Home) -> (PublishOutcome, Vec<Value>) {
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/gated".to_owned()),

@@ -86,6 +86,8 @@ fn published(
 ) -> (PublishOutcome, Vec<String>) {
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/drafted".to_owned()),

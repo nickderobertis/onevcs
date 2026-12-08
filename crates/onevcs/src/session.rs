@@ -16,6 +16,14 @@ use crate::workspaces::Bound;
 pub struct SessionRequest {
     /// The repository: an identity key, a registered alias, or a path.
     pub repo: String,
+    /// Where the session plaintext is placed.
+    #[serde(default, skip_serializing_if = "Placement::is_shared")]
+    pub placement: Placement,
+    // llmlint: ignore[invalid_states_unrepresentable] the sealed-session contract fixes
+    // resume_bundle as a separate optional request field; open rejects it with Shared.
+    /// Resume a sealed branch from an earlier close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_bundle: Option<PathBuf>,
     /// The branch to work on.
     ///
     /// A name that already exists — in a checkout of this identity, or on origin —
@@ -147,6 +155,68 @@ pub struct SessionRequest {
     pub worktree_of: Option<SessionToken>,
 }
 
+/// Where a session's clone and worktree live.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Placement {
+    /// Use the shared workspace and its pool policy.
+    #[default]
+    Shared,
+    /// Keep plaintext under an absolute caller-owned directory until release.
+    Sealed {
+        /// The absolute directory holding sealed runs and bundles.
+        root: PathBuf,
+    },
+}
+
+impl Placement {
+    fn is_shared(&self) -> bool {
+        matches!(self, Self::Shared)
+    }
+}
+
+// llmlint: ignore-block[invalid_states_unrepresentable] the approved sealed-session
+// contract fixes Candidate's object IDs as String for consumers; git produces both
+// values, and release accepts only the exact prepared tree, never a revision expression.
+/// The complete tree the caller screens, and the parent release will use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Candidate {
+    /// The prepared tip's tree object ID.
+    pub tree: String,
+    /// The session's immutable base commit ID.
+    pub base: String,
+}
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// The caller's public message, independent of the sealed clone's history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseMessage {
+    // llmlint: ignore[invalid_states_unrepresentable] ReleaseMessage.subject is String
+    // in the fixed contract; release validates nonempty, one-line, NUL-free input.
+    /// One nonempty subject line.
+    pub subject: String,
+    /// Optional message body, omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+}
+
+// llmlint: ignore-block[invalid_states_unrepresentable] the fixed Released contract
+// spells branch, commit and tree as String; each is produced by validated session
+// state or git, rather than accepted as a new mutable release request.
+/// The single approved commit handed to the execution checkout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Released {
+    /// The branch installed in the execution checkout.
+    pub branch: String,
+    /// The new commit, whose only parent is the candidate base.
+    pub commit: String,
+    /// The tree the caller screened.
+    pub tree: String,
+}
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
 /// The handle a session is adopted, published, and closed by.
 #[derive(
     Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, schemars::JsonSchema,
@@ -158,6 +228,9 @@ pub struct SessionToken(pub String);
 /// occupancy lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Session {
+    /// The bundle an unreleased sealed close wrote, absent on other outcomes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_bundle: Option<PathBuf>,
     /// The handle this session is addressed by.
     pub token: SessionToken,
     /// The worktree the change is made in.

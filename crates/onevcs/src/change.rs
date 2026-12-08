@@ -249,6 +249,9 @@ impl<'a> Addressed<'a> {
         // keep its clone and subsequent stack-base resolution in the same turn,
         // including the fetch that refreshes the target's remote refs.
         let stored = workspace::load(&token.0).ok();
+        if let Some(stored) = &stored {
+            workspace::refuse_unreleased(stored)?;
+        }
         let _reads = stored
             .as_ref()
             .map(|stored| crate::checkout_reads::identity(&stored.identity))

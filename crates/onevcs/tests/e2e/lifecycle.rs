@@ -7777,6 +7777,8 @@ fn opening_a_session_leaves_a_live_session_of_the_same_identity_alone() {
     // a dispatch was youngest.
     let live = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: Some("feature/live".to_owned()),

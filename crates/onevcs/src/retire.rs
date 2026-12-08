@@ -2814,6 +2814,10 @@ impl Host {
             Some(listed) => listed,
             None => workspace::all()?,
         };
+        let sessions = sessions
+            .into_iter()
+            .filter(|record| record.sealing.root().is_none())
+            .collect();
         let (streams, stream_listing) = status::recorded_streams_whole(&mut Vec::new())?;
         Ok(Host {
             sessions,
@@ -3968,6 +3972,8 @@ mod unknown_causes {
         providers
             .vcs
             .open_session(SessionRequest {
+                placement: crate::Placement::Shared,
+                resume_bundle: None,
                 worktree_of: None,
                 repo: "project".to_owned(),
                 branch: Some(BRANCH.to_owned()),

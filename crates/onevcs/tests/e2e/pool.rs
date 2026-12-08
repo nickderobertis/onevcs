@@ -1606,6 +1606,8 @@ fn workspace_capacity_answers_every_field_and_agrees_with_what_open_then_does() 
     inhabit(&fixture.world);
     let ask = |branch: Option<&str>, pool: Option<u32>, overflow: Option<Bound>| {
         onevcs::workspace_capacity(&SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: branch.map(str::to_owned),
@@ -1729,6 +1731,8 @@ fn workspace_capacity_answers_every_field_and_agrees_with_what_open_then_does() 
 /// registered alias, or the identity's default where `None`.
 fn capacity_from(checkout: Option<&str>) -> onevcs::WorkspaceCapacity {
     onevcs::workspace_capacity(&SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "project".to_owned(),
         branch: None,
@@ -2085,6 +2089,8 @@ fn a_slot_the_next_open_sheds_is_not_counted_as_one_it_could_take() {
 /// where one is named.
 fn capacity_pinned(branch: &str, base: Option<&str>) -> onevcs::WorkspaceCapacity {
     onevcs::workspace_capacity(&SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "project".to_owned(),
         branch: Some(branch.to_owned()),
