@@ -1176,7 +1176,7 @@ fn public_api_consumer_driver() {
     };
     let mut actual = declarations(include_str!("../../src/standing_comment.rs"));
     actual.extend(declarations(include_str!("../../src/host_query.rs")));
-    let amendment = amendment.split("\n---\n").next().unwrap();
+    let amendment = amendment.split("\n## ").next().unwrap();
     let blocks: Vec<_> = amendment
         .split("```rust\n")
         .skip(1)
