@@ -1824,6 +1824,24 @@ fn a_record_that_changed_or_was_only_just_written_is_read_again_by_the_next_pass
     assert_eq!(read, 0, "nothing changed since the last pass");
     assert!(reused > every, "{reused}");
 
+    // A record replaced by one of the very same size, its modification time put back
+    // to what it was, is still another file: it is read again, once.
+    let record = world.home().join(format!("sessions/{continued}.json"));
+    let written = std::fs::metadata(&record)
+        .and_then(|metadata| metadata.modified())
+        .expect("when the record was written");
+    let replacement = record.with_extension("replacement");
+    std::fs::write(&replacement, std::fs::read(&record).expect("the record")).expect("a copy");
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .and_then(|file| file.set_modified(written))
+        .expect("the copy takes the record's time");
+    std::fs::rename(&replacement, &record).expect("the copy replaces the record");
+    settle();
+    assert_eq!(pass_in_process(beta, &noted), (1, reused - 1));
+    assert_eq!(pass_in_process(beta, &noted), (0, reused));
+
     // A stream holding a line nobody can read is never remembered, however long it has
     // stood: what was read of it is not the whole of it, so every pass reads it again.
     let stream = world.home().join(format!("streams/{continued}.ndjson"));

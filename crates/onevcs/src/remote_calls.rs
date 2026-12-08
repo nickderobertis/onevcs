@@ -77,11 +77,11 @@ pub(crate) fn closed(stream: crate::stream::Stream) {
 
 /// Run `operation` as a record of its own on this thread, which the streams it opens
 /// and closes are inside: where nothing is open around it, the calls it leaves
-/// unreported as it ends — however it ends — are written, as one `remote-calls`, to the
+/// unreported as it ends are written, as one `remote-calls`, to the
 /// last stream that closed inside it. An operation that wrote no stream reports nothing,
 /// and its calls stay counted for the next record that ends on this thread.
 pub(crate) fn scoped<T>(operation: impl FnOnce() -> T) -> T {
-    /// Ends the record however `operation` returns, a panic included.
+    /// Ends the record as `operation` returns.
     struct Ended;
     impl Drop for Ended {
         fn drop(&mut self) {

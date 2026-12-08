@@ -67,7 +67,7 @@ pub struct Stream {
 
 impl Drop for Stream {
     /// Report the remote calls this thread made and nothing has reported, as the record
-    /// of an operation ends — however it ends, a refusal and an unwind included — and
+    /// of an operation ends — a refusal's and a failure's too — and
     /// nothing where there were none or where the operation's own record is still open
     /// around this one.
     fn drop(&mut self) {
