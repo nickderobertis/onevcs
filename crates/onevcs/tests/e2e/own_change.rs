@@ -1823,6 +1823,19 @@ fn a_record_that_changed_or_was_only_just_written_is_read_again_by_the_next_pass
     let (read, reused) = pass_in_process(beta, &noted);
     assert_eq!(read, 0, "nothing changed since the last pass");
     assert!(reused > every, "{reused}");
+
+    // A stream holding a line nobody can read is never remembered, however long it has
+    // stood: what was read of it is not the whole of it, so every pass reads it again.
+    let stream = world.home().join(format!("streams/{continued}.ndjson"));
+    let mut torn = std::fs::read_to_string(&stream).expect("the session's stream");
+    torn.push_str("{\"v\": 1, \"kind\": \n");
+    std::fs::write(&stream, torn).expect("a stream with a gap");
+    settle();
+    for pass in 0..3 {
+        let (read, kept) = pass_in_process(beta, &noted);
+        assert_eq!(read, 1, "pass {pass}: the torn stream, and only it");
+        assert_eq!(kept, reused - 1, "pass {pass}");
+    }
 }
 
 /// Two identities swept at once by two threads of one process, as an engine with

@@ -2298,6 +2298,9 @@ fn phases_of(events: &[onevcs::Envelope], kind: onevcs::EventKind) -> Vec<Phase>
         .collect()
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] a whole publication read
+// back by phase: it depends on the publication path and the stream reader together,
+// which is the e2e tier's own breadth, and the tier it has always run in.
 #[test]
 fn a_reviewed_publication_stamps_its_own_branch_push_as_development_and_reads_by_phase() {
     let world = World::new();

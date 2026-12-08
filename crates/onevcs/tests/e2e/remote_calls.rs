@@ -7,13 +7,13 @@
 //! ledger of every call it was started for; the journeys hold the counts on the emitted
 //! envelopes to that ledger, call for call and label for label.
 
-// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] what these journeys
-// exercise is the pass over finished branches and what it asks of the host — `retire.rs`,
-// `verdict.rs`, `remembered.rs`, `remote_calls.rs`, `stream.rs`, `gh.rs` and the `gh`
-// double — which is exactly what the e2e tier's inputs are keyed on, so an edge of their
-// own would rerun on the same changes. Their waits are the two seconds a record must
-// stand before it is remembered and the one second a publication watches, which are the
-// behaviour the journeys are about rather than a cost an unrelated change pays.
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] every journey here is
+// a publication, a review read or a prepared invocation driven end to end, so what it
+// depends on is the whole path a call is made and recorded along — `gh.rs`,
+// `remote_calls.rs`, `stream.rs`, `publish.rs`, `patience.rs`, `review.rs`, `ops.rs` and
+// the `gh` double — and a change anywhere along it can lose or double a count. That is
+// the e2e tier's own breadth, so they belong on its edge; the one wait among them is the
+// three-second bound a publication gives a host that never answers.
 // llmlint: ignore-file[e2e_not_mocked] GitHub is the boundary whose calls these journeys
 // count, and the states they need — a read that fails once, a read refused every time, a
 // change request past every page size — are ones a real host cannot be put in on demand

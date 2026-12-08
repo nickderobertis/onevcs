@@ -819,6 +819,9 @@ fn held_open(hosted: &Hosted, branch: &str) {
         .code(1);
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] two publications and the
+// passes over them: it depends on the publication path, the pass and the host double
+// together, which is the e2e tier's own breadth, and the tier it has always run in.
 #[test]
 fn a_change_the_host_now_reports_closed_or_merged_is_derived_again_and_the_merged_one_retires() {
     let hosted = Hosted::new(AUTOMATED_READY);
