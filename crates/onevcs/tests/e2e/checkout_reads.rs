@@ -2162,6 +2162,8 @@ fn capacity_reads_and_teardown_take_whole_turns() {
     if let Ok(expected) = std::env::var("READ_CAPACITY_EXPECTED") {
         let expected: u32 = expected.parse().unwrap();
         let capacity = onevcs::workspace_capacity(&onevcs::SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: None,

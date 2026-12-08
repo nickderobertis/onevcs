@@ -74,6 +74,8 @@ fn a_session_opens_preserves_publishes_and_the_change_lands_on_the_real_reposito
     let session = providers
         .vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: identity.origin.clone(),
             branch: Some(branch.clone()),

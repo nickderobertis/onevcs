@@ -625,13 +625,48 @@ pub enum SessionCommand {
     Adopt(SessionTokenArgs),
     /// Release a session's worktree and its occupancy lease.
     Close(SessionTokenArgs),
+    /// Prepare the sealed tree for caller screening.
+    PrepareRelease(SessionTokenArgs),
+    /// Hand only the approved sealed tree to the execution checkout.
+    Release(SessionReleaseArgs),
     /// List every session recorded for a repository.
     Holders(SessionHoldersArgs),
+}
+
+/// Arguments for releasing an approved sealed candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct SessionReleaseArgs {
+    // llmlint: ignore[invalid_states_unrepresentable] SessionToken wraps unrestricted
+    // text too; the supplied provider decides which opaque token it recognizes, as
+    // it does for SessionTokenArgs. Git validates before using it as a record path.
+    /// The sealed session token.
+    pub token: String,
+    // llmlint: ignore[invalid_states_unrepresentable] release compares this raw input
+    // with the prepared full tree ID and answers candidate-changed on any mismatch;
+    // parsing it here would move that contract refusal out of the library boundary.
+    /// The exact tree returned by prepare-release.
+    #[arg(long)]
+    pub tree: String,
+    // llmlint: ignore[invalid_states_unrepresentable] ReleaseMessage fixes subject as
+    // String. The library release boundary validates it once for both CLI and SDK,
+    // before committing or transferring objects, as it validates the optional body.
+    /// The public commit subject.
+    #[arg(long)]
+    pub subject: String,
+    /// The public commit body.
+    #[arg(long)]
+    pub body: Option<String>,
 }
 
 /// Arguments for `onevcs session open`.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 pub struct SessionOpenArgs {
+    /// Place the clone and worktree under this absolute caller-owned root.
+    #[arg(long)]
+    pub sealed_root: Option<PathBuf>,
+    /// Resume the sealed branch from a bundle written by an earlier close.
+    #[arg(long, requires = "sealed_root")]
+    pub from_bundle: Option<PathBuf>,
     /// An identity key, a registered alias, an origin URL, or a path.
     pub repo: String,
     /// The branch to work on. One that already exists is continued from its own

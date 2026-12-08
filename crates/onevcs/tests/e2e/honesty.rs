@@ -129,6 +129,8 @@ fn ready_to_publish(world: &World, vcs: &dyn Vcs) -> (PathBuf, String) {
     // Through the interface, which is how a caller embedding this crate opens one.
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/dual".to_owned()),
@@ -263,6 +265,8 @@ fn the_real_commands_read_what_a_provider_wrote() {
     });
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "hosted".to_owned(),
             branch: Some("feature/written".to_owned()),
@@ -451,6 +455,8 @@ fn preserved_journey(
 ) -> String {
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: identity.to_owned(),
             branch: Some(branch.to_owned()),

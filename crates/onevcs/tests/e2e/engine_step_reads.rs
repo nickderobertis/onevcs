@@ -45,6 +45,8 @@ fn an_engine_s_steps_over_one_session_start_the_git_measured_for_them() {
     counting.inhabit();
     let session = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: Some("feature/step".to_owned()),

@@ -1649,6 +1649,8 @@ pub fn workspace_capacity(request: &SessionRequest) -> Result<WorkspaceCapacity>
 /// The pool of one repository: its capacity with no per-open override, and every slot.
 pub fn pool_status(repo: &str) -> Result<PoolStatus> {
     let request = SessionRequest {
+        placement: crate::Placement::Shared,
+        resume_bundle: None,
         repo: repo.to_owned(),
         branch: None,
         branch_name: None,
@@ -1680,6 +1682,8 @@ pub fn pool_status(repo: &str) -> Result<PoolStatus> {
 /// exactly the retained branch that keeps a slot here.
 pub fn pool_prune(repo: &str) -> Result<PruneReport> {
     let request = SessionRequest {
+        placement: crate::Placement::Shared,
+        resume_bundle: None,
         repo: repo.to_owned(),
         branch: None,
         branch_name: None,

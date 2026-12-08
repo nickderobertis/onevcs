@@ -1158,3 +1158,15 @@ comparison has one exception:
   author's type. So a user token and an app reading the same login are not told apart,
   and another app's viewer reading `my-app[bot]` does not own a `Bot` author reading
   `my-app`.
+
+
+## Sealed session boundary details
+
+The sealed-session amendment fixes `Candidate`, `Released`, `ReleaseMessage` and the
+provider-based entry points. `Session.sealed_bundle` is the close outcome because
+`close_session` already returns `Session`. CLI parsing follows the existing pattern:
+`SessionOpenArgs` gains `sealed_root: Option<PathBuf>` and `from_bundle: Option<PathBuf>`;
+`SessionReleaseArgs` carries `token`, `tree`, `subject` and `body` as the command names
+them. The bundle reader requires a single branch, infers its name when none is supplied,
+and refuses an explicit different branch or a branch-name proposal. Slashes in the
+bundle filename become hyphens, matching the repository's flattened branch convention.

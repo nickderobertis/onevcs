@@ -103,6 +103,8 @@ fn records(fixture: &Fixture) -> usize {
 
 fn capacity(branch: &str, earlier: &str) -> onevcs::WorkspaceCapacity {
     onevcs::workspace_capacity(&SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         repo: "project".to_owned(),
         branch: Some(branch.to_owned()),
         branch_name: None,
@@ -639,6 +641,8 @@ fn a_pooled_identitys_run_root_is_reused_where_its_overflow_admits_one_and_count
     assert_eq!(placement(&fixture, &second), json!({"kind": "run-root"}));
     // It spends the overflow as any run root under `runs/` does.
     let ordinary = onevcs::workspace_capacity(&SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         repo: "project".to_owned(),
         branch: None,
         branch_name: None,

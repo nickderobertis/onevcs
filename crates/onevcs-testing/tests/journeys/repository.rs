@@ -127,6 +127,8 @@ fn a_session_that_refuses_conflicts_opens_clean_and_reports_none() {
 
     let again = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/two".to_owned()),
@@ -159,6 +161,8 @@ fn a_session_naming_an_earlier_ones_directory_opens_where_it_always_does_and_say
     let home = Home::new();
     let vcs = MemoryVcs::seeded(one_repository());
     let request = |worktree_of: Option<SessionToken>| SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         repo: "widgets".to_owned(),
         branch: Some("feature/redo".to_owned()),
         branch_name: None,
@@ -219,6 +223,8 @@ fn preserved_work_is_what_recoverable_reports() {
     let vcs = MemoryVcs::seeded(one_repository());
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/interrupted".to_owned()),
@@ -316,6 +322,8 @@ fn preserving_the_same_branch_twice_reports_it_once() {
     let vcs = MemoryVcs::seeded(one_repository());
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "github.com/acme-corp/widgets".to_owned(),
             branch: Some("feature/twice".to_owned()),
@@ -349,6 +357,7 @@ fn preserving_a_session_the_provider_never_opened_is_refused() {
     let _home = Home::new();
     let vcs = MemoryVcs::seeded(one_repository());
     let stranger = onevcs::Session {
+        sealed_bundle: None,
         worktree_reuse: None,
         token: SessionToken("s-elsewhere".to_owned()),
         worktree: std::path::PathBuf::from("/nowhere"),
@@ -376,6 +385,8 @@ fn a_session_is_adopted_back_out_of_the_state_that_recorded_it() {
     let vcs = MemoryVcs::seeded(one_repository());
     let opened = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: None,
@@ -495,6 +506,8 @@ fn a_name_to_cut_is_taken_as_the_branch_and_naming_both_is_refused() {
     // the same answer on either side.
     let refused = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/pinned".to_owned()),

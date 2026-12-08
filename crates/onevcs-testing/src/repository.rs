@@ -194,6 +194,7 @@ impl<T: Store<VcsState>> Vcs for Repository<T> {
             // writes over a merge it left in progress, and why `refuse_conflicts`
             // has nothing here to refuse.
             let session = Session {
+                sealed_bundle: None,
                 worktree: run_root.join("worktree"),
                 branch: state::requested_branch(&req, &token)?,
                 base,

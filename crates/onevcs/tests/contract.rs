@@ -2306,6 +2306,7 @@ fn the_declared_structs_have_exactly_the_declared_fields() {
         base: "main".to_owned(),
     };
     let session = Session {
+        sealed_bundle: None,
         worktree_reuse: None,
         token: SessionToken("s-7f3a".to_owned()),
         worktree: PathBuf::from("/run/onevcs/s-7f3a/worktree"),
@@ -2368,6 +2369,7 @@ fn the_declared_implementations_satisfy_the_declared_traits() {
     // The values every method signature names are constructible from outside the
     // crate, which is what makes the seam usable by a second implementation.
     let session = Session {
+        sealed_bundle: None,
         worktree_reuse: None,
         token: SessionToken("s-7f3a".to_owned()),
         worktree: PathBuf::from("/run/onevcs/s-7f3a/worktree"),
@@ -2376,6 +2378,8 @@ fn the_declared_implementations_satisfy_the_declared_traits() {
         conflict: None,
     };
     let request = SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "nickderobertis/onevcs".to_owned(),
         branch: None,
@@ -2772,6 +2776,8 @@ fn the_reported_shapes_serialize_the_way_a_json_consumer_reads_them() {
     );
     assert_eq!(
         serde_json::to_value(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "onevcs".to_owned(),
             branch: Some("feature".to_owned()),
@@ -3296,6 +3302,7 @@ fn the_amendment_declares_the_types_the_widened_seam_gained() {
     // drifting from what was built.
     let record = SessionRecord {
         session: Session {
+            sealed_bundle: None,
             worktree_reuse: None,
             token: SessionToken("s-7f3a".to_owned()),
             worktree: PathBuf::from("/run/onevcs/s-7f3a/worktree"),
@@ -3833,6 +3840,11 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ("session open", operation!(<dyn Vcs>::open_session)),
         ("session adopt", operation!(<dyn Vcs>::adopt_session)),
         ("session close", operation!(onevcs::close_session)),
+        (
+            "session prepare-release",
+            operation!(onevcs::prepare_release),
+        ),
+        ("session release", operation!(onevcs::release_session)),
         ("session holders", operation!(onevcs::session_holders)),
         ("publish", operation!(onevcs::publish)),
         ("publish-branch", operation!(onevcs::publish_branch)),
@@ -7924,6 +7936,8 @@ fn the_amendment_declares_the_pool_surface_it_added() {
         kept: vec![(1, "session s-1 is working in it".to_owned())],
     };
     let request = SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
@@ -8739,6 +8753,8 @@ fn the_two_new_request_fields_are_omitted_when_a_caller_names_neither() {
     // a request that names neither is byte for byte the object it always was.
     assert_eq!(
         serde_json::to_value(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "onevcs".to_owned(),
             branch: None,
@@ -8757,6 +8773,8 @@ fn the_two_new_request_fields_are_omitted_when_a_caller_names_neither() {
     );
     // And both are carried when they are named, under the keys the amendment spells.
     let named = serde_json::to_value(SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
@@ -8859,6 +8877,8 @@ fn the_conflicted_open_fixture_reads_as_a_session_and_round_trips() {
 #[test]
 fn refusing_conflicts_is_omitted_from_a_request_that_does_not_ask_for_it() {
     let request = |refuse_conflicts| SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
@@ -8917,6 +8937,8 @@ fn the_caller_merges_base_amendment_declares_its_field_and_omits_it_when_unasked
         "the amendment no longer declares the field: {declarations}"
     );
     let request = |caller_merges_base| SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "onevcs".to_owned(),
         branch: None,
@@ -11518,6 +11540,8 @@ fn the_worktree_reuse_amendment_declares_its_fields_and_spells_both_outcomes_as_
     // Unset, each field is omitted, so the objects are what they always were; set, it
     // round-trips.
     let request = |worktree_of: Option<SessionToken>| SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         repo: "onevcs".to_owned(),
         branch: None,
         branch_name: None,
@@ -11544,6 +11568,7 @@ fn the_worktree_reuse_amendment_declares_its_fields_and_spells_both_outcomes_as_
         Some(SessionToken("s-0123456789ab".into()))
     );
     let session = |worktree_reuse| Session {
+        sealed_bundle: None,
         token: SessionToken("s-0123456789ab".into()),
         worktree: PathBuf::from("/abs/worktree"),
         branch: "feature".into(),
@@ -11603,4 +11628,106 @@ fn the_close_amendment_declares_its_surface_and_spells_closed_as_serde_does() {
         parser_flags(&["change", "close"]),
         "the amendment's `change close` usage and the parser disagree about its flags"
     );
+}
+
+#[test]
+fn sealed_session_contract_matches_types_cli_and_serialized_fields() {
+    use onevcs::{Candidate, Placement, ReleaseMessage, Released};
+
+    let declarations = amendment_declaring("pub enum Placement");
+    for spelling in [
+        "Sealed { root: PathBuf }",
+        "pub placement: Placement",
+        "pub resume_bundle: Option<PathBuf>",
+        "pub sealed_bundle: Option<PathBuf>",
+        "pub struct Candidate { pub tree: String, pub base: String }",
+        "pub struct ReleaseMessage { pub subject: String, pub body: Option<String> }",
+        "pub struct Released { pub branch: String, pub commit: String, pub tree: String }",
+        "fn prepare_release(&self, token: &SessionToken) -> Result<Candidate>;",
+        "fn release_session(&self, token: &SessionToken, tree: &str, message: &ReleaseMessage) -> Result<Released>;",
+    ] {
+        assert!(declarations.contains(spelling), "missing {spelling}");
+    }
+    let _: fn(&dyn Vcs, &SessionToken) -> onevcs::Result<Candidate> =
+        |vcs, token| vcs.prepare_release(token);
+    let _: fn(&dyn Vcs, &SessionToken, &str, &ReleaseMessage) -> onevcs::Result<Released> =
+        |vcs, token, tree, message| vcs.release_session(token, tree, message);
+    let root = PathBuf::from("/sealed");
+    let mut request = SessionRequest {
+        repo: "project".to_owned(),
+        placement: Placement::Shared,
+        resume_bundle: None,
+        branch: None,
+        branch_name: None,
+        branch_prefix: None,
+        base: None,
+        execution_checkout: None,
+        pool: None,
+        overflow: None,
+        labels: Default::default(),
+        refuse_conflicts: false,
+        caller_merges_base: false,
+        worktree_of: None,
+    };
+    let old = serde_json::to_value(&request).expect("request JSON");
+    assert!(old.get("placement").is_none());
+    assert!(old.get("resume_bundle").is_none());
+    assert_eq!(
+        serde_json::from_value::<SessionRequest>(old)
+            .expect("old request")
+            .placement,
+        Placement::Shared
+    );
+    request.placement = Placement::Sealed { root };
+    request.resume_bundle = Some(PathBuf::from("/sealed/earlier.bundle"));
+    let encoded = serde_json::to_value(&request).expect("request JSON");
+    assert_eq!(encoded["placement"]["kind"], "sealed");
+    assert_eq!(
+        serde_json::from_value::<SessionRequest>(encoded).expect("sealed request"),
+        request
+    );
+    let candidate = Candidate {
+        tree: "tree".to_owned(),
+        base: "base".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_value(candidate).expect("candidate JSON"),
+        serde_json::json!({"tree":"tree", "base":"base"})
+    );
+    let message = ReleaseMessage {
+        subject: "feat: public".to_owned(),
+        body: None,
+    };
+    let encoded = serde_json::to_value(&message).expect("message JSON");
+    assert!(encoded.get("body").is_none());
+    assert_eq!(
+        serde_json::from_value::<ReleaseMessage>(encoded).expect("message"),
+        message
+    );
+    let released = Released {
+        branch: "feature".to_owned(),
+        commit: "commit".to_owned(),
+        tree: "tree".to_owned(),
+    };
+    assert_eq!(
+        serde_json::to_value(released).expect("release JSON"),
+        serde_json::json!({"branch":"feature", "commit":"commit", "tree":"tree"})
+    );
+    assert_eq!(
+        parser_flags(&["session", "prepare-release"]),
+        BTreeSet::new()
+    );
+    assert_eq!(
+        parser_flags(&["session", "release"]),
+        BTreeSet::from(["tree".to_owned(), "subject".to_owned(), "body".to_owned()])
+    );
+    let amendment = regions().0;
+    for reason in [
+        "candidate-changed",
+        "not-released",
+        "sealed_bundle",
+        "resume_bundle",
+    ] {
+        assert!(amendment.contains(reason), "contract names {reason}");
+    }
 }

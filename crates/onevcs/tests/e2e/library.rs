@@ -146,6 +146,8 @@ pub(crate) fn subject(title: &str) -> onevcs::Subject {
 /// A session on `branch`, opened through whichever repository side is supplied.
 pub(crate) fn open(vcs: &dyn Vcs, branch: &str) -> Session {
     vcs.open_session(SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "hosted".to_owned(),
         branch: Some(branch.to_owned()),
@@ -256,6 +258,8 @@ fn a_publication_through_the_providers_reports_a_failure_as_an_outcome() {
     let host = MemoryHost::new();
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/elsewhere".to_owned()),
@@ -306,6 +310,8 @@ fn the_command_says_nothing_about_a_branch_the_repository_side_never_held() {
     let host = MemoryHost::new();
     let session = vcs
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "widgets".to_owned(),
             branch: Some("feature/unretained".to_owned()),
@@ -2173,6 +2179,8 @@ fn the_release_entry_points_answer_values_and_the_adoption_chain_resolves_throug
 
     let session = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "released".to_owned(),
             branch: Some("feature/one".to_owned()),
@@ -6957,6 +6965,8 @@ fn the_branch_operations_answer_values_where_their_commands_print_prose() {
     // is for: nothing outside that clone can reach it yet.
     let session = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: Some("feature/stranded".to_owned()),

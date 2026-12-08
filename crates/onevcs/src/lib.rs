@@ -209,9 +209,10 @@ pub use review::{
 pub use rules::MergePolicy;
 pub use rules_apply::{rules_apply, RulesApplied, RulesApplyRequest};
 pub use session::{
-    Detail, HeldBy, Holding, Lifecycle, LineChange, Liveness, NetNegative, OnOrigin, OpenConflict,
-    PreservedBranch, Provenance, Recoverable, Scope, Selection, Session, SessionHolder,
-    SessionRecord, SessionRequest, SessionToken, WorktreeReuse,
+    Candidate, Detail, HeldBy, Holding, Lifecycle, LineChange, Liveness, NetNegative, OnOrigin,
+    OpenConflict, Placement, PreservedBranch, Provenance, Recoverable, ReleaseMessage, Released,
+    Scope, Selection, Session, SessionHolder, SessionRecord, SessionRequest, SessionToken,
+    WorktreeReuse,
 };
 pub use stack_base::{StackBase, StackBaseOutcome, StackBaseRequest, StackParent};
 pub use standing_comment::{
@@ -305,6 +306,21 @@ pub fn publish_with_cancellation(
 /// The library form of `onevcs session close`.
 pub fn close_session(providers: &Providers<'_>, token: &SessionToken) -> Result<Session> {
     providers.vcs.close_session(token)
+}
+
+/// Commit pending sealed work and return the exact tree to screen.
+pub fn prepare_release(providers: &Providers<'_>, token: &SessionToken) -> Result<Candidate> {
+    providers.vcs.prepare_release(token)
+}
+
+/// Hand only the screened tree across the sealed boundary, as one new commit.
+pub fn release_session(
+    providers: &Providers<'_>,
+    token: &SessionToken,
+    tree: &str,
+    message: &ReleaseMessage,
+) -> Result<Released> {
+    providers.vcs.release_session(token, tree, message)
 }
 
 /// The session's own change request — the one [`publish`] would open or adopt for

@@ -91,6 +91,8 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             SessionCommand::Open(args) => session_open(args, providers),
             SessionCommand::Adopt(args) => session_adopt(args, providers),
             SessionCommand::Close(args) => session_close(args, providers),
+            SessionCommand::PrepareRelease(args) => session_prepare_release(args, providers),
+            SessionCommand::Release(args) => session_release(args, providers),
             SessionCommand::Holders(args) => session_holders(args),
         },
         Command::Publish(args) => publish_session(args, providers),
@@ -1076,6 +1078,13 @@ fn resolve(args: &ResolveArgs, providers: &Providers<'_>) -> Result<u8> {
 fn session_open(args: &SessionOpenArgs, providers: &Providers<'_>) -> Result<u8> {
     let registry = store::load()?;
     let request = SessionRequest {
+        placement: args
+            .sealed_root
+            .clone()
+            .map_or(crate::Placement::Shared, |root| crate::Placement::Sealed {
+                root,
+            }),
+        resume_bundle: args.from_bundle.clone(),
         repo: args.repo.clone(),
         branch: args.branch.clone(),
         branch_name: args.branch_name.clone(),
@@ -1096,6 +1105,32 @@ fn session_open(args: &SessionOpenArgs, providers: &Providers<'_>) -> Result<u8>
     println!(
         "{}",
         serde_json::to_string(&session).map_err(serialization)?
+    );
+    Ok(0)
+}
+
+fn session_prepare_release(args: &SessionTokenArgs, providers: &Providers<'_>) -> Result<u8> {
+    let candidate = crate::prepare_release(providers, &SessionToken(args.token.clone()))?;
+    println!(
+        "{}",
+        serde_json::to_string(&candidate).map_err(serialization)?
+    );
+    Ok(0)
+}
+
+fn session_release(args: &crate::cli::SessionReleaseArgs, providers: &Providers<'_>) -> Result<u8> {
+    let released = crate::release_session(
+        providers,
+        &SessionToken(args.token.clone()),
+        &args.tree,
+        &crate::ReleaseMessage {
+            subject: args.subject.clone(),
+            body: args.body.clone(),
+        },
+    )?;
+    println!(
+        "{}",
+        serde_json::to_string(&released).map_err(serialization)?
     );
     Ok(0)
 }
@@ -1121,7 +1156,14 @@ fn session_adopt(args: &SessionTokenArgs, providers: &Providers<'_>) -> Result<u
 
 fn session_close(args: &SessionTokenArgs, providers: &Providers<'_>) -> Result<u8> {
     let session = crate::close_session(providers, &SessionToken(args.token.clone()))?;
-    println!("{} closed", session.token.0);
+    if session.sealed_bundle.is_some() {
+        println!(
+            "{}",
+            serde_json::to_string(&session).map_err(serialization)?
+        );
+    } else {
+        println!("{} closed", session.token.0);
+    }
     Ok(0)
 }
 

@@ -149,6 +149,11 @@ pub struct Preserved {
 /// rendering of this value.
 pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> {
     let resolution = store::resolve(registry, &request.repo)?;
+    for record in workspace::all()? {
+        if record.identity == resolution.key && *record.branch == request.branch {
+            workspace::refuse_unreleased(&record)?;
+        }
+    }
     let branch = &request.branch;
     if !git::is_valid_branch_name(branch) {
         return Err(Error::Invalid {

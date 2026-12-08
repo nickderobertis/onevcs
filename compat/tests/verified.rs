@@ -231,6 +231,8 @@ fn the_previous_release_reads_and_publishes_over_a_state_root_holding_a_verified
     let session = providers
         .vcs
         .open_session(SessionRequest {
+            placement: onevcs_current::Placement::Shared,
+            resume_bundle: None,
             repo: "project".to_owned(),
             branch: Some(BRANCH.to_owned()),
             branch_name: None,

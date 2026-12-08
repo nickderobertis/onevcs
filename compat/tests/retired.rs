@@ -105,6 +105,8 @@ fn worked(providers: &CurrentProviders<'_>, branch: &str, file: &str, contents: 
     let session = providers
         .vcs
         .open_session(SessionRequest {
+            placement: onevcs_current::Placement::Shared,
+            resume_bundle: None,
             repo: "project".to_owned(),
             branch: Some(branch.to_owned()),
             branch_name: None,

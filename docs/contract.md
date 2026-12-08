@@ -2215,7 +2215,7 @@ reason, judged for the identity's default execution checkout); `pool prune` rend
 every idle slot whose clone does — naming the slot, the branch and that reason.
 
 ```
-onevcs session open REPO [--branch B] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited]
+onevcs session open REPO [--branch B] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--sealed-root DIR] [--from-bundle PATH]
 onevcs pool status REPO [--json] | pool prune REPO [--json]
 ```
 
@@ -2790,7 +2790,7 @@ answer to act on.
 ```
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN] [--sealed-root DIR] [--from-bundle PATH]
 onevcs session holders REPO [--label KEY=VALUE]... [--json]
 ```
 
@@ -3248,7 +3248,7 @@ pub mod branches {                                       // the host setting, be
 ```
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN] [--sealed-root DIR] [--from-bundle PATH]
 ```
 
 Event kinds added: none.
@@ -4128,7 +4128,7 @@ always did, now carrying the object below, and says on stderr in one line that t
 session opened with a merge in progress.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN] [--sealed-root DIR] [--from-bundle PATH]
 ```
 
 ```json
@@ -6538,7 +6538,7 @@ merged exactly as before — left for the session, or refused under `refuse_conf
 **The command line.** `session open` gains `--caller-merges-base`, which sets the field.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN] [--sealed-root DIR] [--from-bundle PATH]
 ```
 
 **A reply reads the visibility this host recorded.** `reply_to_comment`'s public-boundary
@@ -6649,7 +6649,7 @@ pub enum WorktreeReuse {                 // serde: tagged "outcome", kebab-case
 **The command line.** `session open` gains `--worktree-of`, which sets the field.
 
 ```
-onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN]
+onevcs session open REPO [--branch B] [--branch-name N] [--branch-prefix P] [--base B] [--execution-checkout ALIAS] [--pool N] [--overflow N|unlimited] [--label KEY=VALUE]... [--refuse-conflicts] [--caller-merges-base] [--worktree-of TOKEN] [--sealed-root DIR] [--from-bundle PATH]
 ```
 
 `worktree_of` names the earlier session by the token its open returned. `None` places the
@@ -7712,6 +7712,86 @@ apply. Each archive GET counts one GitHub REST request, including the REST redir
 the redirected object-store archive bytes are a separate transfer and do not count
 as another GitHub REST request. No new HTTP client or installed host CLI is added.
 
+
+## Amendment: sealed session placement and explicit tree release
+
+A session can keep its clone and worktree under a caller-owned absolute directory.
+The caller decides whether its content may cross into shared space; onevcs applies no
+content policy. Shared placement remains the default and behaves as before.
+
+```rust
+pub enum Placement {
+    Shared,
+    Sealed { root: PathBuf },
+}
+// SessionRequest gains these serde-default fields, omitted when Shared / None:
+//   pub placement: Placement
+//   pub resume_bundle: Option<PathBuf>
+// Session gains a serde-default field, omitted when None:
+//   pub sealed_bundle: Option<PathBuf>
+pub struct Candidate { pub tree: String, pub base: String }
+pub struct ReleaseMessage { pub subject: String, pub body: Option<String> }
+pub struct Released { pub branch: String, pub commit: String, pub tree: String }
+// Vcs gains these methods; Git implements them. Other providers default to refusal.
+fn prepare_release(&self, token: &SessionToken) -> Result<Candidate>;
+fn release_session(&self, token: &SessionToken, tree: &str, message: &ReleaseMessage) -> Result<Released>;
+// Public CLI argument additions mirror these flags:
+//   SessionOpenArgs  pub sealed_root: Option<PathBuf>
+//   SessionOpenArgs  pub from_bundle: Option<PathBuf>
+pub struct SessionReleaseArgs { pub token: String, pub tree: String, pub subject: String, pub body: Option<String> }
+// The library entry points use Providers exactly as close_session does:
+pub fn prepare_release(providers: &Providers<'_>, token: &SessionToken) -> Result<Candidate>;
+pub fn release_session(providers: &Providers<'_>, token: &SessionToken, tree: &str, message: &ReleaseMessage) -> Result<Released>;
+```
+
+`Placement` serializes as a `kind`-tagged, kebab-case enum. `ReleaseMessage.body`
+is omitted when absent. A root must be absolute. A sealed run lives at
+`<root>/onevcs/<identity-dir>/<token>/`, with `clone/` and `worktree/` beneath it,
+never under `$ONEVCS_HOME/workspaces` or in a pool slot. Its session record says
+`sealed: true`. Sealed placement does not reuse a shared `worktree_of` directory.
+`resume_bundle` is a bundle path, valid only with sealed placement; its single
+branch is continued rather than cut fresh. An explicit branch must agree with it.
+
+```
+onevcs session prepare-release TOKEN
+onevcs session release TOKEN --tree ID --subject SUBJECT [--body BODY]
+```
+
+`prepare_release` refuses shared sessions. It commits tracked and untracked work,
+leaving gitignored files out, inside the sealed clone, and prints exactly
+`{"tree":"<tree id>","base":"<base commit id>"}` as JSON. The base is the commit
+the session opened against, fixed for its lifetime. Preparing again without new
+work returns the same candidate tree. A caller screens that complete tree.
+
+`release_session` refuses shared sessions and commits pending work in the same way.
+If the current tip's tree differs from the supplied tree it refuses with
+`candidate-changed`, transfers nothing and leaves the session unreleased. Otherwise
+it creates one new commit with only the session base as parent, the supplied tree,
+and the given subject and optional body. Only that commit's reachable objects cross
+into the execution checkout, under the session branch: intermediate commits,
+messages and trees of the sealed clone never cross. Its JSON result is `Released`.
+The subject must be one nonempty line and the message must contain no NUL. A second
+release of an already released session is refused.
+
+Publishing, preserving or describing an unreleased sealed session refuses with
+`not-released` before touching any remote. After release, publication and close
+behave as for a shared session on the released branch. Closing a released sealed
+session also removes its original clone and worktree beneath the sealed root.
+
+Closing an unreleased sealed session never hands its branch back. It commits
+pending tracked and untracked work behind the incomplete-step marker, leaving
+ignored files out, writes the branch and its history as
+`<root>/onevcs/bundles/<flattened branch>.bundle` (slashes become hyphens), returns
+that path in `Session.sealed_bundle`, and removes the entire run root. The caller
+owns bundle encryption. A later sealed open with `resume_bundle` and the same branch
+continues that history. Sweep and reclaim never read or delete under a sealed root.
+
+Sealed session records write schema version 4. Shared sessions keep writing version 3
+unchanged, and this build reads both. Older readers refusing sealed v4 records fail
+closed rather than treating an unreleased sealed branch as shared.
+The optional internal keys `sealed_root`, `sealed_base`, `released_commit` and
+`sealed_bundle` are omitted when absent. The sealed v4 golden holds
+the new shape to its writer; the existing shared v3 goldens stay unchanged.
 
 ---
 

@@ -26,6 +26,8 @@ fn subject(title: &str) -> onevcs::Subject {
 /// A session over the one repository these journeys know.
 fn open(vcs: &dyn Vcs, branch: &str) -> Session {
     vcs.open_session(SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: "widgets".to_owned(),
         branch: Some(branch.to_owned()),

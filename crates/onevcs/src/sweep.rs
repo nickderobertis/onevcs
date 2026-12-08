@@ -221,7 +221,10 @@ pub fn run(dry_run: bool, min_age: Duration) -> Result<Report> {
     // to reclaim would have removed workspaces on the strength of a question it never
     // got an answer to. The report's own sections are ordered by its rendering, not
     // by this.
-    let listed = workspace::all()?;
+    let listed = workspace::all()?
+        .into_iter()
+        .filter(|record| record.sealing.root().is_none())
+        .collect::<Vec<_>>();
     records(&mut report, dry_run, min_age, &listed)?;
 
     let mut families: Vec<Verb> = Verb::ALL.to_vec();

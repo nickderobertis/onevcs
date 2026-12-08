@@ -5,13 +5,13 @@
 //! exit code, stdout, and stderr, the way a user or a CI job meets it. Nothing
 //! here calls into the library.
 //!
-//! Eight modules are the exception, and they are the ones *about* the library:
+//! Nine modules are the exception, and they are the ones *about* the library:
 //! `honesty`, `seam`, `library` and `drafts` drive it in-process because supplying an
 //! implementation is something only a caller embedding the crate can do — the
 //! binary deliberately has no flag for it — `publication_watch` because handing a
 //! publication a cancellation is the same kind of thing, `operation_progress`
 //! because a prepared invocation and its reader are library calls no verb renders,
-//! and `declaration` and
+//! `sealed` exercises its library-only input boundaries, and `declaration` and
 //! `discovery` do
 //! because what they hold *is* the promise that a linking consumer reaches these
 //! answers without spawning anything, which no binary can show. Each says so at its
@@ -466,3 +466,8 @@ mod world;
 // Linux loader interposition observes the real lock open without timing.
 #[cfg(target_os = "linux")]
 mod checkout_reads;
+
+// Unix fixture uses real git and a bare origin; only the remote host API is a
+// subprocess double, since gate is offline and credential-free.
+#[cfg(unix)]
+mod sealed;

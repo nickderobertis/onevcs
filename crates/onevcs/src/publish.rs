@@ -699,6 +699,7 @@ pub fn run_for_session(
     cancellation: &dyn PublicationCancellation,
 ) -> Result<Publication> {
     let record = workspace::load(&token.0)?;
+    workspace::refuse_unreleased(&record)?;
     // Before anything is read, locked or committed: a session opened over a conflicted
     // merge is one whose worker has not concluded it yet, and the preserve below would
     // conclude it for them, markers and all.

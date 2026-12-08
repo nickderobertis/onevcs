@@ -117,6 +117,8 @@ fn an_embedding_caller_enumerates_holders_and_acts_on_one_without_spawning_the_b
     let providers = Providers::real();
     let embedded = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: Some("feature/embedded".to_owned()),
@@ -229,6 +231,8 @@ fn holders_reports_live_and_stale_open_and_closed_sessions_without_mutating_stat
     // what a holder says.
     let closed = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: Some("feature/closed".to_owned()),
@@ -248,6 +252,8 @@ fn holders_reports_live_and_stale_open_and_closed_sessions_without_mutating_stat
     let closed = closed.0;
     let live = Git
         .open_session(SessionRequest {
+            placement: onevcs::Placement::Shared,
+            resume_bundle: None,
             worktree_of: None,
             repo: "project".to_owned(),
             branch: Some("feature/live".to_owned()),
@@ -973,6 +979,8 @@ fn launch(repo: &str, branch: &str, acknowledged: &[&str]) -> std::result::Resul
         ));
     }
     Git.open_session(SessionRequest {
+        placement: onevcs::Placement::Shared,
+        resume_bundle: None,
         worktree_of: None,
         repo: repo.to_owned(),
         branch: Some(branch.to_owned()),

@@ -534,6 +534,8 @@ fn open(registry: &Registry, request: &StackBaseRequest) -> Result<Opening> {
     workspace::open_with(
         registry,
         &SessionRequest {
+            placement: crate::Placement::Shared,
+            resume_bundle: None,
             repo: request.repo.clone(),
             branch: Some(request.branch.clone()),
             branch_name: None,
