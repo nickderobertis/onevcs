@@ -780,7 +780,7 @@ pub(crate) fn all_remembered() -> Result<(Vec<Record>, crate::remembered::Tally)
     let records = listed_records(&mut |path, token| {
         listed.push(path.to_path_buf());
         REMEMBERED.take(path, &mut tally, || {
-            existing(token).map(|record| (record, true))
+            existing(token).map(crate::remembered::Parsed::Whole)
         })
     })?;
     REMEMBERED.forget_unlisted(&directory, &listed);

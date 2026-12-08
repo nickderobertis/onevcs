@@ -15,6 +15,13 @@
 //! Real git, registry, sessions and streams throughout; what is counted is the
 //! substituted host's own ledger of the calls it was asked to make.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] what these journeys
+// exercise is the pass over finished branches and what it asks of the host — `retire.rs`,
+// `verdict.rs`, `remembered.rs`, `remote_calls.rs`, `stream.rs`, `gh.rs` and the `gh`
+// double — which is exactly what the e2e tier's inputs are keyed on, so an edge of their
+// own would rerun on the same changes. Their waits are the two seconds a record must
+// stand before it is remembered and the one second a publication watches, which are the
+// behaviour the journeys are about rather than a cost an unrelated change pays.
 // llmlint: ignore-file[e2e_not_mocked] the remote host's own decisioning — whether a
 // change request is open, closed or merged, and whether it answers at all — is the one
 // boundary an offline gate cannot drive, and `world.rs` installs the program that
@@ -743,4 +750,190 @@ fn work_a_closed_change_request_left_unmerged_is_never_retired_by_a_sweep() {
         assert_eq!(estate.holders(&declined.branch), before);
     }
     assert!(crate::retire::events(world, "branch-retired").is_empty());
+}
+
+/// The one answer the host-answers directory of `world` holds, and where.
+fn stored_answer(world: &World) -> (PathBuf, Value) {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(world.home().join("host-answers"))
+        .expect("an answer was stored")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.extension().is_some_and(|json| json == "json"))
+        .collect();
+    assert_eq!(files.len(), 1, "one branch, one answer: {files:?}");
+    let path = files.remove(0);
+    let record = serde_json::from_str(&std::fs::read_to_string(&path).expect("the answer"))
+        .expect("an answer is JSON");
+    (path, record)
+}
+
+/// What a document is made of, without what it says: every key, and under each the
+/// kind of value it holds.
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), shape(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.first().map(shape).into_iter().collect()),
+        Value::String(_) => Value::String("string".to_owned()),
+        Value::Number(_) => Value::String("number".to_owned()),
+        Value::Bool(_) => Value::String("boolean".to_owned()),
+        Value::Null => Value::Null,
+    }
+}
+
+/// The stored answer `docs/contract.md` spells, which no consumer reads and this journey
+/// holds the real one to.
+fn documented_answer() -> Value {
+    let contract = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/contract.md"),
+    )
+    .expect("the contract");
+    let fixture = contract
+        .split("**Where answers are stored.**")
+        .nth(1)
+        .and_then(|rest| rest.split("```json").nth(1))
+        .and_then(|rest| rest.split("```").next())
+        .expect("the documented answer");
+    serde_json::from_str(fixture).expect("the documented answer is JSON")
+}
+
+#[test]
+fn a_stored_answer_that_is_damaged_anothers_from_the_future_or_past_its_window_is_asked_again() {
+    let estate = Estate::new();
+    let world = estate.world();
+    let open = estate.opened("feature/asked");
+    let asked = |estate: &Estate, window: Option<&str>| {
+        let mark = estate.mark();
+        let entry = estate.sweep(window)[&open.branch].clone();
+        assert_eq!(entry["reason"], "open-change-request", "{entry}");
+        assert_eq!(entry["outcome"], "kept", "{entry}");
+        estate.asked_since(mark).len()
+    };
+    assert_eq!(asked(&estate, None), 2, "merged, then open");
+    assert_eq!(asked(&estate, None), 0);
+
+    // What was stored is the document the contract spells, key for key.
+    let (path, stored) = stored_answer(world);
+    assert_eq!(shape(&stored), shape(&documented_answer()));
+    assert_eq!(stored["format"], 1);
+    assert_eq!(stored["key"]["branch"], open.branch.as_str());
+    assert_eq!(stored["answer"]["open"]["answered"], "open");
+
+    // Each of these is a record this build does not take: the host is asked, and what
+    // it answers replaces the record, so the sweep after it asks nothing.
+    let heard = stored["heard_at"].as_i64().expect("when it was heard");
+    let another = |change: &dyn Fn(&mut Value)| {
+        let mut record = stored.clone();
+        change(&mut record);
+        format!("{record}\n")
+    };
+    let refused: [(&str, String); 6] = [
+        ("not a document", "{\"format\": 1, \"onevcs\"".to_owned()),
+        (
+            "another format",
+            another(&|record| record["format"] = serde_json::json!(99)),
+        ),
+        (
+            "another release's",
+            another(&|record| record["onevcs"] = serde_json::json!("0.0.1")),
+        ),
+        (
+            "a field this build has no word for",
+            another(&|record| record["because"] = serde_json::json!("somebody said so")),
+        ),
+        (
+            "heard after now",
+            another(&|record| record["heard_at"] = serde_json::json!(heard + 3600)),
+        ),
+        (
+            "about another change request",
+            another(&|record| {
+                record["key"]["change"] =
+                    serde_json::json!("https://github.com/acme-corp/hosted/pull/99")
+            }),
+        ),
+    ];
+    for (what, text) in refused {
+        std::fs::write(&path, text).expect("the record, rewritten");
+        assert_eq!(asked(&estate, None), 2, "{what}");
+        assert_eq!(asked(&estate, None), 0, "{what}: and stored again");
+    }
+
+    // An answer ten seconds old is inside a window of an hour and outside one of five
+    // seconds: the window is a length of time, not a switch.
+    std::fs::write(
+        &path,
+        another(&|record| record["heard_at"] = serde_json::json!(heard - 10)),
+    )
+    .expect("an older answer");
+    assert_eq!(asked(&estate, Some("3600")), 0);
+    assert_eq!(asked(&estate, Some("5")), 2);
+}
+
+#[test]
+fn an_answer_that_cannot_be_stored_costs_only_its_reuse() {
+    let estate = Estate::new();
+    let world = estate.world();
+    let open = estate.opened("feature/unstored");
+    let sweep = |estate: &Estate| {
+        let mark = estate.mark();
+        let entry = estate.sweep(None)[&open.branch].clone();
+        assert_eq!(entry["reason"], "open-change-request", "{entry}");
+        assert_eq!(entry["outcome"], "kept", "{entry}");
+        estate.asked_since(mark).len()
+    };
+    assert_eq!(sweep(&estate), 2);
+    // The directory answers are kept in can no longer be written.
+    let (path, _) = stored_answer(world);
+    let answers = path.parent().expect("the directory").to_path_buf();
+    std::fs::remove_file(&path).expect("the stored answer goes");
+    let permissions = |mode| std::fs::Permissions::from_mode(mode);
+    std::fs::set_permissions(&answers, permissions(0o555)).expect("a directory nobody writes");
+
+    // Every sweep still decides the branch, exactly as it did — and asks, every time.
+    assert_eq!(sweep(&estate), 2);
+    assert_eq!(sweep(&estate), 2);
+    assert_eq!(
+        std::fs::read_dir(&answers).expect("the directory").count(),
+        0,
+        "nothing was stored"
+    );
+
+    std::fs::set_permissions(&answers, permissions(0o755)).expect("writable again");
+    assert_eq!(sweep(&estate), 2);
+    assert_eq!(sweep(&estate), 0);
+}
+
+#[test]
+fn a_reuse_window_that_is_not_whole_seconds_within_two_hours_is_refused_naming_the_setting() {
+    let estate = Estate::new();
+    let world = estate.world();
+    for window in ["-1", "7201", "soon", "1.5", ""] {
+        let refused = world
+            .onevcs()
+            .env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", window)
+            .args(["retire-finished", "--repo", "hosted", "--json"])
+            .output()
+            .expect("the binary runs");
+        assert_eq!(refused.status.code(), Some(2), "{window:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            said.contains("ONEVCS_HOST_ANSWER_REUSE_SECONDS")
+                && said.contains("from 0 to 7200")
+                && said.contains(&format!("{window:?}")),
+            "{window:?}: {said}"
+        );
+    }
+    // The longest window there is, and none at all, are both taken.
+    for window in ["7200", "0"] {
+        world
+            .onevcs()
+            .env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", window)
+            .args(["retire-finished", "--repo", "hosted", "--json"])
+            .assert()
+            .success();
+    }
 }

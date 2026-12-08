@@ -2881,7 +2881,10 @@ pub(crate) fn recorded_streams_remembered(
         let read = REMEMBERED.take(&path, &mut tally, || {
             let before = notes.len();
             let record = read_stream(directory, token, notes);
-            Ok::<_, std::convert::Infallible>((record, notes.len() == before))
+            Ok::<_, std::convert::Infallible>(match notes.len() == before {
+                true => crate::remembered::Parsed::Whole(record),
+                false => crate::remembered::Parsed::Partial(record),
+            })
         });
         match read {
             Ok(record) => record,

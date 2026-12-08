@@ -64,6 +64,15 @@ impl Stamp {
     }
 }
 
+/// What one read made of a file, and whether that is all the file holds.
+pub(crate) enum Parsed<T> {
+    /// The whole file's answer: kept for the next listing where the file is settled.
+    Whole(T),
+    /// An answer with something left out — a line that would not read — which is handed
+    /// back and never kept, so the next listing reads the file again.
+    Partial(T),
+}
+
 /// The parses one process keeps of the files of one kind.
 pub(crate) struct Files<T> {
     kept: Mutex<BTreeMap<PathBuf, (Stamp, T)>>,
@@ -85,12 +94,12 @@ impl<T: Clone> Files<T> {
 
     /// What `path` holds: the parse kept for it while the file is still the file that
     /// was parsed, and otherwise what `read` makes of it now — kept for the next call
-    /// where `read` says its answer is the whole file's (`true`) and the file is settled.
+    /// where `read` says its answer is the whole file's and the file is settled.
     pub(crate) fn take<E>(
         &self,
         path: &Path,
         tally: &mut Tally,
-        read: impl FnOnce() -> Result<(T, bool), E>,
+        read: impl FnOnce() -> Result<Parsed<T>, E>,
     ) -> Result<T, E> {
         // Stamped before it is read, so a file replaced in between is kept under the
         // stamp of the one it replaced and never matches again.
@@ -103,7 +112,10 @@ impl<T: Clone> Files<T> {
             }
         }
         tally.read += 1;
-        let (value, whole) = read()?;
+        let (value, whole) = match read()? {
+            Parsed::Whole(value) => (value, true),
+            Parsed::Partial(value) => (value, false),
+        };
         if let Ok(mut kept) = self.kept.lock() {
             match stamp.filter(|stamp| whole && stamp.settled(now)) {
                 Some(stamp) => {

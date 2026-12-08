@@ -9,6 +9,13 @@
 //! real clones, and reads what happened off git and off the substituted host's own record
 //! of every call it was asked.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] what these journeys
+// exercise is the pass over finished branches and what it asks of the host — `retire.rs`,
+// `verdict.rs`, `remembered.rs`, `remote_calls.rs`, `stream.rs`, `gh.rs` and the `gh`
+// double — which is exactly what the e2e tier's inputs are keyed on, so an edge of their
+// own would rerun on the same changes. Their waits are the two seconds a record must
+// stand before it is remembered and the one second a publication watches, which are the
+// behaviour the journeys are about rather than a cost an unrelated change pays.
 // llmlint: ignore-file[e2e_not_mocked] the remote host's own decisioning — whether a
 // change request is open, merged, or closed, and at which head — is the one boundary an
 // offline gate cannot drive, and `world.rs` installs the program that answers it as `gh`,
@@ -1351,21 +1358,42 @@ fn published_fleet(names: &[&'static str], branch: &str) -> (Fleet, Vec<String>)
     (fleet, sessions)
 }
 
-/// The steps a pass noted in `file`, in the order they were noted: the process, the
-/// step's word, and what it was about.
-fn steps(file: &Path) -> Vec<(u64, String, String)> {
+/// The words a pass notes its steps under — every one there is, so a step this suite has
+/// no word for fails the journey that meets it rather than passing unread.
+const STEPS: [&str; 7] = [
+    "records-scanned",
+    "turn-taken",
+    "turn-releasing",
+    "turn-released",
+    "host-asked",
+    "answer-reused",
+    "calls-reported",
+];
+
+/// One step a pass noted: the process that took it, its word, the identity it was
+/// about where it was about one, and the whole line.
+struct Step {
+    pid: u64,
+    word: String,
+    identity: String,
+    line: Value,
+}
+
+/// The steps passes noted in `file`, in the order they were noted.
+fn steps(file: &Path) -> Vec<Step> {
     std::fs::read_to_string(file)
         .unwrap_or_default()
         .lines()
         .map(|line| {
-            let noted: Value = serde_json::from_str(line).expect("one JSON step a line");
-            let step = noted["step"].as_str().expect("a step").to_owned();
-            let (word, about) = step.split_once(' ').unwrap_or((&step, ""));
-            (
-                noted["pid"].as_u64().expect("a pid"),
-                word.to_owned(),
-                about.to_owned(),
-            )
+            let line: Value = serde_json::from_str(line).expect("one JSON step a line");
+            let word = line["step"].as_str().expect("a step").to_owned();
+            assert!(STEPS.contains(&word.as_str()), "an unknown step: {line}");
+            Step {
+                pid: line["pid"].as_u64().expect("a pid"),
+                identity: line["identity"].as_str().unwrap_or_default().to_owned(),
+                word,
+                line,
+            }
         })
         .collect()
 }
@@ -1474,15 +1502,10 @@ fn a_host_sweep_reads_each_retained_session_once_not_once_an_identity_and_each_i
     // reused none, the later ones reused what had not changed.
     let scans: Vec<(u64, u64)> = steps(&noted)
         .into_iter()
-        .filter(|(_, word, _)| word == "records-scanned")
-        .map(|(_, _, counts)| {
-            let count = |key: &str| {
-                counts
-                    .split_whitespace()
-                    .find_map(|pair| pair.strip_prefix(key)?.parse().ok())
-                    .unwrap_or_else(|| panic!("{key} in {counts:?}"))
-            };
-            (count("read="), count("reused="))
+        .filter(|step| step.word == "records-scanned")
+        .map(|step| {
+            let count = |key: &str| step.line[key].as_u64().expect("a count");
+            (count("read"), count("reused"))
         })
         .collect();
     assert_eq!(scans.len(), 3, "one scan a pass: {scans:?}");
@@ -1581,14 +1604,14 @@ fn nothing_is_scanned_or_reported_inside_an_identitys_exclusive_turn_and_two_dri
         );
     }
     let steps = steps(&noted);
-    let pids: BTreeSet<u64> = steps.iter().map(|(pid, _, _)| *pid).collect();
-    assert_eq!(pids.len(), 3, "three drivers: {steps:?}");
+    let pids: BTreeSet<u64> = steps.iter().map(|step| step.pid).collect();
+    assert_eq!(pids.len(), 3, "three drivers");
 
     for pid in &pids {
         let own: Vec<(&str, &str)> = steps
             .iter()
-            .filter(|(by, _, _)| by == pid)
-            .map(|(_, word, about)| (word.as_str(), about.as_str()))
+            .filter(|step| step.pid == *pid)
+            .map(|step| (step.word.as_str(), step.identity.as_str()))
             .collect();
         // The host's records are scanned once, before any identity's turn is taken…
         assert_eq!(own[0].0, "records-scanned", "{own:?}");
@@ -1647,17 +1670,15 @@ fn nothing_is_scanned_or_reported_inside_an_identitys_exclusive_turn_and_two_dri
     // no other driver takes that identity's.
     for identity in ["github.com/acme-corp/alpha", "github.com/acme-corp/beta"] {
         let mut holder: Option<u64> = None;
-        for (pid, word, about) in &steps {
-            if about != identity {
-                continue;
-            }
-            match word.as_str() {
+        for step in steps.iter().filter(|step| step.identity == identity) {
+            let pid = step.pid;
+            match step.word.as_str() {
                 "turn-taken" => {
                     assert_eq!(holder, None, "{pid} took {identity} while it was held");
-                    holder = Some(*pid);
+                    holder = Some(pid);
                 }
                 "turn-releasing" => {
-                    assert_eq!(holder, Some(*pid), "{identity}: {steps:?}");
+                    assert_eq!(holder, Some(pid), "{identity} was given up by another");
                     holder = None;
                 }
                 _ => {}
@@ -1730,4 +1751,136 @@ fn nothing_is_scanned_or_reported_inside_an_identitys_exclusive_turn_and_two_dri
         "{:?}",
         &world.host_calls()[before..]
     );
+}
+
+/// One identity's pass, run in this process, and the scan it noted: how many of the
+/// host's records it read, and how many it took from what this process already had.
+#[cfg(target_os = "linux")]
+fn pass_in_process(repo: &Repo, noted: &Path) -> (u64, u64) {
+    onevcs::retire_finished(
+        &onevcs::Providers::real(),
+        &onevcs::RetirePass {
+            scope: onevcs::Scope::Repo(repo.key()),
+            exclude: Vec::new(),
+            dry_run: false,
+        },
+    )
+    .expect("the identity's pass");
+    let scan = steps(noted)
+        .into_iter()
+        .rfind(|step| step.word == "records-scanned")
+        .expect("the pass scanned the host's records");
+    let count = |key: &str| scan.line[key].as_u64().expect("a count");
+    (count("read"), count("reused"))
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_that_changed_or_was_only_just_written_is_read_again_by_the_next_pass_in_the_process() {
+    let (fleet, _sessions) = published_fleet(&["alpha", "beta"], "feature/open");
+    let world = &fleet.world;
+    // A sweep by another process asks the host and stores what it answered, so the
+    // passes below ask nothing and write nothing of their own.
+    fleet.pass();
+    crate::honesty::inhabit(world);
+    let noted = world.path("retirement-steps");
+    std::env::set_var("ONEVCS_RETIREMENT_DIAGNOSTICS", &noted);
+    let settle = || std::thread::sleep(std::time::Duration::from_millis(2200));
+    let (alpha, beta) = (fleet.repo("alpha"), fleet.repo("beta"));
+
+    settle();
+    let (every, none) = pass_in_process(alpha, &noted);
+    assert_eq!(none, 0, "this process had read nothing");
+    assert!(every >= 4, "two records and their streams: {every}");
+    assert_eq!(pass_in_process(beta, &noted), (0, every));
+    assert_eq!(pass_in_process(alpha, &noted), (0, every));
+
+    // A later session takes alpha's branch up again and closes: a new record and its
+    // stream, the older record rewritten to name it, and a publication stream untouched.
+    let continued = fleet.continued(alpha, "feature/open");
+    assert!(world
+        .home()
+        .join(format!("sessions/{continued}.json"))
+        .exists());
+    let (changed, kept) = pass_in_process(beta, &noted);
+    assert!(
+        changed >= 3,
+        "the new record, its stream, the rewritten one: {changed}"
+    );
+    assert!(kept >= 2, "beta's own were not read again: {kept}");
+    assert!(changed + kept > every, "and the listing grew");
+    // Read a moment after they were written, those files are not remembered: a write
+    // that follows within the clock's grain would look the same, so they are read again.
+    let (again, _) = pass_in_process(beta, &noted);
+    assert!(again >= changed, "{again} of {changed}");
+    // alpha's own pass asks the host afresh — its branch has a new session — and writes
+    // what it asked. Once every file has stood, one more read remembers them, and
+    // nothing is read after it.
+    pass_in_process(alpha, &noted);
+    settle();
+    let (settled, _) = pass_in_process(beta, &noted);
+    assert!(settled >= 1, "{settled}");
+    let (read, reused) = pass_in_process(beta, &noted);
+    assert_eq!(read, 0, "nothing changed since the last pass");
+    assert!(reused > every, "{reused}");
+}
+
+/// Two identities swept at once by two threads of one process, as an engine with
+/// several workers does, with the reuse window shut so every pass asks the host.
+#[test]
+fn two_passes_on_two_threads_of_one_process_each_report_only_the_calls_they_made() {
+    let (fleet, _sessions) = published_fleet(&["alpha", "beta"], "feature/open");
+    let world = &fleet.world;
+    crate::honesty::inhabit(world);
+    std::env::set_var("ONEVCS_HOST_ANSWER_REUSE_SECONDS", "0");
+    let before = world.host_calls().len();
+    let together = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for repo in &fleet.repos {
+            let together = &together;
+            scope.spawn(move || {
+                together.wait();
+                for _ in 0..4 {
+                    onevcs::retire_finished(
+                        &onevcs::Providers::real(),
+                        &onevcs::RetirePass {
+                            scope: onevcs::Scope::Repo(repo.key()),
+                            exclude: Vec::new(),
+                            dry_run: false,
+                        },
+                    )
+                    .expect("the identity's pass");
+                }
+            });
+        }
+    });
+
+    let reported = world.events_of("finished-branches", "remote-calls");
+    let asked = world.host_calls().split_off(before);
+    for repo in &fleet.repos {
+        let own: Vec<&Value> = reported
+            .iter()
+            .filter(|event| event["labels"]["identity"] == repo.key().as_str())
+            .collect();
+        assert_eq!(own.len(), 4, "one a pass: {own:?}");
+        let counted: u64 = own
+            .iter()
+            .flat_map(|event| {
+                event["payload"]["calls"]
+                    .as_object()
+                    .expect("calls")
+                    .values()
+            })
+            .map(|count| count.as_u64().expect("a count"))
+            .sum();
+        // Every call names the repository it was made about, so the host's ledger says
+        // which thread's they were.
+        let made = asked
+            .iter()
+            .filter(|call| call.contains(&repo.slug()))
+            .count();
+        assert_eq!(made, 8, "merged and open, four times: {asked:?}");
+        assert_eq!(counted, made as u64, "{}", repo.name);
+    }
+    assert_eq!(reported.len(), 8);
 }

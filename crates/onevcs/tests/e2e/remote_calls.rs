@@ -7,6 +7,13 @@
 //! ledger of every call it was started for; the journeys hold the counts on the emitted
 //! envelopes to that ledger, call for call and label for label.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] what these journeys
+// exercise is the pass over finished branches and what it asks of the host — `retire.rs`,
+// `verdict.rs`, `remembered.rs`, `remote_calls.rs`, `stream.rs`, `gh.rs` and the `gh`
+// double — which is exactly what the e2e tier's inputs are keyed on, so an edge of their
+// own would rerun on the same changes. Their waits are the two seconds a record must
+// stand before it is remembered and the one second a publication watches, which are the
+// behaviour the journeys are about rather than a cost an unrelated change pays.
 // llmlint: ignore-file[e2e_not_mocked] GitHub is the boundary whose calls these journeys
 // count, and the states they need — a read that fails once, a read refused every time, a
 // change request past every page size — are ones a real host cannot be put in on demand
@@ -290,4 +297,43 @@ fn a_prepared_invocation_reports_its_calls_last_on_the_stream_its_reader_reads()
         *whole.entry(label).or_insert(0) += count;
     }
     assert_eq!(summed(&reported(world)), whole);
+}
+
+#[test]
+fn a_client_that_could_not_be_started_made_no_call_and_none_is_reported() {
+    let world = World::new();
+    let origin = world.bare_origin("widgets");
+    world.install_fake_host(&origin);
+    let host = world.serve_reviews("acme-corp/widgets");
+    host.pull(1);
+
+    // The program named as `gh` is not there, so no request was ever made.
+    let read = world
+        .onevcs()
+        .env("ONEVCS_GH", world.path("bin/not-installed"))
+        .args([
+            "change",
+            "comments",
+            "https://github.com/acme-corp/widgets/pull/1",
+            "--json",
+        ])
+        .output()
+        .expect("the binary runs");
+    assert!(!read.status.success(), "a read with no client fails");
+    assert_eq!(world.host_calls(), Vec::<String>::new());
+    assert_eq!(reported(&world), Vec::<Value>::new());
+
+    // The same read through the client that is there is the one call it makes.
+    world
+        .onevcs()
+        .args([
+            "change",
+            "comments",
+            "https://github.com/acme-corp/widgets/pull/1",
+            "--json",
+        ])
+        .assert()
+        .success();
+    assert_eq!(summed(&reported(&world)), asked(&world, 0));
+    assert_eq!(summed(&reported(&world)).values().sum::<u64>(), 1);
 }

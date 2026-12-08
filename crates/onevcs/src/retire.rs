@@ -1183,7 +1183,7 @@ struct TurnEnding(String);
 
 impl Drop for TurnEnding {
     fn drop(&mut self) {
-        crate::retire_diagnostics::note(&format!("turn-releasing {}", self.0));
+        crate::retire_diagnostics::note(crate::retire_diagnostics::Step::TurnReleasing(&self.0));
     }
 }
 
@@ -1192,7 +1192,7 @@ struct TurnNoted(String);
 
 impl Drop for TurnNoted {
     fn drop(&mut self) {
-        crate::retire_diagnostics::note(&format!("turn-released {}", self.0));
+        crate::retire_diagnostics::note(crate::retire_diagnostics::Step::TurnReleased(&self.0));
     }
 }
 
@@ -1276,7 +1276,7 @@ impl<'a> Census<'a> {
             Reach::Offline | Reach::Remote => crate::checkout_reads::identity(identity)?,
         };
         let _turn_noted = (reach == Reach::Fetch).then(|| {
-            crate::retire_diagnostics::note(&format!("turn-taken {identity}"));
+            crate::retire_diagnostics::note(crate::retire_diagnostics::Step::TurnTaken(identity));
             TurnNoted(identity.to_owned())
         });
         let _turn_ending = (reach == Reach::Fetch).then(|| TurnEnding(identity.to_owned()));
@@ -2352,8 +2352,8 @@ impl<'a> Census<'a> {
             _ => None,
         };
         crate::retire_diagnostics::note(match remembered {
-            Some(_) => "answer-reused",
-            None => "host-asked",
+            Some(_) => crate::retire_diagnostics::Step::AnswerReused,
+            None => crate::retire_diagnostics::Step::HostAsked,
         });
         let replies = replies.or(remembered.as_ref());
         // Whether this call put a question to the host, which alone makes an answer new.
@@ -2960,11 +2960,10 @@ impl Host {
             .collect();
         let (streams, stream_listing, tally) =
             status::recorded_streams_remembered(&mut Vec::new())?;
-        crate::retire_diagnostics::note(&format!(
-            "records-scanned read={} reused={}",
-            scanned.read + tally.read,
-            scanned.reused + tally.reused
-        ));
+        crate::retire_diagnostics::note(crate::retire_diagnostics::Step::RecordsScanned {
+            read: scanned.read + tally.read,
+            reused: scanned.reused + tally.reused,
+        });
         Ok(Host {
             sessions,
             streams,
@@ -3430,7 +3429,9 @@ impl Drop for RemoteCallsReported<'_> {
                 crate::event::EventKind::RemoteCalls,
                 crate::remote_calls::payload(&calls),
             );
-            crate::retire_diagnostics::note(&format!("calls-reported {}", self.identity));
+            crate::retire_diagnostics::note(crate::retire_diagnostics::Step::CallsReported(
+                self.identity,
+            ));
         }
         // Left only now, with that stream closed, so it was never the outermost record
         // on this thread. What the thread asked before this identity's turn is not this
