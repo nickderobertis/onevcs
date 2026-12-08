@@ -1573,6 +1573,51 @@ fn a_host_sweep_reads_each_retained_session_once_not_once_an_identity_and_each_i
     assert_eq!(total, asked.len() as u64, "{asked:?}");
 }
 
+/// The host's own account of what it was asked is what every count in this module is
+/// held to, so it has to stay one line a call when several processes ask at once.
+#[test]
+fn calls_made_to_the_host_at_once_are_each_logged_as_their_own_whole_line() {
+    let fleet = Fleet::new(&["alpha"]);
+    let alpha = fleet.repo("alpha");
+    fleet.worked(alpha, BRANCH, "alpha.txt");
+    fleet.publish(alpha, BRANCH);
+    let world = &fleet.world;
+    let before = world.host_calls().len();
+    let timed_before = world.host_call_times().len();
+    let callers: Vec<_> = (0..40)
+        .map(|_| {
+            // llmlint: ignore[tests_mirror_real_usage] what is held here is the gh
+            // double's own log under concurrent callers, the instrument the journeys
+            // count with; onevcs asks it one call at a time per process, so only
+            // calling the double directly puts forty askers on it at once.
+            std::process::Command::new(world.path("bin/gh"))
+                .env("ONEVCS_FAKE_GH_STATE", world.path("gh-state"))
+                .args([
+                    "pr",
+                    "view",
+                    "1",
+                    "--repo",
+                    &alpha.slug(),
+                    "--json",
+                    "state",
+                ])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .expect("the host request starts")
+        })
+        .collect();
+    for mut caller in callers {
+        assert!(caller.wait().expect("the host request ends").success());
+    }
+    let call = format!("pr view 1 --repo {} --json state", alpha.slug());
+    let logged = &world.host_calls()[before..];
+    assert_eq!(logged.len(), 40, "{logged:?}");
+    assert!(logged.iter().all(|line| *line == call), "{logged:?}");
+    let timed = &world.host_call_times()[timed_before..];
+    assert_eq!(timed.len(), 40, "{timed:?}");
+    assert!(timed.iter().all(|(_, line)| *line == call), "{timed:?}");
+}
+
 /// Several drivers sweeping one host at once, each its own process, with the reuse
 /// window shut so every one of them asks the host inside each identity's turn.
 #[test]
