@@ -356,7 +356,7 @@ fn held_to_the_ledger(world: &World, after: &str) {
 }
 
 #[test]
-fn every_verb_that_records_what_it_did_reports_what_it_asked_and_no_call_is_reported_twice() {
+fn a_draft_published_described_lifted_closed_and_swept_reports_what_each_command_asked_once() {
     let hosted = Hosted::new(REVIEWED);
     let world = &hosted.world;
     world.host_checks(&[green()]);
@@ -464,4 +464,107 @@ fn a_reply_posted_to_a_reviewer_reports_the_read_before_it_and_the_post() {
     assert_eq!(total, asked(&world, 0));
     // The read that looks for an earlier reply is GraphQL, and the post is REST.
     assert!(total["graphql"] >= 1 && total["rest"] >= 1, "{total:?}");
+}
+
+#[test]
+fn a_library_read_that_records_no_event_leaves_its_calls_to_the_next_operation_on_its_thread() {
+    let hosted = Hosted::new(REVIEWED);
+    let world = &hosted.world;
+    world.host_checks(&[green()]);
+    let token = hosted.change("feature/read", "feat: read, then written");
+    world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    held_to_the_ledger(world, "publish --draft");
+    inhabit(world);
+    let token = onevcs::SessionToken(token);
+
+    // Reading the session's change request asks the host and records nothing: there is
+    // no event for it to be reported beside, so nothing is reported yet.
+    let already = reported(world).len();
+    let before = world.host_calls().len();
+    let shown = onevcs::session_change(&Providers::real(), &token).expect("the read");
+    assert!(shown.is_some(), "the draft is there");
+    let read = world.host_calls().len() - before;
+    assert!(read > 0, "the read asked the host");
+    assert_eq!(reported(world).len(), already);
+
+    // The next operation this thread runs that does record — a description — reports
+    // the read's calls with its own, once: the streams and the ledger agree again.
+    onevcs::describe_change(
+        &Providers::real(),
+        &token,
+        &onevcs::ChangeDescription {
+            title: None,
+            body: "What was done.\n".to_owned(),
+            term_scope: Default::default(),
+        },
+    )
+    .expect("the description");
+    let events = reported(world);
+    assert_eq!(events.len(), already + 1, "{events:?}");
+    let carried = summed([events.last().expect("the description's")]);
+    assert_eq!(
+        carried.values().sum::<u64>(),
+        (world.host_calls().len() - before) as u64,
+        "the read's {read} and the description's own"
+    );
+    held_to_the_ledger(world, "describe_change");
+}
+
+#[test]
+fn a_sweep_whose_stream_cannot_be_written_still_decides_and_misreports_nothing() {
+    let hosted = Hosted::new(REVIEWED);
+    let world = &hosted.world;
+    world.host_checks(&[green()]);
+    let token = hosted.change("feature/unreported", "feat: swept without an account");
+    world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    let streams_before = streams(world);
+    let already = summed(&reported(world));
+    // Where the host's stream for these passes would be written there is a directory.
+    let blocked = world.home().join("streams/finished-branches.ndjson");
+    std::fs::create_dir_all(&blocked).expect("something in the stream's place");
+
+    let before = world.host_calls().len();
+    let swept = world
+        .onevcs()
+        .env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", "0")
+        .args(["retire-finished", "--repo", "hosted", "--json"])
+        .output()
+        .expect("the binary runs");
+    // The pass decided the branch exactly as it would have: its account is best effort.
+    assert!(
+        swept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&swept.stderr)
+    );
+    let report: Value = serde_json::from_slice(&swept.stdout).expect("a report");
+    assert_eq!(report["examined"][0]["outcome"], "kept", "{report}");
+    assert!(world.host_calls().len() > before, "it asked the host");
+    // What it could not write it wrote nowhere else: no other stream gained an event.
+    std::fs::remove_dir(&blocked).expect("the directory goes");
+    assert_eq!(streams(world), streams_before);
+    assert_eq!(summed(&reported(world)), already);
+
+    // With the stream writable again, the next sweep reports its own calls and no more.
+    let before = world.host_calls().len();
+    world
+        .onevcs()
+        .env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", "0")
+        .args(["retire-finished", "--repo", "hosted", "--json"])
+        .assert()
+        .success();
+    let own = summed(&world.events_of("finished-branches", "remote-calls"));
+    assert_eq!(own, asked(world, before));
 }
