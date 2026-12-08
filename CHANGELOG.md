@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.0](https://github.com/nickderobertis/onevcs/compare/v0.72.0...v0.73.0) - 2026-12-08
+
+### Added
+
+- skip settled retirement reads and observe remote invocations ([#756](https://github.com/nickderobertis/onevcs/pull/756))
+
 ## [0.72.0](https://github.com/nickderobertis/onevcs/compare/v0.71.2...v0.72.0) - 2026-12-08
 
 ### Added
