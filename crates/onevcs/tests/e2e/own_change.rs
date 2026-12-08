@@ -1376,6 +1376,10 @@ struct Step {
     pid: u64,
     word: String,
     identity: String,
+    /// Read only by the journeys that count a pass's own work, which are Linux's: they
+    /// tell one pass from another through `/proc`. A field no journey of a platform
+    /// reads is dead code there, and this build treats dead code as an error.
+    #[cfg(target_os = "linux")]
     line: Value,
 }
 
@@ -1392,6 +1396,7 @@ fn steps(file: &Path) -> Vec<Step> {
                 pid: line["pid"].as_u64().expect("a pid"),
                 identity: line["identity"].as_str().unwrap_or_default().to_owned(),
                 word,
+                #[cfg(target_os = "linux")]
                 line,
             }
         })
