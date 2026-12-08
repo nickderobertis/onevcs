@@ -2365,16 +2365,16 @@ impl<'a> Census<'a> {
         };
         heard.merged = match replies {
             Some(replied) if matches!(replied.merged, Reply::Answered(_)) => replied.merged.clone(),
-            _ => match {
+            _ => {
                 asked.set(true);
-                host.merged_head(&change)
-            } {
-                Ok(merged) => Reply::Answered(merged),
-                Err(said) => {
-                    failed(said);
-                    Reply::Failed
+                match host.merged_head(&change) {
+                    Ok(merged) => Reply::Answered(merged),
+                    Err(said) => {
+                        failed(said);
+                        Reply::Failed
+                    }
                 }
-            },
+            }
         };
         match &heard.merged {
             Reply::Answered(Some(merged)) => {
@@ -2420,21 +2420,21 @@ impl<'a> Census<'a> {
         }
         heard.open = match replies {
             Some(replied) if matches!(replied.open, Reply::Answered(_)) => replied.open.clone(),
-            _ => match {
+            _ => {
                 asked.set(true);
-                host.find_changes(branch, target)
-            } {
-                Ok(open) => {
-                    Reply::Answered(match open.iter().any(|found| found.url == opened.url) {
-                        true => ChangeState::Open,
-                        false => ChangeState::NotOpen,
-                    })
+                match host.find_changes(branch, target) {
+                    Ok(open) => {
+                        Reply::Answered(match open.iter().any(|found| found.url == opened.url) {
+                            true => ChangeState::Open,
+                            false => ChangeState::NotOpen,
+                        })
+                    }
+                    Err(said) => {
+                        failed(said);
+                        Reply::Failed
+                    }
                 }
-                Err(said) => {
-                    failed(said);
-                    Reply::Failed
-                }
-            },
+            }
         };
         let open = match heard.open {
             Reply::Answered(ChangeState::Open) => Ok(Some(KeepReason::OpenChangeRequest)),
