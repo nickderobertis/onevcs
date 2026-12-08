@@ -126,7 +126,9 @@ fn find<'a>(read: &'a Value, id: &str) -> &'a Value {
 }
 
 /// The events on the stream a change request named by URL records on — there is one
-/// such stream in a world that names one change request.
+/// such stream in a world that names one change request. What each command asked of the
+/// host, its `remote-calls`, is left out: `remote_calls.rs` holds those to the host's
+/// ledger, and these journeys are about what was read and posted.
 fn change_events(world: &World) -> Vec<Value> {
     let stream = std::fs::read_dir(world.home().join("streams"))
         .expect("a stream was written")
@@ -139,7 +141,11 @@ fn change_events(world: &World) -> Vec<Value> {
         })
         .find(|name| name.starts_with("change-"))
         .expect("the change request's own stream");
-    world.events(stream.trim_end_matches(".ndjson"))
+    world
+        .events(stream.trim_end_matches(".ndjson"))
+        .into_iter()
+        .filter(|event| event["kind"] != "remote-calls")
+        .collect()
 }
 
 /// What one `gh` call was, with its arguments' values left out: the command, the

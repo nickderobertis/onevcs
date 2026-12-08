@@ -7551,13 +7551,20 @@ not answer counts exactly as one it answered. A call that could not be started a
 the client is not installed — is not one. No argument, credential or response is
 recorded.
 
-**Where it is recorded.**
+**Where it is recorded: on the stream the operation writes its other events to.**
 
+- **Every operation that records events** — a publication, a session's close, a change
+  request read or moved, a review read or a reply, a landing by branch, a release read —
+  records one `remote-calls` as the last event of the stream it wrote, however it ended:
+  a refusal and a failure report what they spent. Where an operation writes several
+  streams, one inside another — a landing's, a release baseline's — the calls are reported
+  once, on the stream that was open around the others. An operation that called nothing
+  records none, and one that records no event at all reports nothing of its own: its
+  calls are carried by the next event stream written on its thread.
 - **A prepared invocation** — `publish_branch_in_operation`, `recover_in_operation`,
-  `integrate_in_operation` — records it as its last event, on the invocation's own stream
-  and the stream it mirrors, read through `OperationEvents` like every other event of that
-  invocation, however the invocation ended: a refusal and a failure report what they
-  spent. An invocation that made no call records none.
+  `integrate_in_operation` — is such an operation, so its `remote-calls` is mirrored into
+  the invocation like every other event and read through `OperationEvents`, as its last
+  event.
 - **A finished-branches pass** — `retire_finished`, `onevcs retire-finished`, `onevcs
   sweep`'s `finished-branches` family and the pass a `session close` runs — records one
   per identity it examined and made a call about, on the host's one stream for those
@@ -7566,13 +7573,15 @@ recorded.
   identity the calls were about, and `pid`, the process that made them, as a decimal
   string. A pass that asked the host nothing about an identity records nothing for it.
   The event is written after that identity's exclusive turn is given back, never inside
-  it.
+  it, and the calls it reports are not reported again by the operation the pass ran
+  inside.
 
 **A consumer sums.** Several events may describe one piece of work — a pass over several
-identities, a pass several processes ran, an invocation and the pass its close ran — and
-no event restates another's calls, so the total for any selection is the sum of `calls`
-over the events selected, label by label. A consumer attributing a pass to itself keeps
-the events whose `pid` is its own, read from where its cursor stood before the pass.
+identities, a pass several processes ran, a session's publication and the pass its close
+ran — and no event restates another's calls, so the total for any selection is the sum of
+`calls` over the events selected, label by label. A consumer attributing a pass to itself
+keeps the events whose `pid` is its own, read from where its cursor stood before the
+pass.
 
 The addition widens the exhaustive `EventKind` enum, so it is a pre-1.0 minor release
 (`feat!`). A build that predates the kind reads a stream carrying it as it reads any kind

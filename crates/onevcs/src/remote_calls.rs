@@ -4,8 +4,7 @@
 //! A consumer that shares one provider allowance across many processes has to know what
 //! each operation spent, and nothing an operation answers says so. So every call this
 //! crate's implementations start is counted on the thread that starts it, and whatever
-//! records an operation's events takes a [`Mark`] as the operation begins and reports
-//! what was counted since — [`Mark::take`] — as it ends.
+//! records an operation's events reports what was counted as that record ends.
 //!
 //! **The label is the implementation's, and this layer gives it no meaning.** Each
 //! implementation declares the labels of the calls it makes beside its own transport —
@@ -17,11 +16,14 @@
 //! provider refused or failed counts like one it answered. No argument, credential or
 //! payload is kept.
 //!
-//! The tally is its thread's own, so two operations on two threads of one process never
-//! see each other's calls. And a call is reported once: an operation that reports its
-//! calls [takes](Mark::take) them, so one running inside another — the pass over finished
-//! branches a landing's close runs — leaves the outer operation only the calls that were
-//! the outer one's own.
+//! **A call is reported once, by the outermost record open on its thread.** An
+//! operation often opens the stream it records on only after the reads it records, and
+//! opens others inside itself — a landing's, a lock's — so a record reports as it ends
+//! only where no other is still open around it ([`leave`]), and then reports every call
+//! the thread has started that nothing reported yet. The one narrower report is a pass
+//! over finished branches, which [takes](Mark::take) exactly the calls it made about one
+//! identity and leaves the rest to whatever is open around it. The tally is its thread's
+//! own, so two operations on two threads of one process never see each other's calls.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -29,6 +31,37 @@ use std::collections::BTreeMap;
 thread_local! {
     /// Every call this thread has started that nothing has reported yet, by label.
     static STARTED: RefCell<BTreeMap<&'static str, u64>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+thread_local! {
+    /// How many records are open on this thread, one inside another.
+    static OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A record that may come to report this thread's calls was opened.
+pub(crate) fn enter() {
+    OPEN.with(|open| open.set(open.get() + 1));
+}
+
+/// A record [entered](enter) on this thread ended. Where no other is still open around
+/// it, answers every call the thread has started that nothing has reported, by label —
+/// taken, so nothing answers them again — and `None` where there are none, or where an
+/// outer record is still open to report them.
+pub(crate) fn leave() -> Option<BTreeMap<&'static str, u64>> {
+    let outermost = OPEN.with(|open| {
+        // A record ended on a thread other than the one that opened it leaves this
+        // thread's count where it was, never below nothing.
+        open.set(open.get().saturating_sub(1));
+        open.get() == 0
+    });
+    let calls = outermost.then(|| Mark(BTreeMap::new()).take())?;
+    (!calls.is_empty()).then_some(calls)
+}
+
+/// A record [entered](enter) on this thread ended and reports nothing of its own
+/// accord: whatever the thread has started and nothing has reported stays counted.
+pub(crate) fn leave_unreported() {
+    OPEN.with(|open| open.set(open.get().saturating_sub(1)));
 }
 
 /// Count one call labelled `label`, started on the calling thread.

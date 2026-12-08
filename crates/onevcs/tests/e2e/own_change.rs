@@ -1333,3 +1333,401 @@ fn a_labelled_foreign_opening_cannot_hide_an_earlier_own_change_request() {
     assert!(events(&fleet.world, "branch-retired").is_empty());
     assert!(landings(&fleet.world).is_empty());
 }
+
+/// A fleet whose every repository has one branch, worked in a session that then closed
+/// and published by name, its change request left open as a draft. Answers each
+/// repository's closed session, in the fleet's order.
+fn published_fleet(names: &[&'static str], branch: &str) -> (Fleet, Vec<String>) {
+    let fleet = Fleet::new(names);
+    let sessions = fleet
+        .repos
+        .iter()
+        .map(|repo| {
+            let token = fleet.worked(repo, branch, &format!("{}.txt", repo.name));
+            fleet.publish(repo, branch);
+            token
+        })
+        .collect();
+    (fleet, sessions)
+}
+
+/// The steps a pass noted in `file`, in the order they were noted: the process, the
+/// step's word, and what it was about.
+fn steps(file: &Path) -> Vec<(u64, String, String)> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let noted: Value = serde_json::from_str(line).expect("one JSON step a line");
+            let step = noted["step"].as_str().expect("a step").to_owned();
+            let (word, about) = step.split_once(' ').unwrap_or((&step, ""));
+            (
+                noted["pid"].as_u64().expect("a pid"),
+                word.to_owned(),
+                about.to_owned(),
+            )
+        })
+        .collect()
+}
+
+/// The engine's idle sweep, as it runs it: one `retire_finished` per identity, in one
+/// process, each told the branches of that identity its caller is still working on.
+///
+/// In process because that is the surface the engine links, and the only way to make
+/// several passes in one process. Linux only: what is counted is the kernel's own
+/// account of every open of each session record.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_host_sweep_reads_each_retained_session_once_not_once_an_identity_and_each_identitys_own_protection_holds(
+) {
+    use crate::listings::Listings;
+    use onevcs::{BranchRef, Providers, RetirePass, Scope};
+
+    const WORK: &str = "feature/landed";
+    let (fleet, sessions) = published_fleet(&["alpha", "beta", "gamma"], WORK);
+    let world = &fleet.world;
+    // Every change request merged on the host after its publication stopped watching:
+    // each branch is one the pass would retire.
+    for repo in &fleet.repos {
+        fleet.merges(repo, 1, WORK);
+    }
+    // alpha's is one its caller names as still being worked on, and beta's is one a
+    // later session has taken up again, with a process working in its worktree. gamma's
+    // is nobody's.
+    let taken_up = world
+        .onevcs()
+        .args(["session", "open", "beta", "--branch", WORK, "--pool", "0"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let worker = crate::lifecycle::orphan_working_in(&worktree_of(&taken_up));
+
+    crate::honesty::inhabit(world);
+    let noted = world.path("retirement-steps");
+    std::env::set_var("ONEVCS_RETIREMENT_DIAGNOSTICS", &noted);
+    // A record written this instant is read again rather than remembered, so the sweep
+    // starts once every record has stood for the two seconds that takes.
+    std::thread::sleep(std::time::Duration::from_millis(2200));
+    let records: Vec<Listings> = sessions
+        .iter()
+        .map(|token| Listings::opens_of(&world.home().join(format!("sessions/{token}.json"))))
+        .collect();
+
+    let before = world.host_calls().len();
+    let mut opens: Vec<Vec<usize>> = Vec::new();
+    let mut examined: Vec<Value> = Vec::new();
+    for repo in &fleet.repos {
+        let exclude = match repo.name {
+            "alpha" => vec![BranchRef {
+                identity: repo.key(),
+                branch: WORK.to_owned(),
+            }],
+            _ => Vec::new(),
+        };
+        let report = onevcs::retire_finished(
+            &Providers::real(),
+            &RetirePass {
+                scope: Scope::Repo(repo.key()),
+                exclude,
+                dry_run: false,
+            },
+        )
+        .expect("the identity's pass");
+        let entry = report
+            .examined
+            .iter()
+            .map(|entry| serde_json::to_value(entry).expect("an entry"))
+            .find(|entry| entry["branch"] == WORK)
+            .unwrap_or_else(|| panic!("{}'s pass examined its branch", repo.name));
+        assert_eq!(entry["identity"], repo.key().as_str(), "{entry}");
+        examined.push(entry);
+        opens.push(records.iter().map(Listings::taken).collect());
+    }
+    crate::lifecycle::stop_orphan(worker);
+
+    // The first identity's pass read every identity's record once: the listing a pass
+    // classifies against is the whole host's.
+    for (other, count) in opens[0].iter().enumerate().skip(1) {
+        assert_eq!(
+            *count, 1,
+            "{}'s record, by alpha's pass",
+            fleet.repos[other].name
+        );
+    }
+    assert!(opens[0][0] >= 1, "{opens:?}");
+    // No later identity's pass opened another identity's record again: three
+    // identities are one read of each record, where they were three.
+    for (pass, counts) in opens.iter().enumerate().skip(1) {
+        for (record, count) in counts.iter().enumerate() {
+            if record != pass {
+                assert_eq!(
+                    *count, 0,
+                    "{}'s record was read again by {}'s pass: {opens:?}",
+                    fleet.repos[record].name, fleet.repos[pass].name
+                );
+            }
+        }
+    }
+    // …and the passes say the same of themselves: the first read every record and
+    // reused none, the later ones reused what had not changed.
+    let scans: Vec<(u64, u64)> = steps(&noted)
+        .into_iter()
+        .filter(|(_, word, _)| word == "records-scanned")
+        .map(|(_, _, counts)| {
+            let count = |key: &str| {
+                counts
+                    .split_whitespace()
+                    .find_map(|pair| pair.strip_prefix(key)?.parse().ok())
+                    .unwrap_or_else(|| panic!("{key} in {counts:?}"))
+            };
+            (count("read="), count("reused="))
+        })
+        .collect();
+    assert_eq!(scans.len(), 3, "one scan a pass: {scans:?}");
+    assert_eq!(scans[0].1, 0, "{scans:?}");
+    assert!(
+        scans[0].0 >= 6,
+        "three records and their streams: {scans:?}"
+    );
+    for later in &scans[1..] {
+        assert!(later.1 >= 3 && later.0 < scans[0].0, "{scans:?}");
+    }
+
+    // Each identity's own protection still decided its own branch, against that whole
+    // listing: the one its caller named was excluded…
+    assert_eq!(examined[0]["outcome"], "kept", "{}", examined[0]);
+    assert_eq!(examined[0]["reason"], "excluded", "{}", examined[0]);
+    // …the one somebody is working in was kept for them…
+    assert_eq!(examined[1]["outcome"], "kept", "{}", examined[1]);
+    assert_eq!(
+        examined[1]["reason"], "held-by-live-session",
+        "{}",
+        examined[1]
+    );
+    for protected in ["alpha", "beta"] {
+        assert!(
+            !fleet.copies(fleet.repo(protected), WORK).is_empty(),
+            "{protected}'s work was deleted"
+        );
+    }
+    // …and the one nobody protects was retired, every copy of it, the origin's too.
+    assert_eq!(examined[2]["outcome"], "retired", "{}", examined[2]);
+    assert_eq!(
+        examined[2]["proof"]["kind"], "merged-change-request",
+        "{}",
+        examined[2]
+    );
+    assert_eq!(fleet.copies(fleet.repo("gamma"), WORK), Vec::new());
+
+    // What each pass asked of the host is on the host's stream for these passes, under
+    // the identity it was about and this very process: summed, it is every call made.
+    let reported = world.events_of("finished-branches", "remote-calls");
+    assert!(!reported.is_empty());
+    let mut total = 0;
+    for event in &reported {
+        assert_eq!(
+            event["labels"]["pid"],
+            std::process::id().to_string().as_str(),
+            "{event}"
+        );
+        assert_eq!(
+            event["labels"]["identity"],
+            fleet.repo("gamma").key().as_str(),
+            "{event}"
+        );
+        total += event["payload"]["calls"]
+            .as_object()
+            .expect("calls")
+            .values()
+            .map(|count| count.as_u64().expect("a count"))
+            .sum::<u64>();
+    }
+    let asked = &world.host_calls()[before..];
+    // Only gamma's: an exclusion and a live holder decide before the host is asked.
+    assert!(!asked.is_empty(), "gamma's merge was asked about");
+    assert_eq!(total, asked.len() as u64, "{asked:?}");
+}
+
+/// Several drivers sweeping one host at once, each its own process, with the reuse
+/// window shut so every one of them asks the host inside each identity's turn.
+#[test]
+fn nothing_is_scanned_or_reported_inside_an_identitys_exclusive_turn_and_two_drivers_never_hold_one_together(
+) {
+    let (fleet, _sessions) = published_fleet(&["alpha", "beta"], "feature/open");
+    let world = &fleet.world;
+    let noted = world.path("retirement-steps");
+    let before = world.host_calls().len();
+    let drivers: Vec<_> = (0..3)
+        .map(|_| {
+            world
+                .onevcs_std()
+                .env("ONEVCS_RETIREMENT_DIAGNOSTICS", &noted)
+                .env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", "0")
+                .args(["retire-finished", "--json"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("a driver's sweep starts")
+        })
+        .collect();
+    for driver in drivers {
+        let output = driver.wait_with_output().expect("the sweep ends");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let steps = steps(&noted);
+    let pids: BTreeSet<u64> = steps.iter().map(|(pid, _, _)| *pid).collect();
+    assert_eq!(pids.len(), 3, "three drivers: {steps:?}");
+
+    for pid in &pids {
+        let own: Vec<(&str, &str)> = steps
+            .iter()
+            .filter(|(by, _, _)| by == pid)
+            .map(|(_, word, about)| (word.as_str(), about.as_str()))
+            .collect();
+        // The host's records are scanned once, before any identity's turn is taken…
+        assert_eq!(own[0].0, "records-scanned", "{own:?}");
+        assert_eq!(
+            own.iter()
+                .filter(|(word, _)| *word == "records-scanned")
+                .count(),
+            1,
+            "{own:?}"
+        );
+        // …each identity's turn is taken exactly once, as it always was…
+        let taken: Vec<&str> = own
+            .iter()
+            .filter(|(word, _)| *word == "turn-taken")
+            .map(|(_, identity)| *identity)
+            .collect();
+        assert_eq!(
+            taken,
+            vec!["github.com/acme-corp/alpha", "github.com/acme-corp/beta"],
+            "{own:?}"
+        );
+        // …and inside one, the pass does nothing but classify: it asks the host, and
+        // neither scans a record nor writes its account of what it asked.
+        let mut held: Option<&str> = None;
+        let mut asked_in_turn = 0;
+        for (index, (word, about)) in own.iter().enumerate() {
+            match (*word, held) {
+                ("turn-taken", None) => held = Some(about),
+                ("turn-releasing", Some(identity)) => {
+                    assert_eq!(*about, identity, "{own:?}");
+                    assert_eq!(own[index + 1], ("turn-released", identity), "{own:?}");
+                    held = None;
+                }
+                ("host-asked" | "answer-reused", Some(_)) => asked_in_turn += 1,
+                ("turn-released", None) => {}
+                // Written once the turn is back, about the identity it was held for.
+                ("calls-reported", None) => {
+                    assert_eq!(own[index - 1], ("turn-released", *about), "{own:?}")
+                }
+                ("records-scanned", None) => {}
+                unexpected => panic!("{unexpected:?} at {index} of {own:?}"),
+            }
+        }
+        assert_eq!(held, None, "{own:?}");
+        assert_eq!(asked_in_turn, 2, "one branch an identity: {own:?}");
+        assert_eq!(
+            own.iter()
+                .filter(|(word, _)| *word == "calls-reported")
+                .count(),
+            2,
+            "it asked about both identities, and said so for each: {own:?}"
+        );
+    }
+
+    // The turn is exclusive: from one driver taking an identity's to its giving it up,
+    // no other driver takes that identity's.
+    for identity in ["github.com/acme-corp/alpha", "github.com/acme-corp/beta"] {
+        let mut holder: Option<u64> = None;
+        for (pid, word, about) in &steps {
+            if about != identity {
+                continue;
+            }
+            match word.as_str() {
+                "turn-taken" => {
+                    assert_eq!(holder, None, "{pid} took {identity} while it was held");
+                    holder = Some(*pid);
+                }
+                "turn-releasing" => {
+                    assert_eq!(holder, Some(*pid), "{identity}: {steps:?}");
+                    holder = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // What the three drivers report, summed over the host's stream for these passes, is
+    // every call the host was asked to make by them — each under its own process.
+    let reported = world.events_of("finished-branches", "remote-calls");
+    let by: BTreeSet<String> = reported
+        .iter()
+        .map(|event| event["labels"]["pid"].as_str().expect("a pid").to_owned())
+        .collect();
+    assert_eq!(
+        by,
+        pids.iter()
+            .map(u64::to_string)
+            .collect::<BTreeSet<String>>()
+    );
+    assert_eq!(reported.len(), 6, "a driver and an identity each");
+    let pass_calls: u64 = reported
+        .iter()
+        .flat_map(|event| {
+            event["payload"]["calls"]
+                .as_object()
+                .expect("calls")
+                .values()
+        })
+        .map(|count| count.as_u64().expect("a count"))
+        .sum();
+    let asked = world.host_calls().len() - before;
+    assert_eq!(
+        pass_calls,
+        asked as u64,
+        "{:?}",
+        &world.host_calls()[before..]
+    );
+
+    // `onevcs sweep`'s finished-branches family is the same pass, and says what it
+    // asked the same way: two more events, counting exactly the calls the sweep made.
+    let before = world.host_calls().len();
+    let swept = world
+        .onevcs()
+        .env("ONEVCS_HOST_ANSWER_REUSE_SECONDS", "0")
+        .args(["sweep", "--min-age-hours", "0", "--format", "json"])
+        .output()
+        .expect("the binary runs");
+    assert!(
+        swept.status.success(),
+        "{}",
+        String::from_utf8_lossy(&swept.stderr)
+    );
+    let after = world.events_of("finished-branches", "remote-calls");
+    let sweeps: u64 = after[reported.len()..]
+        .iter()
+        .flat_map(|event| {
+            event["payload"]["calls"]
+                .as_object()
+                .expect("calls")
+                .values()
+        })
+        .map(|count| count.as_u64().expect("a count"))
+        .sum();
+    assert_eq!(after.len(), reported.len() + 2, "{after:?}");
+    assert!(sweeps > 0);
+    assert_eq!(
+        sweeps,
+        (world.host_calls().len() - before) as u64,
+        "{:?}",
+        &world.host_calls()[before..]
+    );
+}

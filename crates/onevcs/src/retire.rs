@@ -1130,6 +1130,9 @@ impl Copies {
 
 /// Everything one identity's classifications read, read once.
 pub(crate) struct Census<'a> {
+    /// Says that the turn below is about to be given back — declared before it, so
+    /// dropped before it, while the turn is still held.
+    _turn_ending: Option<TurnEnding>,
     /// Keep the places below stable until their last classification is read.
     _reads: crate::checkout_reads::Turn,
     /// Says, once the turn above is given back, that it was — declared after it, so
@@ -1174,12 +1177,22 @@ pub(crate) struct Census<'a> {
     late_merges: std::cell::RefCell<BTreeSet<String>>,
 }
 
+/// An identity's exclusive turn, for the diagnostics to say it is about to be given
+/// back: everything noted before this was noted while the turn was held.
+struct TurnEnding(String);
+
+impl Drop for TurnEnding {
+    fn drop(&mut self) {
+        crate::retire_diagnostics::note(&format!("turn-releasing {}", self.0));
+    }
+}
+
 /// An identity's exclusive turn, for the diagnostics to say when it was given back.
-struct TurnNoted;
+struct TurnNoted(String);
 
 impl Drop for TurnNoted {
     fn drop(&mut self) {
-        crate::retire_diagnostics::note("turn-released");
+        crate::retire_diagnostics::note(&format!("turn-released {}", self.0));
     }
 }
 
@@ -1263,9 +1276,10 @@ impl<'a> Census<'a> {
             Reach::Offline | Reach::Remote => crate::checkout_reads::identity(identity)?,
         };
         let _turn_noted = (reach == Reach::Fetch).then(|| {
-            crate::retire_diagnostics::note("turn-taken");
-            TurnNoted
+            crate::retire_diagnostics::note(&format!("turn-taken {identity}"));
+            TurnNoted(identity.to_owned())
         });
+        let _turn_ending = (reach == Reach::Fetch).then(|| TurnEnding(identity.to_owned()));
         let mut places: Vec<Place> = vec![Place {
             kind: BranchHolderKind::Checkout,
             repo: publication.clone(),
@@ -1326,6 +1340,7 @@ impl<'a> Census<'a> {
         }
         Ok(Census {
             _reads,
+            _turn_ending,
             _turn_noted,
             late_merges: std::cell::RefCell::default(),
             registry,
@@ -3390,6 +3405,9 @@ struct RemoteCallsReported<'a> {
 
 impl<'a> RemoteCallsReported<'a> {
     fn over(identity: &'a str) -> Self {
+        // A record of its own on this thread, so a stream opened and closed inside the
+        // pass — a late merge's — is never the outermost and reports none of its calls.
+        crate::remote_calls::enter();
         Self {
             identity,
             mark: crate::remote_calls::Mark::now(),
@@ -3400,20 +3418,24 @@ impl<'a> RemoteCallsReported<'a> {
 impl Drop for RemoteCallsReported<'_> {
     fn drop(&mut self) {
         let calls = self.mark.take();
-        if calls.is_empty() {
-            return;
-        }
         // Best effort, as every record of what a command did is: a pass that retired
         // what it should have is not undone by its account failing to be written.
-        if let Ok(mut stream) = crate::stream::Stream::open(PASS_STREAM) {
+        let stream = (!calls.is_empty())
+            .then(|| crate::stream::Stream::open(PASS_STREAM).ok())
+            .flatten();
+        if let Some(mut stream) = stream {
             stream.label("identity", self.identity);
             stream.label("pid", &std::process::id().to_string());
             stream.emit(
                 crate::event::EventKind::RemoteCalls,
                 crate::remote_calls::payload(&calls),
             );
-            crate::retire_diagnostics::note("calls-reported");
+            crate::retire_diagnostics::note(&format!("calls-reported {}", self.identity));
         }
+        // Left only now, with that stream closed, so it was never the outermost record
+        // on this thread. What the thread asked before this identity's turn is not this
+        // pass's to report: it stays counted for the next record that ends here.
+        crate::remote_calls::leave_unreported();
     }
 }
 

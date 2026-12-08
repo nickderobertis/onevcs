@@ -477,3 +477,8 @@ mod sealed;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod settled_reads;
+// Unix only: the host whose calls these journeys count is the same substituted `gh` as
+// `host.rs`, over real origins, sessions and streams. Its header carries the reason.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod remote_calls;

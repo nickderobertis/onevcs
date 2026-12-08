@@ -59,22 +59,22 @@ pub struct Stream {
     /// to, once one has been recorded — see [`Stream::emit_gate_run`].
     attempt: Option<u32>,
     operation: Option<Emitter>,
-    /// What this thread had asked of a remote host when this stream was opened, for the
-    /// `remote-calls` it reports as it ends. A sibling carries none: it is a second
-    /// writer of a stream whose first already answers for the operation.
-    calls: Option<crate::remote_calls::Mark>,
+    /// Whether this stream is one of the records open on its thread, and so reports the
+    /// remote calls its thread made as it ends where it is the outermost of them. A
+    /// sibling is not: it is a second writer of a stream whose first already is.
+    recording: bool,
 }
 
 impl Drop for Stream {
-    /// Report the remote calls made while this stream was the record of an operation,
-    /// as that record ends — however it ends, a refusal and an unwind included — and
-    /// nothing where there were none.
+    /// Report the remote calls this thread made and nothing has reported, as the record
+    /// of an operation ends — however it ends, a refusal and an unwind included — and
+    /// nothing where there were none or where the operation's own record is still open
+    /// around this one.
     fn drop(&mut self) {
-        let Some(mark) = self.calls.take() else {
+        if !std::mem::take(&mut self.recording) {
             return;
-        };
-        let calls = mark.take();
-        if !calls.is_empty() {
+        }
+        if let Some(calls) = crate::remote_calls::leave() {
             self.emit(EventKind::RemoteCalls, crate::remote_calls::payload(&calls));
         }
     }
@@ -94,6 +94,7 @@ impl Stream {
             .extra
             .insert("session".to_owned(), Value::String(token.to_owned()));
         let emitter = emitter(token, &path, &labels);
+        crate::remote_calls::enter();
         Ok(Self {
             path,
             id: token.to_owned(),
@@ -101,7 +102,7 @@ impl Stream {
             emitter,
             attempt: None,
             operation: None,
-            calls: Some(crate::remote_calls::Mark::now()),
+            recording: true,
         })
     }
 
@@ -143,7 +144,7 @@ impl Stream {
                 .operation
                 .clone()
                 .map(|operation| operation.with_labels(self.labels.clone())),
-            calls: None,
+            recording: false,
         }
     }
 

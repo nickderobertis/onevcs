@@ -2583,7 +2583,7 @@ fn a_head_this_host_cannot_record_is_said_and_the_read_still_answers() {
         "{stderr}"
     );
     assert_eq!(
-        standings_events(world).len(),
+        kinds(&standings_events(world), "change-standings-read").len(),
         1,
         "the read itself is recorded"
     );
