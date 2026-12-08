@@ -59,6 +59,25 @@ pub struct Stream {
     /// to, once one has been recorded — see [`Stream::emit_gate_run`].
     attempt: Option<u32>,
     operation: Option<Emitter>,
+    /// What this thread had asked of a remote host when this stream was opened, for the
+    /// `remote-calls` it reports as it ends. A sibling carries none: it is a second
+    /// writer of a stream whose first already answers for the operation.
+    calls: Option<crate::remote_calls::Mark>,
+}
+
+impl Drop for Stream {
+    /// Report the remote calls made while this stream was the record of an operation,
+    /// as that record ends — however it ends, a refusal and an unwind included — and
+    /// nothing where there were none.
+    fn drop(&mut self) {
+        let Some(mark) = self.calls.take() else {
+            return;
+        };
+        let calls = mark.take();
+        if !calls.is_empty() {
+            self.emit(EventKind::RemoteCalls, crate::remote_calls::payload(&calls));
+        }
+    }
 }
 
 impl Stream {
@@ -82,6 +101,7 @@ impl Stream {
             emitter,
             attempt: None,
             operation: None,
+            calls: Some(crate::remote_calls::Mark::now()),
         })
     }
 
@@ -123,6 +143,7 @@ impl Stream {
                 .operation
                 .clone()
                 .map(|operation| operation.with_labels(self.labels.clone())),
+            calls: None,
         }
     }
 

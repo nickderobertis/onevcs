@@ -101,7 +101,9 @@ fn without_seq(event: Value) -> Value {
 
 /// The events two backends can be compared on.
 ///
-/// `fetch` is dropped, and it is the one exclusion: fetching is what the git
+/// `remote-calls` is dropped because it counts what an implementation asked of its
+/// provider, and a provider that is the host itself asks nothing of anybody: the
+/// contract says the testing providers record none. `fetch` is the other exclusion: fetching is what the git
 /// implementation does to a remote before it clones, and a provider with no remote
 /// does not perform one. Emitting it anyway — claiming an operation it did not do —
 /// is precisely the drift this gate exists to catch, so the honest thing is for the
@@ -109,7 +111,7 @@ fn without_seq(event: Value) -> Value {
 pub fn compared(events: &[Value]) -> Vec<Value> {
     events
         .iter()
-        .filter(|event| event["kind"] != "fetch")
+        .filter(|event| event["kind"] != "fetch" && event["kind"] != "remote-calls")
         .cloned()
         .collect()
 }

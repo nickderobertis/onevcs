@@ -96,6 +96,7 @@ pub fn significance(kind: EventKind, result: EmissionResult) -> Significance {
         | EventKind::BaseMerge
         | EventKind::MergeArmed
         | EventKind::PublicationResumed
-        | EventKind::HostWait => Significance::Progress,
+        | EventKind::HostWait
+        | EventKind::RemoteCalls => Significance::Progress,
     }
 }

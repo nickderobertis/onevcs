@@ -3348,6 +3348,9 @@ pub(crate) fn pass_over(
     // repository's objects is asked twice across every branch it examines.
     git::memoized(|| -> Result<()> {
         for identity in identities {
+            // Declared before the census, so dropped after it: what the pass asked of
+            // the host about this identity is reported once its turn is given back.
+            let _reported = RemoteCallsReported::over(&identity);
             let census = host.census(&identity, reach_for(request.dry_run))?;
             for branch in candidates(&census, &host)? {
                 let copies = census.copies(&branch, &ask);
@@ -3371,6 +3374,47 @@ pub(crate) fn pass_over(
     })?;
     verdicts.report();
     Ok(report)
+}
+
+/// The stream a pass over finished branches reports its remote calls on: one per
+/// host, under this fixed token, read like any other stream.
+pub(crate) const PASS_STREAM: &str = "finished-branches";
+
+/// Reports, when dropped, the remote calls this thread made about one identity since
+/// it was made — a `remote-calls` event on [`PASS_STREAM`], labelled with the identity
+/// and this process, and nothing where no call was made.
+struct RemoteCallsReported<'a> {
+    identity: &'a str,
+    mark: crate::remote_calls::Mark,
+}
+
+impl<'a> RemoteCallsReported<'a> {
+    fn over(identity: &'a str) -> Self {
+        Self {
+            identity,
+            mark: crate::remote_calls::Mark::now(),
+        }
+    }
+}
+
+impl Drop for RemoteCallsReported<'_> {
+    fn drop(&mut self) {
+        let calls = self.mark.take();
+        if calls.is_empty() {
+            return;
+        }
+        // Best effort, as every record of what a command did is: a pass that retired
+        // what it should have is not undone by its account failing to be written.
+        if let Ok(mut stream) = crate::stream::Stream::open(PASS_STREAM) {
+            stream.label("identity", self.identity);
+            stream.label("pid", &std::process::id().to_string());
+            stream.emit(
+                crate::event::EventKind::RemoteCalls,
+                crate::remote_calls::payload(&calls),
+            );
+            crate::retire_diagnostics::note("calls-reported");
+        }
+    }
 }
 
 /// The branches a pass examines for one identity: every local branch of a place it

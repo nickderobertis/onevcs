@@ -69,6 +69,12 @@ impl Estate {
     /// Open a session on `branch`, commit work only it carries, and publish it: the
     /// change request is opened and left open when the publication stops watching.
     fn opened(&self, branch: &str) -> Opened {
+        let (token, worktree) = self.begun(branch);
+        self.published(branch, token, worktree)
+    }
+
+    /// A session opened on `branch` with work only it carries committed, unpublished.
+    fn begun(&self, branch: &str) -> (String, PathBuf) {
         let world = self.world();
         let stdout = world
             .onevcs()
@@ -85,6 +91,13 @@ impl Estate {
             &format!("{branch}\n"),
             &format!("feat: {branch}"),
         );
+        (token, worktree)
+    }
+
+    /// Publish a session [`begun`](Self::begun) on `branch`, and say which change
+    /// request the host opened for it.
+    fn published(&self, branch: &str, token: String, worktree: PathBuf) -> Opened {
+        let world = self.world();
         world
             .onevcs()
             .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "1")
@@ -108,16 +121,18 @@ impl Estate {
         }
     }
 
-    /// Several branches opened side by side, as sessions of one identity are.
+    /// Several branches opened side by side, as sessions of one identity are, and
+    /// published one after another: the substituted host numbers a change request by
+    /// counting the ones it has, so two opened at the same instant would share a number.
     fn opened_all(&self, branches: &[String]) -> Vec<Opened> {
-        std::thread::scope(|scope| {
+        let begun: Vec<(String, PathBuf)> = std::thread::scope(|scope| {
             let opening: Vec<_> = branches
                 .chunks(branches.len().div_ceil(4).max(1))
                 .map(|chunk| {
                     scope.spawn(move || {
                         chunk
                             .iter()
-                            .map(|branch| self.opened(branch))
+                            .map(|branch| self.begun(branch))
                             .collect::<Vec<_>>()
                     })
                 })
@@ -126,7 +141,12 @@ impl Estate {
                 .into_iter()
                 .flat_map(|thread| thread.join().expect("the sessions open"))
                 .collect()
-        })
+        });
+        branches
+            .iter()
+            .zip(begun)
+            .map(|(branch, (token, worktree))| self.published(branch, token, worktree))
+            .collect()
     }
 
     /// Make the host unable to say whether `opened` merged, every time it is asked.
@@ -466,7 +486,11 @@ fn a_local_change_asks_again_at_once_and_a_merge_made_on_the_host_alone_retires_
     assert_eq!(world.events_of(&merging.token, "change-merged").len(), 1);
     // The other four are still open, still held, and were kept.
     for one in [pushed, committed, closed, retried] {
-        assert_eq!(entries[&one.branch]["reason"], "open-change-request");
+        assert_eq!(
+            entries[&one.branch]["reason"], "open-change-request",
+            "{}",
+            entries[&one.branch]
+        );
         assert!(!estate.holders(&one.branch).is_empty());
     }
 

@@ -18,7 +18,6 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use crate::error::{self, Error, Result};
-use crate::remote_observer::RemoteInvocationKind;
 use crate::rules::WaitSeconds;
 
 /// Names the program that stands in for `gh`.
@@ -117,9 +116,9 @@ pub fn attempt_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<Answer> {
 
 /// The labels this implementation gives the calls it makes, declared here once because
 /// every `gh` process this crate starts goes through [`output_with_env`].
-const REST: RemoteInvocationKind = RemoteInvocationKind::new("rest");
-const GRAPHQL: RemoteInvocationKind = RemoteInvocationKind::new("graphql");
-const OTHER: RemoteInvocationKind = RemoteInvocationKind::new("other");
+const REST: &str = "rest";
+const GRAPHQL: &str = "graphql";
+const OTHER: &str = "other";
 
 /// The `gh pr` subcommands `gh` answers through GitHub's GraphQL API.
 const GRAPHQL_CHANGE_VERBS: [&str; 10] = [
@@ -129,7 +128,7 @@ const GRAPHQL_CHANGE_VERBS: [&str; 10] = [
 /// Which of this implementation's labels the call `args` makes carries: `gh api graphql`
 /// and the `gh pr` verbs known to be GraphQL are `graphql`, every other `gh api` names a
 /// REST route, and a command whose API `gh` does not fix by its name is `other`.
-fn kind_of(args: &[&str]) -> RemoteInvocationKind {
+fn kind_of(args: &[&str]) -> &'static str {
     match args {
         ["api", rest @ ..] if rest.contains(&"graphql") => GRAPHQL,
         ["api", ..] => REST,
@@ -139,9 +138,8 @@ fn kind_of(args: &[&str]) -> RemoteInvocationKind {
 }
 
 /// Binary-preserving transport for artifact archives, and the one place a `gh` process
-/// is started: a process that started is reported to the calling thread's observer
-/// before its answer is read, so one that exits non-zero is counted and one that never
-/// started is not.
+/// is started: a process that started is counted on the calling thread before its answer
+/// is read, so one that exits non-zero is counted and one that never started is not.
 pub(crate) fn output_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output> {
     let started = Command::new(program())
         .args(args)
@@ -151,7 +149,7 @@ pub(crate) fn output_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<std
         .stderr(Stdio::piped())
         .spawn()
         .map_err(error::at("run", &program()))?;
-    crate::remote_observer::report(kind_of(args));
+    crate::remote_calls::count(kind_of(args));
     started
         .wait_with_output()
         .map_err(error::at("run", &program()))

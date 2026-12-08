@@ -131,6 +131,9 @@ pub enum EventKind {
     ChangeMerged,
     /// One local invocation reached its actual base, carrying base, commit and ordered branches.
     BaseArrived,
+    /// The calls an operation made to its remote host, counted by the label the host's
+    /// implementation gives each: `calls`, an object of label to count.
+    RemoteCalls,
     /// The change request entered the host's merge queue.
     MergeQueued,
     /// The merge the host had queued completed; carries the commit it landed at as
@@ -349,6 +352,7 @@ impl EventKind {
             EventKind::ChangeCheck => "change-check",
             EventKind::ChangeMerged => "change-merged",
             EventKind::BaseArrived => "base-arrived",
+            EventKind::RemoteCalls => "remote-calls",
             EventKind::MergeQueued => "merge-queued",
             EventKind::MergeCompleted => "merge-completed",
             EventKind::RecoveryAttested => "recovery-attested",
@@ -470,6 +474,8 @@ impl PhaseOf for Phase {
             // Reading what reviewers said and answering it is the change being ruled on.
             | EventKind::ReviewCommentsRead
             | EventKind::ReviewReplyPosted
+            // What an operation asked of the host a change is proposed and ruled on.
+            | EventKind::RemoteCalls
             // Where each change request under review stands, and the moves that keep a
             // stack of them true to the host — a base changed, a closed draft reopened, a
             // withdrawn one closed: the change being ruled on, as the host reads and

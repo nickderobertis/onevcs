@@ -2354,7 +2354,7 @@ fn a_reviewed_publication_stamps_its_own_branch_push_as_development_and_reads_by
             .collect();
     // Every kind the lifecycle adds is review too: the draft awaiting its checks,
     // their verdict, the gate run their watch was, and the draft kept for its user's
-    // review.
+    // review — and, last, what the publication asked of the host to do it.
     assert_eq!(
         reviewed,
         vec![
@@ -2362,7 +2362,8 @@ fn a_reviewed_publication_stamps_its_own_branch_push_as_development_and_reads_by
             onevcs::EventKind::ChangeDrafted,
             onevcs::EventKind::ChecksSettled,
             onevcs::EventKind::GateRun,
-            onevcs::EventKind::DraftKeptForReview
+            onevcs::EventKind::DraftKeptForReview,
+            onevcs::EventKind::RemoteCalls
         ]
     );
 

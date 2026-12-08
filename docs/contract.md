@@ -1224,6 +1224,7 @@ review       change-opened change-drafted draft-lifted change-described
              checks-settled gate-run:required-checks review-comments-read
              review-reply-posted change-standings-read change-retargeted
              change-reopened change-closed merge-armed publication-resumed host-wait
+             remote-calls
 release      release-probed release-acknowledged release-observed
 ```
 
@@ -3597,7 +3598,9 @@ it was derived under. A dry run records too: a record is a derivation, not an ac
   rules name.
 - Where the derivation asked the host about the branch's change request (`gh pr view`,
   `gh pr list`), what the host answered. A pass whose derivation would ask the host asks
-  it again, and a different answer is a changed input.
+  it again — or takes the answer the host gave within the last two hours, under "A host's
+  answer about a change request that can still change is reused for two hours" below —
+  and a different answer is a changed input.
 
 A record is one JSON document: the format, the writer, the key, and the verdict beside
 what reusing it has to ask again — where the derivation reached it (`early`, before the
@@ -3662,6 +3665,14 @@ live engine carries included, never reads it, and adopting this release migrates
 `compat/tests/verdicts.rs` holds the pinned 0.32.2 to operating over a state root holding
 records, and holds 0.13.0 — which already refuses a version 6 registry — to giving every
 answer, that refusal included, byte for byte as it gave it before a pass wrote them.
+
+**A merge the host reported is settled, and is never asked about again.** Where this
+host's own records hold the landing of the branch's change request with the head the host
+merged — written from the host's answer, by a publication or as a late merge — the
+derivation takes the merge from that record whether or not every copy is covered by it. A
+copy that went on past the merged head is left to the proofs, and kept, exactly as asking
+would have left it; a late merge is recorded once however many times a pass classifies
+its branch.
 
 **The origin is read in bulk.** A census that reaches the origin reads its branches once
 per identity with one `git ls-remote --heads origin`, and answers every origin tip and the
@@ -6869,7 +6880,7 @@ The producer classification table is exhaustive over current kinds:
 | base-merge | progress | Current decision records are merged, skipped or deferred; typed failures use the universal override below |
 | release-probed | progress | blocker for not-answered; released and no-release remain progress |
 | branch-retired | progress | blocker for incomplete retirement; successful retirement remains progress |
-| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, change-closed, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read | progress | Ordinary success or running |
+| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, change-closed, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read, remote-calls | progress | Ordinary success or running |
 
 Required check significance uses the watch's existing cached declaration, falling
 back to the host's per-check marking only when that declaration is unavailable.
@@ -7427,6 +7438,145 @@ present:
 
 A hook that ends itself with a signal does not end git: git reports it through its own
 exit status, so `signal` stays `null` and `exit_status` holds what git exited with.
+
+## Amendment: a host's answer about a change request that can still change is reused for two hours
+
+### A host's answer about a change request that can still change is reused for two hours
+
+A finished-branches pass — `retire_finished`, `onevcs retire-finished`, `onevcs sweep`'s
+`finished-branches` family and the pass a `session close` runs — asked the host about every
+branch whose change request was open, or closed without merging, on every run. Nothing a
+pass can read locally says such a change request has not moved, so the verdict above was
+never reusable for one; on a host with several drivers each asked the same questions of
+the same host, and the allowance they share was spent on answers that had not changed.
+
+**So what the host answered is kept, and every pass on this host takes it for up to two
+hours while nothing here has changed.** The two answers are the ones the verdict above
+names: whether the change request merged, and at which head and commit; and whether it is
+open.
+
+**What an answer is kept under.** The identity and the branch; the change request's URL
+and its target; every copy of the branch with its place and tip, the origin's among them;
+the digest of the stream records the derivation reads for the branch; and every session
+record of the identity that names the branch, a retry chain's every link included. The
+base's tip is not part of it: the base moving changes nothing the host would answer.
+
+**When the host is asked again.**
+
+- At once, when anything above differs: a new tip on any copy, a copy that appeared or
+  went, a session opened, closed, retried or changed, a publication or republication
+  recorded, or any other stream record of the branch.
+- When the answer is two hours old or older, or was written at a time later than this
+  read's own clock.
+- When the record is missing, unreadable, of another format, or written by another
+  `onevcs` version; and when any input of its key cannot be read on this pass.
+
+**A change made on the host alone is therefore seen within two hours.** A change request
+merged there while nothing here moved is found by the first pass after its answer
+expires, recorded as a late merge, and its branch retired by that same pass.
+
+**A read the host did not answer is never kept.** It is asked again on the next pass,
+whichever driver runs it, and it decides `keep` / `unknown` with the read named — never
+that the change request is closed, absent or merged.
+
+**What is never asked again at all** is unchanged and is not this record's business: a
+merge the host reported and this host recorded, a retired branch, and a verdict reused
+under an equal key are answered from the records above for as long as they stand.
+
+**Where answers are stored.** `$ONEVCS_HOME/host-answers/`, one JSON document per identity
+and branch, named by a digest of the two, written whole to a temporary file and renamed
+into place. Read by this crate alone; deleting the directory costs one read of the host
+per branch. A pass removes the answer of a branch it retired and of a candidate no copy
+holds. No registry, session-record or stream version moves.
+
+```json
+{"format": 1, "onevcs": "0.56.0",
+ "key": {"identity": "github.com/acme/project", "branch": "feature/unfinished",
+         "change": "https://github.com/acme/project/pull/7", "target": "main",
+         "copies": [{"kind": "checkout", "location": "/home/me/src/project",
+                     "tip": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c"}],
+         "records": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+         "sessions": "0d6f2c7a9e5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5"},
+ "heard_at": 1796729293,
+ "answer": {"merged": {"answered": null}, "open": {"answered": "open"}}}
+```
+
+**The window can be shortened, never lengthened.** `ONEVCS_HOST_ANSWER_REUSE_SECONDS`
+takes a whole number of seconds from `0` to `7200`; `0` asks the host on every pass, and
+any other value is refused naming the variable. It is an operator's and a journey's knob,
+like the other bounds.
+
+**Each record under the state root is read once per process.** A process that runs the
+pass for several identities one after another — the engine's idle sweep does — reads each
+session record and each stream once, and again only where the file has changed since: it
+is taken again whenever its device, inode, size, modification or status-change time
+differs, and one written within two seconds of being read is not remembered at all. Every
+identity's pass still classifies against the whole listing, so the exclusions a caller
+names and the live holders a pass finds protect exactly what they protected. The listing
+is made before an identity's exclusive turn is taken and nothing about it runs inside
+one.
+
+## Amendment: an operation reports the remote calls it made
+
+A consumer that shares one provider allowance across many processes has to know what
+each operation spent, and nothing an operation answered said so. **So an operation that
+called its remote host records one `remote-calls` event saying how many calls it made, on
+the envelope stream that operation already writes.** There is no in-process observer and
+no new reader: the counts arrive where every other event of the operation does.
+
+Event kinds added: `remote-calls`.
+
+It is in the `review` phase and its significance is `progress`. The payload is one key:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `calls` | object of string to positive integer | How many calls were started, by label. A label with no call is absent, never `0` |
+
+```json
+{"calls": {"graphql": 3, "rest": 2}}
+```
+
+**A label is the host implementation's own word, and nothing else here gives it a
+meaning.** Each `RemoteHost` implementation names the kinds of call it makes; a consumer
+sums what it is given and keys on the label as an opaque string. The GitHub
+implementation's labels are `rest`, `graphql` and `other`: a call to a REST route, a call
+GitHub answers through its GraphQL API, and a call whose API the client does not fix by
+its name. A second implementation supplies its own labels and changes neither the kind nor
+the key. The testing providers call no remote host and record none.
+
+**A count is of calls started, not of what the provider charged.** One call is one
+request the implementation handed its provider's client. A retry is another call; each
+page read by a request of its own is another; a call the provider refused, failed or did
+not answer counts exactly as one it answered. A call that could not be started at all —
+the client is not installed — is not one. No argument, credential or response is
+recorded.
+
+**Where it is recorded.**
+
+- **A prepared invocation** — `publish_branch_in_operation`, `recover_in_operation`,
+  `integrate_in_operation` — records it as its last event, on the invocation's own stream
+  and the stream it mirrors, read through `OperationEvents` like every other event of that
+  invocation, however the invocation ended: a refusal and a failure report what they
+  spent. An invocation that made no call records none.
+- **A finished-branches pass** — `retire_finished`, `onevcs retire-finished`, `onevcs
+  sweep`'s `finished-branches` family and the pass a `session close` runs — records one
+  per identity it examined and made a call about, on the host's one stream for those
+  passes: the stream token `finished-branches`, read with `EventStream` or `EventLines`
+  like any session's. Each carries two labels beside the usual ones: `identity`, the
+  identity the calls were about, and `pid`, the process that made them, as a decimal
+  string. A pass that asked the host nothing about an identity records nothing for it.
+  The event is written after that identity's exclusive turn is given back, never inside
+  it.
+
+**A consumer sums.** Several events may describe one piece of work — a pass over several
+identities, a pass several processes ran, an invocation and the pass its close ran — and
+no event restates another's calls, so the total for any selection is the sum of `calls`
+over the events selected, label by label. A consumer attributing a pass to itself keeps
+the events whose `pid` is its own, read from where its cursor stood before the pass.
+
+The addition widens the exhaustive `EventKind` enum, so it is a pre-1.0 minor release
+(`feat!`). A build that predates the kind reads a stream carrying it as it reads any kind
+it has no word for.
 
 ## Whether a release adoption can ever complete is answered here
 
