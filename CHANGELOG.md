@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0](https://github.com/nickderobertis/onevcs/compare/v0.71.2...v0.72.0) - 2026-12-08
+
+### Added
+
+- *(session)* [**breaking**] open sealed sessions under a caller's root and hand their branch back only on release ([#753](https://github.com/nickderobertis/onevcs/pull/753))
+
 ## [0.71.2](https://github.com/nickderobertis/onevcs/compare/v0.71.1...v0.71.2) - 2026-12-04
 
 ### Fixed
