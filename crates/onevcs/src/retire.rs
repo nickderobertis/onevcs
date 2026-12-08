@@ -1168,6 +1168,10 @@ pub(crate) struct Census<'a> {
     /// The read's one look at where processes work, where the read takes one; without
     /// it, each run root is asked of the host afresh.
     look: Option<&'a processes::Look>,
+    /// Every change request this census has already recorded a late merge for. A
+    /// branch is classified again before it is deleted, from the records the pass
+    /// began with, and the merge it found the first time is one landing, not two.
+    late_merges: std::cell::RefCell<BTreeSet<String>>,
 }
 
 /// An identity's exclusive turn, for the diagnostics to say when it was given back.
@@ -1323,6 +1327,7 @@ impl<'a> Census<'a> {
         Ok(Census {
             _reads,
             _turn_noted,
+            late_merges: std::cell::RefCell::default(),
             registry,
             heads: places.iter().map(|_| std::cell::OnceCell::new()).collect(),
             tracked: std::cell::OnceCell::new(),
@@ -2244,7 +2249,11 @@ impl<'a> Census<'a> {
                 one.at_base
                     || matches!(one.proof, Some(RetirementProof::MergedChangeRequest { .. }))
             });
-        if covered {
+        // A merge this host recorded from the host's own report is settled: a merged
+        // change request is never open again, and the head it merged does not move. So
+        // the records answer it whether or not every copy is covered — a copy that went
+        // on past that head is left to the proofs, exactly as asking would leave it.
+        if covered || (evidence.merged.is_some() && !evidence.changed) {
             return (Ok(None), false, crate::verdict::HostAnswer::not_asked());
         }
         let first = judged.first().map(|(copy, _)| copy);
@@ -2357,7 +2366,8 @@ impl<'a> Census<'a> {
                 let carried = repo.is_some_and(|repo| {
                     git::carries_content_of(self.asked(repo), &merged.head.0, head).unwrap_or(false)
                 });
-                if let (true, Some(repo)) = (carried && ask.reconcile, repo) {
+                let unrecorded = || self.late_merges.borrow_mut().insert(opened.url.to_string());
+                if let (true, Some(repo)) = (carried && ask.reconcile && unrecorded(), repo) {
                     let _ = crate::publish::record_late_merge(
                         self.registry,
                         &crate::publish::Watched {

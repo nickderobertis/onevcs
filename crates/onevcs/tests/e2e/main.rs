@@ -471,3 +471,9 @@ mod checkout_reads;
 // subprocess double, since gate is offline and credential-free.
 #[cfg(unix)]
 mod sealed;
+// Unix only: retirement passes through the same substituted `gh` as `host.rs`, over
+// real origins, sessions, registry and streams. Its own header carries the reason in
+// full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod settled_reads;
