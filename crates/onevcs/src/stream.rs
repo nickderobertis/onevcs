@@ -77,6 +77,9 @@ impl Drop for Stream {
         if let Some(calls) = crate::remote_calls::leave() {
             self.emit(EventKind::RemoteCalls, crate::remote_calls::payload(&calls));
         }
+        // What an operation around this stream asks after it has closed is reported
+        // here too, by a second writer of it.
+        crate::remote_calls::closed(self.sibling());
     }
 }
 

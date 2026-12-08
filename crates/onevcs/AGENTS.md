@@ -1493,10 +1493,13 @@ that starts it, and the `remote-calls` event reports them; the amendment in
 - **The label is the implementation's.** `gh::kind_of` is GitHub's whole vocabulary;
   nothing outside `gh.rs` names `rest` or `graphql`, and a second host brings its own.
 - **The outermost record on a thread reports, and reports everything unreported.** Most
-  verbs open their stream after the reads they record, and open others inside themselves,
-  so `Stream`'s drop asks `remote_calls::leave` and only the last one out writes the
-  event. A `sibling` is not a record. A new long-lived `Stream` held across unrelated
-  work would swallow that work's calls into its own event.
+  verbs open their stream after the reads they record, read the host again after it has
+  closed, and open others inside themselves, so `Stream`'s drop asks `remote_calls::leave`
+  and only the last one out writes the event. `run_with` and `host::within_one_operation`
+  are records with no stream of their own (`remote_calls::scoped`): what they leave goes
+  to the last stream that closed inside them, which is how `change describe`'s read-back
+  is counted. A `sibling` is not a record. A new long-lived `Stream` held across
+  unrelated work would swallow that work's calls into its own event.
 - **A pass over finished branches takes exactly its own.** `RemoteCallsReported` marks
   the tally per identity and takes what was made since, onto the `finished-branches`
   stream with `identity` and `pid`; it is declared before the census so it reports after

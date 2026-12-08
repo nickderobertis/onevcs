@@ -2351,13 +2351,18 @@ impl<'a> Census<'a> {
             (None, Some(answers), Some(key)) => answers.read(key, now),
             _ => None,
         };
-        crate::retire_diagnostics::note(match remembered {
-            Some(_) => crate::retire_diagnostics::Step::AnswerReused,
-            None => crate::retire_diagnostics::Step::HostAsked,
-        });
+        if remembered.is_some() {
+            crate::retire_diagnostics::note(crate::retire_diagnostics::Step::AnswerReused);
+        }
         let replies = replies.or(remembered.as_ref());
-        // Whether this call put a question to the host, which alone makes an answer new.
+        // Whether this call put a question to the host, which alone makes an answer new —
+        // noted the first time it does, and never for answers it was handed.
         let asked = std::cell::Cell::new(false);
+        let asking = || {
+            if !asked.replace(true) {
+                crate::retire_diagnostics::note(crate::retire_diagnostics::Step::HostAsked);
+            }
+        };
         let keep = |heard: &crate::verdict::HostAnswer| {
             if let (true, Some(answers), Some(key)) = (asked.get(), ask.answers, &key) {
                 answers.write(key, heard, now);
@@ -2366,7 +2371,7 @@ impl<'a> Census<'a> {
         heard.merged = match replies {
             Some(replied) if matches!(replied.merged, Reply::Answered(_)) => replied.merged.clone(),
             _ => {
-                asked.set(true);
+                asking();
                 match host.merged_head(&change) {
                     Ok(merged) => Reply::Answered(merged),
                     Err(said) => {
@@ -2421,7 +2426,7 @@ impl<'a> Census<'a> {
         heard.open = match replies {
             Some(replied) if matches!(replied.open, Reply::Answered(_)) => replied.open.clone(),
             _ => {
-                asked.set(true);
+                asking();
                 match host.find_changes(branch, target) {
                     Ok(open) => {
                         Reply::Answered(match open.iter().any(|found| found.url == opened.url) {

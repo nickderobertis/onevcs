@@ -139,6 +139,16 @@ fn a_publication_reports_every_call_it_made_a_failed_one_and_its_retry_among_the
     let total = summed(&reported(world));
     assert_eq!(total, asked(world, 0));
     assert!(total["rest"] > 0 && total["graphql"] > 0, "{total:?}");
+    // The settled check's log is fetched by a command whose API its name does not fix.
+    assert_eq!(
+        total.get("other").copied().unwrap_or(0),
+        world
+            .host_calls()
+            .iter()
+            .filter(|call| call.starts_with("run view"))
+            .count() as u64
+    );
+    assert!(total.contains_key("other"), "{total:?}");
     assert_eq!(
         total.values().sum::<u64>(),
         world.host_calls().len() as u64,
@@ -336,4 +346,122 @@ fn a_client_that_could_not_be_started_made_no_call_and_none_is_reported() {
         .success();
     assert_eq!(summed(&reported(&world)), asked(&world, 0));
     assert_eq!(summed(&reported(&world)).values().sum::<u64>(), 1);
+}
+
+/// Whatever the verb, what the streams of a state root report is what the host was
+/// asked since the world began — held after every step, so a verb that lost a call or
+/// reported one twice fails at the step that did it.
+fn held_to_the_ledger(world: &World, after: &str) {
+    assert_eq!(summed(&reported(world)), asked(world, 0), "after {after}");
+}
+
+#[test]
+fn every_verb_that_records_what_it_did_reports_what_it_asked_and_no_call_is_reported_twice() {
+    let hosted = Hosted::new(REVIEWED);
+    let world = &hosted.world;
+    world.host_checks(&[green()]);
+    let token = hosted.change("feature/held", "feat: add the held thing");
+
+    // A draft the session holds, described, then lifted: three writes to the host, each
+    // by a command of its own, each recording on the session's stream.
+    world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    held_to_the_ledger(world, "publish --draft");
+    let body = world.path("evidence.md");
+    std::fs::write(&body, "What was done, and how it was checked.\n").expect("a body");
+    world
+        .onevcs()
+        .args(["change", "describe", &token, "--body-file"])
+        .arg(&body)
+        .assert()
+        .success();
+    held_to_the_ledger(world, "change describe");
+    world
+        .onevcs()
+        .args(["change", "ready", &token])
+        .assert()
+        .success();
+    held_to_the_ledger(world, "change ready");
+    // One event a command, each the last thing its command wrote.
+    assert_eq!(world.events_of(&token, "remote-calls").len(), 3);
+    assert_eq!(
+        world.events(&token).last().expect("events")["kind"],
+        "remote-calls"
+    );
+
+    // The session closes, and a sweep then asks about the change request that is still
+    // open — and says what it asked on the host's stream for those passes.
+    world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    held_to_the_ledger(world, "session close");
+    let before = world.host_calls().len();
+    world
+        .onevcs()
+        .args(["retire-finished", "--repo", "hosted"])
+        .assert()
+        .success();
+    assert!(
+        world.host_calls().len() > before,
+        "the sweep asked the host"
+    );
+    held_to_the_ledger(world, "retire-finished");
+    let passes = world.events_of("finished-branches", "remote-calls");
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert_eq!(
+        passes[0]["labels"]["identity"],
+        "github.com/acme-corp/hosted"
+    );
+    assert!(
+        passes[0]["labels"]["pid"]
+            .as_str()
+            .is_some_and(|pid| pid.parse::<u32>().is_ok()),
+        "{}",
+        passes[0]
+    );
+}
+
+#[test]
+fn a_reply_posted_to_a_reviewer_reports_the_read_before_it_and_the_post() {
+    let world = World::new();
+    let origin = world.bare_origin("widgets");
+    world.install_fake_host(&origin);
+    let host = world.serve_reviews("acme-corp/widgets");
+    host.pull(1);
+    let asked_why = host.thread(
+        1,
+        "src/lib.rs",
+        Some(3),
+        crate::review_host::VIEWER,
+        "Why this way?",
+    );
+    let change = "https://github.com/acme-corp/widgets/pull/1";
+
+    world
+        .onevcs()
+        .args(["change", "reply", change, "--comment", &asked_why.comment])
+        .args([
+            "--key",
+            "first",
+            "--body",
+            "Because the other way loses the lock.",
+        ])
+        .assert()
+        .success();
+
+    let posts = world
+        .host_calls()
+        .iter()
+        .filter(|call| call.contains("--method POST"))
+        .count();
+    assert_eq!(posts, 1, "{:?}", world.host_calls());
+    let total = summed(&reported(&world));
+    assert_eq!(total, asked(&world, 0));
+    // The read that looks for an earlier reply is GraphQL, and the post is REST.
+    assert!(total["graphql"] >= 1 && total["rest"] >= 1, "{total:?}");
 }

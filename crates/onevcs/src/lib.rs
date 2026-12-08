@@ -254,7 +254,9 @@ pub fn run(cli: &cli::Cli) -> u8 {
 /// through [`Vcs`] and [`Hosting`] rather than through the types that satisfy them
 /// by default.
 pub fn run_with(cli: &cli::Cli, providers: Providers<'_>) -> u8 {
-    app::run(&cli.command, &providers)
+    // One record for the whole command, so the calls it makes before it opens a stream
+    // and after it closes one are reported with the rest, on the stream it wrote.
+    remote_calls::scoped(|| app::run(&cli.command, &providers))
 }
 
 /// Verify a session's work and publish it, returning what the publication did.

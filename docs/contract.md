@@ -7555,12 +7555,15 @@ recorded.
 
 - **Every operation that records events** — a publication, a session's close, a change
   request read or moved, a review read or a reply, a landing by branch, a release read —
-  records one `remote-calls` as the last event of the stream it wrote, however it ended:
-  a refusal and a failure report what they spent. Where an operation writes several
-  streams, one inside another — a landing's, a release baseline's — the calls are reported
-  once, on the stream that was open around the others. An operation that called nothing
-  records none, and one that records no event at all reports nothing of its own: its
-  calls are carried by the next event stream written on its thread.
+  records one `remote-calls` as the last event it writes, however it ended: a refusal and
+  a failure report what they spent. It counts every call the operation made, the ones
+  before it opened a stream and the ones after it closed one included. Where an operation
+  writes several streams the calls are reported once: on the stream open around the
+  others, or, for a command that had closed every stream before its last call, on the
+  last stream it closed. An operation that called nothing records none. One that records
+  no event at all has no stream to report on: a command of that kind reports nothing, and
+  a library call of that kind leaves its calls to be carried by the next event stream
+  written on its thread.
 - **A prepared invocation** — `publish_branch_in_operation`, `recover_in_operation`,
   `integrate_in_operation` — is such an operation, so its `remote-calls` is mirrored into
   the invocation like every other event and read through `OperationEvents`, as its last

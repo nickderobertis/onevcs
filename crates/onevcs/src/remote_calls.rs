@@ -17,10 +17,13 @@
 //! payload is kept.
 //!
 //! **A call is reported once, by the outermost record open on its thread.** An
-//! operation often opens the stream it records on only after the reads it records, and
-//! opens others inside itself — a landing's, a lock's — so a record reports as it ends
-//! only where no other is still open around it ([`leave`]), and then reports every call
-//! the thread has started that nothing reported yet. The one narrower report is a pass
+//! operation often opens the stream it records on only after the reads it records,
+//! reads the host again once that stream has closed, and opens others inside itself — a
+//! landing's, a lock's. So a record reports as it ends only where no other is still open
+//! around it ([`leave`]), and then reports every call the thread has started that
+//! nothing reported yet. A command, and an operation that reads back what it wrote, is
+//! itself such a record ([`scoped`]): it has no stream of its own, so what it leaves is
+//! written to the last stream that closed inside it. The one narrower report is a pass
 //! over finished branches, which [takes](Mark::take) exactly the calls it made about one
 //! identity and leaves the rest to whatever is open around it. The tally is its thread's
 //! own, so two operations on two threads of one process never see each other's calls.
@@ -56,6 +59,58 @@ pub(crate) fn leave() -> Option<BTreeMap<&'static str, u64>> {
     });
     let calls = outermost.then(|| Mark(BTreeMap::new()).take())?;
     (!calls.is_empty()).then_some(calls)
+}
+
+thread_local! {
+    /// A second writer of the last stream that closed on this thread, for a [`scoped`]
+    /// operation to report on.
+    static LAST: RefCell<Option<crate::stream::Stream>> = const { RefCell::new(None) };
+}
+
+/// `stream` is a second writer of a stream that just closed on this thread: the one a
+/// [`scoped`] operation around it reports on, where no later one closes.
+pub(crate) fn closed(stream: crate::stream::Stream) {
+    // Replaced outside the borrow, so the one it replaces is dropped with nothing held.
+    let before = LAST.with(|last| last.borrow_mut().replace(stream));
+    drop(before);
+}
+
+/// Run `operation` as a record of its own on this thread, which the streams it opens
+/// and closes are inside: where nothing is open around it, the calls it leaves
+/// unreported as it ends — however it ends — are written, as one `remote-calls`, to the
+/// last stream that closed inside it. An operation that wrote no stream reports nothing,
+/// and its calls stay counted for the next record that ends on this thread.
+pub(crate) fn scoped<T>(operation: impl FnOnce() -> T) -> T {
+    /// Ends the record however `operation` returns, a panic included.
+    struct Ended;
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            let Some(calls) = leave() else {
+                return;
+            };
+            let last = LAST.with(|last| last.borrow_mut().take());
+            match last {
+                Some(mut stream) => {
+                    stream.emit(crate::event::EventKind::RemoteCalls, payload(&calls))
+                }
+                None => STARTED.with(|started| {
+                    let mut started = started.borrow_mut();
+                    for (label, count) in calls {
+                        *started.entry(label).or_insert(0) += count;
+                    }
+                }),
+            }
+        }
+    }
+    let outermost = OPEN.with(|open| open.get() == 0);
+    if outermost {
+        // A stream that closed before this operation began is not one it wrote.
+        let before = LAST.with(|last| last.borrow_mut().take());
+        drop(before);
+    }
+    enter();
+    let _ended = Ended;
+    operation()
 }
 
 /// A record [entered](enter) on this thread ended and reports nothing of its own
