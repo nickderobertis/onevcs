@@ -2858,6 +2858,50 @@ pub(crate) enum Listing {
 /// The same, and whether the directory itself was listed whole: a stream that could
 /// not even be listed is one no reader can say anything about, or say is unchanged.
 pub(crate) fn recorded_streams_whole(notes: &mut Vec<String>) -> Result<(Vec<Recorded>, Listing)> {
+    listed_streams(notes, &mut |directory, token, notes| {
+        read_stream(directory, token, notes)
+    })
+}
+
+/// What this process has parsed of each stream it has listed.
+static REMEMBERED: crate::remembered::Files<Recorded> = crate::remembered::Files::new();
+
+/// [`recorded_streams_whole`], for a caller that lists the streams again and again in
+/// one process: a stream whose file has not changed since this process last read it is
+/// not read again. A stream read with a gap is never kept. Answers how many were taken
+/// from what was kept beside the streams.
+pub(crate) fn recorded_streams_remembered(
+    notes: &mut Vec<String>,
+) -> Result<(Vec<Recorded>, Listing, crate::remembered::Tally)> {
+    let mut tally = crate::remembered::Tally::default();
+    let mut listed = Vec::new();
+    let (streams, listing) = listed_streams(notes, &mut |directory, token, notes| {
+        let path = directory.join(format!("{token}.ndjson"));
+        listed.push(path.clone());
+        let read = REMEMBERED.take(&path, &mut tally, || {
+            let before = notes.len();
+            let record = read_stream(directory, token, notes);
+            Ok::<_, std::convert::Infallible>(match notes.len() == before {
+                true => crate::remembered::Parsed::Whole(record),
+                false => crate::remembered::Parsed::Partial(record),
+            })
+        });
+        match read {
+            Ok(record) => record,
+        }
+    })?;
+    if listing == Listing::Whole {
+        REMEMBERED.forget_unlisted(&home::streams_dir()?, &listed);
+    }
+    Ok((streams, listing, tally))
+}
+
+/// Every stream the directory lists, each read by `read`, and whether the directory
+/// was listed whole.
+fn listed_streams(
+    notes: &mut Vec<String>,
+    read: &mut dyn FnMut(&Path, &str, &mut Vec<String>) -> Recorded,
+) -> Result<(Vec<Recorded>, Listing)> {
     let directory = home::streams_dir()?;
     let entries = match std::fs::read_dir(&directory) {
         Ok(entries) => entries,
@@ -2905,7 +2949,7 @@ pub(crate) fn recorded_streams_whole(notes: &mut Vec<String>) -> Result<(Vec<Rec
         .into_iter()
         .map(|token| {
             let before = notes.len();
-            let mut record = read_stream(&directory, &token, notes);
+            let mut record = read(&directory, &token, notes);
             record.gaps = notes.len() > before;
             record
         })

@@ -471,3 +471,22 @@ mod checkout_reads;
 // subprocess double, since gate is offline and credential-free.
 #[cfg(unix)]
 mod sealed;
+// Unix only: retirement passes through the same substituted `gh` as `host.rs`, over
+// real origins, sessions, registry and streams. Its own header carries the reason in
+// full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it exercises is the
+// pass over finished branches and what it asks of the host (`retire.rs`, `verdict.rs`,
+// `remembered.rs`, `gh.rs`, the `gh` double) — the inputs this tier is keyed on — so an
+// edge of its own reruns on the same changes. Its header says so in full.
+mod settled_reads;
+// Unix only: the host whose calls these journeys count is the same substituted `gh` as
+// `host.rs`, over real origins, sessions and streams. Its header carries the reason.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] every journey in it is a
+// whole publication, review read or prepared invocation, so it depends on the whole
+// path a call is made and recorded along — this tier's own breadth — and an edge of its
+// own reruns on the same changes. Its header says so in full.
+mod remote_calls;

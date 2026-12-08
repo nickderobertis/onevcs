@@ -59,6 +59,28 @@ pub struct Stream {
     /// to, once one has been recorded — see [`Stream::emit_gate_run`].
     attempt: Option<u32>,
     operation: Option<Emitter>,
+    /// Whether this stream is one of the records open on its thread, and so reports the
+    /// remote calls its thread made as it ends where it is the outermost of them. A
+    /// sibling is not: it is a second writer of a stream whose first already is.
+    recording: bool,
+}
+
+impl Drop for Stream {
+    /// Report the remote calls this thread made and nothing has reported, as the record
+    /// of an operation ends — a refusal's and a failure's too — and
+    /// nothing where there were none or where the operation's own record is still open
+    /// around this one.
+    fn drop(&mut self) {
+        if !std::mem::take(&mut self.recording) {
+            return;
+        }
+        if let Some(calls) = crate::remote_calls::leave() {
+            self.emit(EventKind::RemoteCalls, crate::remote_calls::payload(&calls));
+        }
+        // What an operation around this stream asks after it has closed is reported
+        // here too, by a second writer of it.
+        crate::remote_calls::closed(self.sibling());
+    }
 }
 
 impl Stream {
@@ -75,6 +97,7 @@ impl Stream {
             .extra
             .insert("session".to_owned(), Value::String(token.to_owned()));
         let emitter = emitter(token, &path, &labels);
+        crate::remote_calls::enter();
         Ok(Self {
             path,
             id: token.to_owned(),
@@ -82,6 +105,7 @@ impl Stream {
             emitter,
             attempt: None,
             operation: None,
+            recording: true,
         })
     }
 
@@ -123,6 +147,7 @@ impl Stream {
                 .operation
                 .clone()
                 .map(|operation| operation.with_labels(self.labels.clone())),
+            recording: false,
         }
     }
 

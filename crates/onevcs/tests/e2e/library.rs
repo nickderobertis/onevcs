@@ -2298,6 +2298,9 @@ fn phases_of(events: &[onevcs::Envelope], kind: onevcs::EventKind) -> Vec<Phase>
         .collect()
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] a whole publication read
+// back by phase: it depends on the publication path and the stream reader together,
+// which is the e2e tier's own breadth, and the tier it has always run in.
 #[test]
 fn a_reviewed_publication_stamps_its_own_branch_push_as_development_and_reads_by_phase() {
     let world = World::new();
@@ -2354,7 +2357,7 @@ fn a_reviewed_publication_stamps_its_own_branch_push_as_development_and_reads_by
             .collect();
     // Every kind the lifecycle adds is review too: the draft awaiting its checks,
     // their verdict, the gate run their watch was, and the draft kept for its user's
-    // review.
+    // review — and, last, what the publication asked of the host to do it.
     assert_eq!(
         reviewed,
         vec![
@@ -2362,7 +2365,8 @@ fn a_reviewed_publication_stamps_its_own_branch_push_as_development_and_reads_by
             onevcs::EventKind::ChangeDrafted,
             onevcs::EventKind::ChecksSettled,
             onevcs::EventKind::GateRun,
-            onevcs::EventKind::DraftKeptForReview
+            onevcs::EventKind::DraftKeptForReview,
+            onevcs::EventKind::RemoteCalls
         ]
     );
 

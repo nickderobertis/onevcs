@@ -49,8 +49,13 @@ fi
 # to be asked, so which endpoints a path touched is readable nowhere else. An
 # argument's own newlines are folded into spaces so one call stays one line.
 # The call a `lost:` answer performs on the host's side is the same call, logged once.
+#
+# The line is composed first and appended in one write. Several processes ask this host
+# at once — a sweep's drivers do — and a line written in two pieces lets another call's
+# land between its text and its newline, which reads back as one call fewer.
+call_line="$(printf '%s ' "$@" | tr '\n' ' ')"
 if [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ]; then
-  { printf '%s ' "$@" | tr '\n' ' '; printf '\n'; } >>"$STATE/gh-calls.log"
+  printf '%s\n' "$call_line" >>"$STATE/gh-calls.log"
 fi
 
 # Whether this call asked to be shown content carrying terminal escape sequences,
@@ -70,7 +75,7 @@ fi
 # each after its moment as seconds since the epoch — how a journey shows that nothing
 # was asked again before the moment a refusal named.
 [ -n "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \
-  || { printf '%s ' "$(date +%s.%N)"; printf '%s ' "$@" | tr '\n' ' '; printf '\n'; } >>"$STATE/gh-times.log"
+  || printf '%s %s\n' "$(date +%s.%N)" "$call_line" >>"$STATE/gh-times.log"
 
 # The REST reads of a change request and of the checks on a commit, which are answered
 # below from the same records `gh pr` is: the listing (`pulls?head=`), one change
@@ -249,7 +254,7 @@ case "$called_repo" in
     if [ -d "$STATE/repos/$called_repo" ]; then
       STATE="$STATE/repos/$called_repo"
       [ -n "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \
-        || { printf '%s ' "$@" | tr '\n' ' '; printf '\n'; } >>"$STATE/gh-calls.log"
+        || printf '%s\n' "$call_line" >>"$STATE/gh-calls.log"
     elif [ -d "$STATE/repos" ]; then
       printf 'invalid --repo: repository %s is not hosted by this world\n' "$called_repo" >&2
       exit 1

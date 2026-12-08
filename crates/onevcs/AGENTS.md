@@ -1466,6 +1466,47 @@ rename. Seven things are easy to undo.
   (`status::by_landing`). A change request that never landed and whose branch nothing
   holds stays unresolvable.
 
+**A sweep spends a host call only on what could have changed**, and three records hold
+that. A merge this host recorded from the host's own report is settled and never asked
+about again, whatever its copies hold since. An answer about a change request that can
+still change — open, or closed without merging — is kept under `$ONEVCS_HOME/host-answers/`
+(`verdict::Answers`) and taken by every pass on the host for two hours, under a key of
+everything *local* that could move it: add what the consultation newly reads to
+`Census::answer_key` in the same change, as with a verdict's. A read the host failed is
+never kept, so it is the one question every sweep repeats. And each session record and
+stream is read once per process (`remembered.rs`, keyed on the file's identity and
+times), which is what makes a caller's per-identity loop one read of the host's records
+rather than one per identity; that listing happens before `checkout_reads::teardown` is
+taken and nothing may move inside it. `tests/e2e/settled_reads.rs` holds all of it, and
+`ONEVCS_RETIREMENT_DIAGNOSTICS=<file>` is how its journeys see the order.
+
+## An operation says what it asked of its host
+
+`remote_calls.rs` counts every call a `RemoteHost` implementation starts, on the thread
+that starts it, and the `remote-calls` event reports them; the amendment in
+`docs/contract.md` is the surface and `onepipeline` sums it. Four things are easy to undo.
+
+- **The count is at the one place a call starts.** Every `gh` process goes through
+  `gh::output_with_env`, which counts after `spawn` succeeds and before the answer is
+  read: a refused call is a call, one that never started is not. A second spawn site is
+  a call nobody reports.
+- **The label is the implementation's.** `gh::kind_of` is GitHub's whole vocabulary;
+  nothing outside `gh.rs` names `rest` or `graphql`, and a second host brings its own.
+- **The outermost record on a thread reports, and reports everything unreported.** Most
+  verbs open their stream after the reads they record, read the host again after it has
+  closed, and open others inside themselves, so `Stream`'s drop asks `remote_calls::leave`
+  and only the last one out writes the event. `run_with` and `host::within_one_operation`
+  are records with no stream of their own (`remote_calls::scoped`): what they leave goes
+  to the last stream that closed inside them, which is how `change describe`'s read-back
+  is counted. A `sibling` is not a record. A new long-lived `Stream` held across
+  unrelated work would swallow that work's calls into its own event.
+- **A pass over finished branches takes exactly its own.** `RemoteCallsReported` marks
+  the tally per identity and takes what was made since, onto the `finished-branches`
+  stream with `identity` and `pid`; it is declared before the census so it reports after
+  the identity's turn is given back, and what it took is not reported again by a close
+  it ran inside. `tests/e2e/remote_calls.rs` holds every count to the `gh` double's
+  ledger.
+
 ## The disk is a resource, and one retention rule frees it
 
 Every branch-keyed landing cuts a run root, and `sweep.rs` holds the only rule that

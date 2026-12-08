@@ -258,3 +258,136 @@ impl Store {
         }
     }
 }
+
+/// How long a successful answer about a change request that can still change is reused
+/// by every pass sharing the state root: two hours, so a merge, a close or a reopen made
+/// on the host alone is seen within that long.
+pub(crate) const ANSWER_REUSE_SECONDS: i64 = 7200;
+
+/// Shortens [`ANSWER_REUSE_SECONDS`] for one process. It cannot lengthen it: the window
+/// is the bound on how late a change made on the host alone is seen.
+pub(crate) const ANSWER_REUSE_ENV: &str = "ONEVCS_HOST_ANSWER_REUSE_SECONDS";
+
+/// The shape of a stored answer. One of any other is asked again.
+const ANSWER_FORMAT: u32 = 1;
+
+// llmlint: ignore-block[invalid_states_unrepresentable] compared whole and never
+// interpreted, as `Key` is and for its reason: every field is copied out of a value this
+// crate validated where it arrived, and an answer whose key differs in any field is
+// simply asked again.
+/// Everything on this host that an answer about a branch's change request is tied to:
+/// a change to any of it is a local change, after which the host is asked afresh.
+///
+/// The base's tip is deliberately absent: it moves on every landing and says nothing
+/// about whether this change request merged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AnswerKey {
+    pub(crate) identity: String,
+    pub(crate) branch: String,
+    /// The change request asked about, and the base it was asked against.
+    pub(crate) change: String,
+    pub(crate) target: String,
+    /// Every copy and its tip, the origin's among them.
+    pub(crate) copies: Vec<KeyedCopy>,
+    /// The digest of every stream record the derivation reads for the branch.
+    pub(crate) records: String,
+    /// The digest of every session record of the branch — its whole chain of retries.
+    pub(crate) sessions: String,
+}
+
+/// An answer as it is stored.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerRecord {
+    format: u32,
+    onevcs: String,
+    key: AnswerKey,
+    /// When the host gave it, in seconds since the Unix epoch.
+    heard_at: i64,
+    answer: HostAnswer,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// What the host last answered about each branch's change request, shared by every pass
+/// on one state root for [`ANSWER_REUSE_SECONDS`].
+///
+/// Only an answer the host gave whole is ever stored: one it could not give is asked
+/// again by the next pass. One file per identity and branch under
+/// `$ONEVCS_HOME/host-answers/`, replaced whole, read by this build alone — deleting the
+/// directory costs one read of the host per branch.
+pub(crate) struct Answers {
+    directory: PathBuf,
+    window: i64,
+}
+
+impl Answers {
+    pub(crate) fn open() -> Result<Self> {
+        Ok(Answers {
+            directory: home::host_answers_dir()?,
+            window: answer_reuse_seconds()?,
+        })
+    }
+
+    fn path(&self, identity: &str, branch: &str) -> PathBuf {
+        self.directory.join(format!(
+            "{}.json",
+            ids::digest(&format!("{identity}\n{branch}"))
+        ))
+    }
+
+    /// The answer stored under exactly this key, by this build, inside the window — and
+    /// nothing for one that is missing, malformed, another build's, older than the
+    /// window, or stamped after `now`.
+    pub(crate) fn read(&self, key: &AnswerKey, now: i64) -> Option<HostAnswer> {
+        let text = std::fs::read_to_string(self.path(&key.identity, &key.branch)).ok()?;
+        let record: AnswerRecord = serde_json::from_str(&text).ok()?;
+        let age = now.checked_sub(record.heard_at)?;
+        (record.format == ANSWER_FORMAT
+            && record.onevcs == WRITER
+            && record.key == *key
+            && (0..self.window).contains(&age)
+            && !record.answer.failed())
+        .then_some(record.answer)
+    }
+
+    /// Store what the host just answered. An answer that could not be stored is asked
+    /// again, which is all its loss costs.
+    pub(crate) fn write(&self, key: &AnswerKey, answer: &HostAnswer, now: i64) {
+        let record = AnswerRecord {
+            format: ANSWER_FORMAT,
+            onevcs: WRITER.to_owned(),
+            key: key.clone(),
+            heard_at: now,
+            answer: answer.clone(),
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&record) {
+            let path = self.path(&key.identity, &key.branch);
+            let _ = home::atomic_write(&path, &format!("{text}\n"));
+        }
+    }
+
+    /// Forget the answer about a branch nothing holds any more.
+    pub(crate) fn forget(&self, identity: &str, branch: &str) {
+        let _ = std::fs::remove_file(self.path(identity, branch));
+    }
+}
+
+/// The reuse window this process runs under: [`ANSWER_REUSE_SECONDS`], or the shorter one
+/// [`ANSWER_REUSE_ENV`] names.
+fn answer_reuse_seconds() -> Result<i64> {
+    let Some(raw) = std::env::var_os(ANSWER_REUSE_ENV) else {
+        return Ok(ANSWER_REUSE_SECONDS);
+    };
+    let raw = raw.to_string_lossy().into_owned();
+    raw.trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|seconds| (0..=ANSWER_REUSE_SECONDS).contains(seconds))
+        .ok_or_else(|| {
+            crate::error::invalid(format!(
+                "{ANSWER_REUSE_ENV} must be a whole number of seconds from 0 to \
+                 {ANSWER_REUSE_SECONDS}, not {raw:?}"
+            ))
+        })
+}

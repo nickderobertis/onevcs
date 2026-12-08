@@ -371,6 +371,7 @@ fn all_event_kinds() -> Vec<EventKind> {
         EventKind::HostWait,
         EventKind::WorktreeProvisioned,
         EventKind::WorktreeProvisionFailed,
+        EventKind::RemoteCalls,
     ];
     for kind in &kinds {
         // Exhaustive on purpose: this is what makes the list above complete.
@@ -415,7 +416,8 @@ fn all_event_kinds() -> Vec<EventKind> {
             | EventKind::PublicationResumed
             | EventKind::HostWait
             | EventKind::WorktreeProvisioned
-            | EventKind::WorktreeProvisionFailed => {}
+            | EventKind::WorktreeProvisionFailed
+            | EventKind::RemoteCalls => {}
         }
     }
     kinds

@@ -101,6 +101,15 @@ pub fn verdicts_dir() -> Result<PathBuf> {
     Ok(root()?.join("verdicts"))
 }
 
+/// The directory the finished-branches pass keeps what the host last answered about each
+/// branch's change request in, one file per identity and branch.
+///
+/// Its own directory for the reason [`verdicts_dir`] is: no schema moves, and a build
+/// that predates it never looks here.
+pub fn host_answers_dir() -> Result<PathBuf> {
+    Ok(root()?.join("host-answers"))
+}
+
 /// The directory a running publication records itself in, per branch.
 ///
 /// What a branch-keyed publication holds while it runs, read by the branch inventory;

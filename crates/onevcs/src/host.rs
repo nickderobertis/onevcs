@@ -1076,7 +1076,9 @@ pub(crate) fn within_one_operation<T>(operation: impl FnOnce() -> T) -> T {
         outer.unwrap_or_else(|| NEXT_OPERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     OPERATION.with(|current| current.set(Some(number)));
     let _ended = Ended(outer);
-    operation()
+    // One record of the remote calls made, too: an operation that reads its change
+    // request back after recording what it did reports that read with the rest.
+    crate::remote_calls::scoped(operation)
 }
 
 impl Listed {
