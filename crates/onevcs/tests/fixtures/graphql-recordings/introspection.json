@@ -6170,6 +6170,25 @@
    }
   }
  },
+ "RepositoryVisibility": {
+  "data": {
+   "__type": {
+    "kind": "ENUM",
+    "name": "RepositoryVisibility",
+    "enumValues": [
+     {
+      "name": "PRIVATE"
+     },
+     {
+      "name": "PUBLIC"
+     },
+     {
+      "name": "INTERNAL"
+     }
+    ]
+   }
+  }
+ },
  "RequiredStatusChecksParameters": {
   "data": {
    "__type": {

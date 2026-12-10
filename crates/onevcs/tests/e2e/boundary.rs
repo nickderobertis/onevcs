@@ -893,6 +893,54 @@ fn graphql_visibility_reads(host: &Boundary) -> usize {
         .count()
 }
 
+/// The recorded real-`gh` read of `repository.visibility` (see
+/// `tests/fixtures/graphql-recordings/README.md`): its argument vector, one argument a
+/// line, and GitHub's answer.
+fn recorded_visibility_read() -> (Vec<String>, Value) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/graphql-recordings");
+    let args = std::fs::read_to_string(dir.join("printobserver-visibility.args"))
+        .expect("the recorded argument vector");
+    let answer = std::fs::read_to_string(dir.join("printobserver-visibility.json"))
+        .expect("the recorded answer");
+    (
+        args.lines().map(str::to_owned).collect(),
+        serde_json::from_str(&answer).expect("the recorded answer is JSON"),
+    )
+}
+
+#[test]
+fn the_substituted_gh_answers_the_visibility_read_as_github_does() {
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    let (args, recorded) = recorded_visibility_read();
+    crate::recorded_shape::conforms(&recorded).expect("the recording is GitHub's shape");
+    // The values GitHub's schema gives a repository's visibility are exactly the three
+    // the GitHub host reads: a fourth would be refused as an answer that does not say.
+    assert_eq!(
+        crate::recorded_shape::enum_values("RepositoryVisibility"),
+        Some(
+            ["INTERNAL", "PRIVATE", "PUBLIC"]
+                .map(str::to_owned)
+                .into_iter()
+                .collect()
+        )
+    );
+    for visibility in ["PUBLIC", "PRIVATE", "INTERNAL"] {
+        host.world
+            .host_graphql_visibility("nickderobertis/printobserver", visibility);
+        let answered = std::process::Command::new(host.world.path("bin/gh"))
+            .args(&args)
+            .env("ONEVCS_FAKE_GH_STATE", host.world.path("gh-state"))
+            .env("HOME", host.world.path(""))
+            .output()
+            .expect("the substituted host runs");
+        assert!(answered.status.success(), "{visibility}: {answered:?}");
+        let answer: Value = serde_json::from_slice(&answered.stdout).expect("a JSON answer");
+        crate::recorded_shape::conforms(&answer)
+            .unwrap_or_else(|why| panic!("{visibility}: {why}"));
+        assert_eq!(answer["data"]["repository"]["visibility"], visibility);
+    }
+}
+
 #[test]
 fn inspect_answers_from_graphql_when_the_rest_quota_is_spent() {
     let host = Boundary::new("{publication: local-direct, approvals: none}");
@@ -914,6 +962,22 @@ fn inspect_answers_from_graphql_when_the_rest_quota_is_spent() {
             "{graphql}"
         );
         assert_eq!(graphql_visibility_reads(&host), asked + 1, "{graphql}");
+        // What the binary sent is the read recorded against GitHub, byte for byte but
+        // for the repository it names.
+        let (recorded, _) = recorded_visibility_read();
+        let sent = recorded
+            .join(" ")
+            .replace("owner=nickderobertis", "owner=sample-owner")
+            .replace("name=printobserver", "name=openwidget");
+        assert_eq!(
+            host.world
+                .host_calls()
+                .iter()
+                .rev()
+                .find(|call| call.starts_with("api graphql")),
+            Some(&sent),
+            "{graphql}"
+        );
         // Recorded exactly as a REST answer is: observed by the host, stamped now.
         let recorded = &host.registry()["identities"]["github.com/sample-owner/openwidget"];
         assert_eq!(recorded["visibility"], answered, "{graphql}: {recorded}");

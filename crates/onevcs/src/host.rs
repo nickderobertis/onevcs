@@ -2820,7 +2820,8 @@ const AUTO_MERGE_ALLOWED: &str = "query($owner: String!, $name: String!) { \
 repository(owner: $owner, name: $name) { autoMergeAllowed } }";
 
 /// A repository's visibility as GitHub's GraphQL API states it: `PUBLIC`, `PRIVATE` or
-/// `INTERNAL`.
+/// `INTERNAL`. Recorded against GitHub as
+/// `tests/fixtures/graphql-recordings/printobserver-visibility`, beside the enum's values.
 const REPOSITORY_VISIBILITY: &str = "query($owner: String!, $name: String!) { \
 repository(owner: $owner, name: $name) { visibility } }";
 

@@ -1,4 +1,4 @@
-# Recorded GitHub GraphQL responses for `follow_checks`, `release_holdup` and `allows_auto_merge`
+# Recorded GitHub GraphQL responses for `follow_checks`, `release_holdup`, `allows_auto_merge` and `visibility_by_graphql`
 
 Nothing here is hand-written. Each `<name>.json` is exactly what `gh api graphql`
 printed for GitHub's answer, and `<name>.args` is the argument vector the `onevcs`
@@ -44,12 +44,18 @@ registered from a scratch checkout whose `origin` names it.
   bring about. The same `gh` refused `gh repo view --json autoMergeAllowed` with
   `Unknown JSON field: "autoMergeAllowed"`, which is why the read is GraphQL's.
   `Repository.autoMergeAllowed` is already in `introspection.json` as `Boolean!`.
+- `printobserver-visibility` — `repository.visibility` of the same public repository,
+  recorded on 2026-12-10 with gh 2.96.0 the way `printobserver-auto-merge-allowed` was:
+  the argument vector the binary's `visibility_by_graphql` sends, owner and name swapped
+  in, handed to the real `gh`, because the binary asks it only once the REST read of the
+  repository went unanswered, which a read-only recording cannot bring about.
 - `introspection.json` — GitHub's own introspection of each type those queries select
   (`__type(name:)` with every field's type), one request a type, keyed by type name. It
   is what says which fields GitHub's schema lets be `null`. `PullRequestCommitConnection`
   and `PullRequestCommit` were asked on 2026-12-03 with the query that answers the
   committed `PageInfo` byte for byte; `GitObject`, which only `headRef { target }`
-  selected, was dropped.
+  selected, was dropped. `RepositoryVisibility` was asked on 2026-12-10 for its
+  `enumValues`, so a visibility outside them is refused.
 
 `onevcs boundary check --destination public` passes every file here.
 
@@ -63,7 +69,10 @@ registered from a scratch checkout whose `origin` names it.
   `standings_host.rs` serves to these queries, and the auto-merge answer the `gh`
   stand-in serves (`tests/e2e/armed.rs`), to the recordings' shape: every object
   carries exactly the keys GitHub's answer to the same selection carried, and a value is
-  `null` only where `introspection.json` says the field is nullable.
+  `null` only where `introspection.json` says the field is nullable, and an enum it
+  holds answers one of its values. `tests/e2e/boundary.rs` holds the visibility read the
+  binary sends to the recorded argument vector, and the stand-in's answers to the
+  recording's shape.
 
 ## Re-recording
 

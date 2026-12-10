@@ -1,0 +1,8 @@
+api
+graphql
+-f
+query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { visibility } }
+-f
+owner=nickderobertis
+-f
+name=printobserver
