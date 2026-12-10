@@ -1335,3 +1335,62 @@ fn a_restored_path_is_matched_literally_never_as_a_pattern() {
     snapshot.close().unwrap();
     scratch.assert_home_untouched();
 }
+
+#[test]
+fn a_snapshot_opened_from_a_linked_worktree_borrows_the_shared_store() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    let linked = scratch.path("linked");
+    scratch.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().expect("a UTF-8 scratch path"),
+            &past.0,
+        ],
+    );
+    let before = fingerprint(&repo);
+
+    // A linked worktree's store is its main repository's, which git names absolutely.
+    let mut snapshot = Snapshot::open(&linked, Some(&change)).unwrap();
+    assert!(snapshot.path().join("dir/added.txt").exists());
+    snapshot.restore_paths(&past, &[path("gone.txt")]).unwrap();
+    snapshot.record("from a linked worktree").unwrap();
+    snapshot.close().unwrap();
+    assert_unchanged("the main repository", &before, &fingerprint(&repo));
+
+    // Where a store's path is not text, it is refused rather than read as some other.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let named = scratch
+            .dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&named).unwrap();
+        scratch.git(&named, &["init", "--quiet"]);
+        write(&named, "a.txt", "one\n");
+        let only = scratch.commit(&named, "only");
+        let elsewhere = scratch.path("elsewhere");
+        scratch.git(
+            &named,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                elsewhere.to_str().unwrap(),
+                &only.0,
+            ],
+        );
+        let refused = Snapshot::open(&elsewhere, Some(&only));
+        assert!(
+            matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("alternates")),
+            "{refused:?}"
+        );
+    }
+    scratch.assert_home_untouched();
+}

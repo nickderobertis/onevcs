@@ -673,7 +673,16 @@ impl Drop for Snapshot {
 /// A path git owns for `repo`, resolved by git and made absolute against `repo`.
 fn git_owned(repo: &Path, name: &str) -> Result<PathBuf> {
     let output = checked(repo, &["rev-parse", "--git-path", name])?;
-    let path = PathBuf::from(trimmed(&output));
+    // The path as git printed it, bytes and spaces alike, less the line's own end.
+    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    let printed = printed.strip_suffix(b"\r").unwrap_or(printed);
+    if printed.is_empty() {
+        return Err(invalid(format!(
+            "git named no {name} directory for {}",
+            repo.display()
+        )));
+    }
+    let path = path_of(printed);
     Ok(if path.is_absolute() {
         path
     } else {
