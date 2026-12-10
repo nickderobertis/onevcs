@@ -1178,3 +1178,92 @@ fn a_path_that_is_not_utf8_is_reported_as_its_bytes() {
     snapshot.close().unwrap();
     scratch.assert_home_untouched();
 }
+
+#[test]
+fn a_git_refusal_inside_a_snapshot_is_an_error_that_moves_nothing() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    let mut snapshot = Snapshot::open(&repo, Some(&past)).unwrap();
+    let at = snapshot.path().to_path_buf();
+
+    // Another git process holding the snapshot's index refuses every write to it.
+    let lock = at.join(".git").join("index.lock");
+    std::fs::write(&lock, "").unwrap();
+    write(&at, "new.txt", "new\n");
+    let refused = snapshot.record("refused");
+    assert!(
+        matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("index.lock")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        scratch.git(&at, &["rev-parse", "HEAD"]),
+        past.0,
+        "HEAD did not move"
+    );
+    let refused = snapshot.restore_paths(&change, &[path("dir/added.txt")]);
+    assert!(
+        matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("index.lock")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        index_entry(&scratch, &at, "dir/added.txt"),
+        "",
+        "nothing staged"
+    );
+
+    // Released, the same snapshot records and restores.
+    std::fs::remove_file(&lock).unwrap();
+    snapshot
+        .restore_paths(&change, &[path("dir/added.txt")])
+        .unwrap();
+    let recorded = snapshot.record("once released").unwrap();
+    assert_eq!(
+        sorted(history::changes(&at, Some(&past), &recorded).unwrap()),
+        sorted(vec![
+            Change::Added {
+                path: path("dir/added.txt")
+            },
+            Change::Added {
+                path: path("new.txt")
+            },
+        ])
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+// A directory this process may not write into is what makes a removal fail, and
+// only Unix spells that as a mode.
+#[cfg(unix)]
+#[test]
+fn a_close_that_cannot_remove_the_snapshot_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let Changed { repo, past, .. } = changed_history(&scratch);
+    let snapshot = Snapshot::open(&repo, Some(&past)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    let sealed = at.join("dir");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = sealed.join("probe");
+    if std::fs::write(&probe, "").is_ok() {
+        // A process that ignores modes (root) cannot be refused this way.
+        std::fs::remove_file(&probe).unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        snapshot.close().unwrap();
+        return;
+    }
+
+    let refused = snapshot.close();
+    assert!(
+        matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("cannot remove")),
+        "{refused:?}"
+    );
+    assert!(sealed.exists(), "what could not be removed is still there");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let root = at
+        .parent()
+        .expect("the snapshot's own directory")
+        .to_path_buf();
+    std::fs::remove_dir_all(&root).unwrap();
+    scratch.assert_home_untouched();
+}

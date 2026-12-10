@@ -647,9 +647,12 @@ impl Snapshot {
     }
 
     /// Remove the snapshot's directory. Dropping a `Snapshot` removes it too.
+    ///
+    /// A removal that fails is reported, and the drop that follows tries once more.
     pub fn close(mut self) -> Result<()> {
+        remove_tree(&self.root)?;
         self.removed = true;
-        remove_tree(&self.root)
+        Ok(())
     }
 }
 
