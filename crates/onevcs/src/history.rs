@@ -419,11 +419,17 @@ fn parse_batch(mut bytes: &[u8], ids: Vec<String>) -> Result<Vec<Commit>> {
             .parse()
             .map_err(|_| invalid(format!("git cat-file --batch answered {header:?}")))?;
         let start = end + 1;
-        let content = bytes
-            .get(start..start + size)
+        let stop = start
+            .checked_add(size)
+            .filter(|stop| *stop < bytes.len())
             .ok_or_else(|| invalid("git cat-file --batch ended inside a commit"))?;
-        commits.push(parse_commit(id, content));
-        bytes = bytes.get(start + size + 1..).unwrap_or_default();
+        if bytes[stop] != b'\n' {
+            return Err(invalid(format!(
+                "git cat-file --batch did not end commit {id} where its size said"
+            )));
+        }
+        commits.push(parse_commit(id, &bytes[start..stop]));
+        bytes = &bytes[stop + 1..];
     }
     Ok(commits)
 }

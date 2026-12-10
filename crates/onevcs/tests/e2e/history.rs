@@ -846,6 +846,13 @@ fn a_restored_directory_is_replaced_whole_and_unusable_inputs_are_refused() {
     assert!(!at.join("dir/stray.txt").exists());
     assert!(!at.join("dir/added.txt").exists());
 
+    for unusable_id in ["abc", &"a".repeat(65)] {
+        let refused = history::is_ancestor(&repo, &Sha(unusable_id.to_owned()), &change);
+        assert!(
+            matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("4 to 64")),
+            "{unusable_id:?}: {refused:?}"
+        );
+    }
     for unusable in [
         "../outside.txt",
         "",
@@ -943,16 +950,44 @@ fn the_repository_asked_is_the_one_named_whatever_git_dir_the_caller_inherited()
     let scratch = Scratch::new();
     let decoy = scratch.init("decoy");
     write(&decoy, "decoy.txt", "decoy\n");
-    scratch.commit(&decoy, "the decoy");
+    let decoyed = scratch.commit(&decoy, "the decoy");
     let Changed { repo, past, change } = changed_history(&scratch);
 
-    // As a caller running inside a git hook of some other repository would have it.
-    std::env::set_var("GIT_DIR", decoy.join(".git"));
+    // As a caller running inside a git hook of some other repository would have it,
+    // with every variable that could point git anywhere but where it is run.
+    let decoy_git = decoy.join(".git");
+    std::env::set_var("GIT_DIR", &decoy_git);
     std::env::set_var("GIT_WORK_TREE", &decoy);
-    std::env::set_var("GIT_INDEX_FILE", decoy.join(".git").join("index"));
-    std::env::set_var("GIT_OBJECT_DIRECTORY", decoy.join(".git").join("objects"));
+    std::env::set_var("GIT_INDEX_FILE", decoy_git.join("index"));
+    std::env::set_var("GIT_OBJECT_DIRECTORY", decoy_git.join("objects"));
+    std::env::set_var(
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        decoy_git.join("objects"),
+    );
+    std::env::set_var("GIT_COMMON_DIR", &decoy_git);
+    std::env::set_var("GIT_NAMESPACE", "decoy");
+    std::env::set_var("GIT_PREFIX", "no/such/prefix/");
+    std::env::set_var("GIT_CEILING_DIRECTORIES", &repo);
+    std::env::set_var("GIT_DISCOVERY_ACROSS_FILESYSTEM", "0");
 
     assert_eq!(id_of(&repo, "HEAD"), change);
+    assert_eq!(
+        id_of(&repo, "main"),
+        change,
+        "no namespace hides the branch"
+    );
+    assert_eq!(
+        history::commit(&repo.join("dir"), "HEAD")
+            .unwrap()
+            .map(|c| c.id),
+        Some(change.clone()),
+        "found from a subdirectory, past an inherited ceiling"
+    );
+    assert_eq!(
+        history::commit(&repo, &decoyed.0).unwrap(),
+        None,
+        "no other repository's objects are borrowed"
+    );
     assert_eq!(
         history::changes(&repo, Some(&past), &change).unwrap().len(),
         5
@@ -1265,5 +1300,38 @@ fn a_close_that_cannot_remove_the_snapshot_says_so() {
         .expect("the snapshot's own directory")
         .to_path_buf();
     std::fs::remove_dir_all(&root).unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_restored_path_is_matched_literally_never_as_a_pattern() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("patterns");
+    write(&repo, "x[ab].txt", "literal before\n");
+    write(&repo, "xa.txt", "matched before\n");
+    let before = scratch.commit(&repo, "before");
+    write(&repo, "x[ab].txt", "literal after\n");
+    write(&repo, "xa.txt", "matched after\n");
+    let after = scratch.commit(&repo, "after");
+
+    let mut snapshot = Snapshot::open(&repo, Some(&before)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    snapshot
+        .restore_paths(&after, &[path("x[ab].txt")])
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(at.join("x[ab].txt")).unwrap(),
+        "literal after\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at.join("xa.txt")).unwrap(),
+        "matched before\n",
+        "a path the name would match as a pattern is left alone"
+    );
+    assert_eq!(
+        scratch.git(&at, &["diff", "HEAD", "--name-only"]),
+        "x[ab].txt"
+    );
+    snapshot.close().unwrap();
     scratch.assert_home_untouched();
 }

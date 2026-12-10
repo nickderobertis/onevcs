@@ -4351,6 +4351,15 @@ fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
         "pub fn close(self) -> Result<()>;",
         "Renamed { from: PathBuf, to: PathBuf },",
         "TypeChanged { path: PathBuf },",
+        "Added { path: PathBuf },",
+        "Deleted { path: PathBuf },",
+        "Modified { path: PathBuf },",
+        "pub struct Commit {",
+        "pub id: Sha,",
+        "pub parents: Vec<Sha>,",
+        "pub summary: String,",
+        "pub enum Change {",
+        "pub struct Snapshot { /* private */ }",
     ] {
         assert!(
             declarations.contains(declared),
