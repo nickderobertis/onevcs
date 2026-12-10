@@ -57,6 +57,7 @@
 //! nothing in `repo` — refs, config, index, working tree, worktree list, stash or
 //! objects — is opened for writing.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use crate::error::{invalid, Error, Result};
@@ -108,12 +109,11 @@ pub enum Change {
     },
 }
 
-/// Environment every read here runs under: replacement refs are not applied, and a
-/// partial clone is never made to fetch an object it lacks, so a read stays local.
+/// Environment every read here runs under: replacement refs are not applied, and git
+/// never stops to ask a terminal for anything.
 fn read_env() -> Vec<(String, String)> {
     vec![
         ("GIT_NO_REPLACE_OBJECTS".to_owned(), "1".to_owned()),
-        ("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned()),
         ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
     ]
 }
@@ -136,10 +136,14 @@ fn checked(repo: &Path, args: &[&str]) -> Result<Plain> {
     }
 }
 
-fn failed(repo: &Path, args: &[&str], output: &Plain) -> Error {
+fn failed<A: AsRef<OsStr>>(repo: &Path, args: &[A], output: &Plain) -> Error {
+    let spelled: Vec<_> = args
+        .iter()
+        .map(|arg| arg.as_ref().to_string_lossy())
+        .collect();
     invalid(format!(
         "git {} failed in {} (exit {}): {}",
-        args.join(" "),
+        spelled.join(" "),
         repo.display(),
         output.status,
         if output.stderr.is_empty() {
@@ -463,10 +467,7 @@ impl Snapshot {
         let at = at.map(|at| present(repo, at)).transpose()?;
         let objects = git_owned(repo, "objects")?;
         let shallow = git_owned(repo, "shallow")?;
-        // A git predating the question knows one format, which is the default.
-        let format = run(repo, &["rev-parse", "--show-object-format"])
-            .map(|output| trimmed(&output))
-            .unwrap_or_default();
+        let format = ObjectFormat::of(repo)?;
 
         let root = tempfile::Builder::new()
             .prefix("onevcs-snapshot-")
@@ -479,7 +480,7 @@ impl Snapshot {
             removed: false,
         };
         // Built inside the value, so a failure part way removes what it made.
-        snapshot.build(&objects, &shallow, &format, at.as_deref())?;
+        snapshot.build(&objects, &shallow, format, at.as_deref())?;
         Ok(snapshot)
     }
 
@@ -487,7 +488,7 @@ impl Snapshot {
         &mut self,
         objects: &Path,
         shallow: &Path,
-        format: &str,
+        format: ObjectFormat,
         at: Option<&str>,
     ) -> Result<()> {
         let templates = self.root.join("templates");
@@ -495,9 +496,9 @@ impl Snapshot {
             std::fs::create_dir_all(directory).map_err(crate::error::at("create", directory))?;
         }
         let template = format!("--template={}", git::git_path(&templates).display());
-        let object_format = format!("--object-format={format}");
+        let object_format = format!("--object-format={}", format.as_str());
         let mut init = vec!["init", "--quiet", template.as_str()];
-        if !format.is_empty() && format != "sha1" {
+        if format == ObjectFormat::Sha256 {
             init.push(&object_format);
         }
         self.git(&init)?;
@@ -509,7 +510,7 @@ impl Snapshot {
         let alternates = info.join("alternates");
         let borrowed =
             std::path::absolute(objects).map_err(crate::error::at("resolve", objects))?;
-        let line = format!("{}\n", git::git_path(&borrowed).display()).replace('\\', "/");
+        let line = alternates_line(git::git_path(&borrowed))?;
         std::fs::write(&alternates, line).map_err(crate::error::at("write", &alternates))?;
         if shallow.is_file() {
             let copied = dot_git.join("shallow");
@@ -532,8 +533,6 @@ impl Snapshot {
             ("core.autocrlf", "false"),
             ("core.symlinks", symlinks),
             ("core.hooksPath", hooks.as_str()),
-            ("gc.auto", "0"),
-            ("maintenance.auto", "false"),
             ("commit.gpgSign", "false"),
         ] {
             self.git(&["config", key, value])?;
@@ -560,11 +559,11 @@ impl Snapshot {
         made
     }
 
-    fn git(&self, args: &[&str]) -> Result<Plain> {
+    fn git<A: AsRef<OsStr>>(&self, args: &[A]) -> Result<Plain> {
         self.git_with(args, &[])
     }
 
-    fn git_with(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Plain> {
+    fn git_with<A: AsRef<OsStr>>(&self, args: &[A], env: &[(&str, &str)]) -> Result<Plain> {
         let mut environment = read_env();
         environment.extend(env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
         let output = git::plain(args, &self.tree, &environment, None)?;
@@ -613,25 +612,35 @@ impl Snapshot {
     pub fn restore_paths(&mut self, source: &Sha, paths: &[PathBuf]) -> Result<()> {
         let source = present(&self.tree, source)?;
         for path in paths {
-            let spelled = repository_path(path)?;
-            let literal = format!(":(literal){spelled}");
+            let parts = repository_path(path)?;
+            let spelled = joined(&parts);
+            let literal = prefixed(":(literal)", &spelled);
             // Whatever stands there now goes first, from both, so a directory is
             // left holding exactly what the source's holds.
             self.git(&[
-                "rm",
-                "-r",
-                "-q",
-                "--cached",
-                "--ignore-unmatch",
-                "--",
+                OsStr::new("rm"),
+                OsStr::new("-r"),
+                OsStr::new("-q"),
+                OsStr::new("--cached"),
+                OsStr::new("--ignore-unmatch"),
+                OsStr::new("--"),
                 &literal,
             ])?;
-            let on_disk = self.tree.join(path);
-            remove_entry(&on_disk)?;
-            let named = format!("{source}:{spelled}");
-            let exists = git::plain(&["cat-file", "-e", &named], &self.tree, &read_env(), None)?;
+            remove_entry(&self.tree, &parts)?;
+            let named = prefixed(&format!("{source}:"), &spelled);
+            let exists = git::plain(
+                &[OsStr::new("cat-file"), OsStr::new("-e"), &named],
+                &self.tree,
+                &read_env(),
+                None,
+            )?;
             if exists.status == 0 {
-                self.git(&["checkout", &source, "--", &literal])?;
+                self.git(&[
+                    OsStr::new("checkout"),
+                    OsStr::new(&source),
+                    OsStr::new("--"),
+                    &literal,
+                ])?;
             }
         }
         Ok(())
@@ -663,19 +672,65 @@ fn git_owned(repo: &Path, name: &str) -> Result<PathBuf> {
     })
 }
 
-/// A caller's path as git names it inside the repository: relative, inside it, and
-/// `/`-separated whichever separator the caller's platform wrote.
-fn repository_path(path: &Path) -> Result<String> {
+/// The hash a repository names its objects with, which a snapshot borrowing its store
+/// must name them with too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ObjectFormat {
+    Sha1,
+    Sha256,
+}
+
+impl ObjectFormat {
+    fn of(repo: &Path) -> Result<ObjectFormat> {
+        let output = checked(repo, &["rev-parse", "--show-object-format"])?;
+        match trimmed(&output).as_str() {
+            "sha1" => Ok(ObjectFormat::Sha1),
+            "sha256" => Ok(ObjectFormat::Sha256),
+            other => Err(invalid(format!(
+                "{} names its objects with {other:?}, which a snapshot cannot borrow",
+                repo.display()
+            ))),
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            ObjectFormat::Sha1 => "sha1",
+            ObjectFormat::Sha256 => "sha256",
+        }
+    }
+}
+
+/// The one line of an alternates file naming `store`.
+///
+/// git reads that file a line at a time and takes a line opening with `"` as quoted,
+/// so a store whose path holds a newline or opens with a quote — or is not text this
+/// process can write as git reads it — is refused rather than written as some other
+/// path. Windows' separators are written as `/`, which git there reads alike.
+fn alternates_line(store: &Path) -> Result<String> {
+    let spelled = store
+        .to_str()
+        .filter(|spelled| !spelled.contains(['\n', '\r']) && !spelled.starts_with('"'));
+    let Some(spelled) = spelled else {
+        return Err(invalid(format!(
+            "{} cannot be named in an alternates file, so no snapshot can borrow it",
+            store.display()
+        )));
+    };
+    #[cfg(windows)]
+    let spelled = spelled.replace('\\', "/");
+    Ok(format!("{spelled}\n"))
+}
+
+/// A caller's path as git names it inside the repository: its components, relative,
+/// inside it, whichever separator the caller's platform wrote. A component need not
+/// be UTF-8, so a path [`changes`] reported is always one this takes back.
+fn repository_path(path: &Path) -> Result<Vec<OsString>> {
     use std::path::Component;
     let mut parts = Vec::new();
     for component in path.components() {
         match component {
-            Component::Normal(part) => parts.push(part.to_str().ok_or_else(|| {
-                invalid(format!(
-                    "{} is not a path git can be asked about",
-                    path.display()
-                ))
-            })?),
+            Component::Normal(part) => parts.push(part.to_owned()),
             Component::CurDir => {}
             _ => {
                 return Err(invalid(format!(
@@ -686,17 +741,52 @@ fn repository_path(path: &Path) -> Result<String> {
             }
         }
     }
-    if parts.is_empty() || parts.first() == Some(&".git") {
+    if parts.first().is_none_or(|first| first == ".git") {
         return Err(invalid(format!(
             "{} names no path in the repository's tree",
             path.display()
         )));
     }
-    Ok(parts.join("/"))
+    Ok(parts)
 }
 
-/// Remove one working-tree entry, whatever kind it is; an absent one is already gone.
-fn remove_entry(path: &Path) -> Result<()> {
+/// Components joined as git spells a path: with `/`, on every platform.
+fn joined(parts: &[OsString]) -> OsString {
+    let mut spelled = OsString::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            spelled.push("/");
+        }
+        spelled.push(part);
+    }
+    spelled
+}
+
+fn prefixed(prefix: &str, spelled: &OsStr) -> OsString {
+    let mut whole = OsString::from(prefix);
+    whole.push(spelled);
+    whole
+}
+
+/// Remove the working-tree entry `parts` names below `tree`, whatever kind it is; an
+/// absent one is already gone.
+///
+/// Every ancestor is looked at without following it: where one is a symlink or a
+/// file, nothing at that path is inside the tree at all, and following the link would
+/// delete whatever it points at — outside the snapshot, the source repository included.
+fn remove_entry(tree: &Path, parts: &[OsString]) -> Result<()> {
+    let mut path = tree.to_path_buf();
+    for (index, part) in parts.iter().enumerate() {
+        path.push(part);
+        if index + 1 == parts.len() {
+            break;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {}
+            _ => return Ok(()),
+        }
+    }
+    let path = path.as_path();
     let removed = match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => Err(error),

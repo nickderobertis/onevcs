@@ -1407,8 +1407,8 @@ const LOCATING: &[&str] = &[
 /// registered is read without this host's onevcs state being consulted or written.
 /// The caller's own `GIT_DIR` and its kin are dropped, so the repository asked is the
 /// one `cwd` names however this process was started — inside a hook included.
-pub(crate) fn plain(
-    args: &[&str],
+pub(crate) fn plain<A: AsRef<std::ffi::OsStr>>(
+    args: &[A],
     cwd: &Path,
     env: &[(String, String)],
     input: Option<&[u8]>,
@@ -1418,13 +1418,20 @@ pub(crate) fn plain(
     for name in LOCATING {
         command.env_remove(name);
     }
+    // Arguments may be paths that are not UTF-8; they reach git as they are, and only
+    // the words naming the run in a refusal are rendered lossily.
+    let spelled: Vec<String> = args
+        .iter()
+        .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+        .collect();
+    let spelled: Vec<&str> = spelled.iter().map(String::as_str).collect();
     let ran = bounded(
         command,
         Some(cwd),
         env,
         Bound::Ordinary,
-        &format!("git {}", args.join(" ")),
-        |e| unstarted(&e, args, Some(cwd)),
+        &format!("git {}", spelled.join(" ")),
+        |e| unstarted(&e, &spelled, Some(cwd)),
         Ending {
             stop: None,
             elapse: Elapse::Refuse,

@@ -8046,13 +8046,14 @@ pub mod history {
   list. Every object it writes lands in its own store. Its local configuration fixes
   what a host's global configuration would otherwise vary: no line-ending conversion
   (`core.autocrlf=false`), symlinks written where this process can make them, no hooks,
-  no automatic maintenance, no signing. A recorded commit is made by plumbing under a
+  no signing. A recorded commit is made by plumbing under a
   fixed identity, so a host with no git identity configured can record one. A shallow
   `repo`'s boundary is copied in, so history in the snapshot reads as it does in `repo`.
 - **A restored path is replaced whole.** What stands at the path is removed from index
   and working tree first and the source's entry checked out over it, so a directory is
   left holding exactly what the source's holds and a path the source lacks is gone
-  from both.
+  from both. A path below a symlink is inside nothing, so the link is never followed
+  to remove what it points at.
 
 ---
 
