@@ -1768,7 +1768,12 @@ every time a pass met a session's leftover worker.
   destination the host refused to say about is screened.
 - **A probe the host did not answer is neither an answer nor a refusal.** Rate limited,
   `5xx`, or no HTTP response at all (`gh::Unanswered`, read off `gh api --include`'s
-  status and headers) records nothing — the last answer stands — and the write is held
+  status and headers) is asked once more of GitHub's GraphQL API, whose allowance is
+  separate (`GitHub::visibility_by_graphql`), and its answer is recorded as a REST one
+  is. A REST refusal is an answer and never reaches GraphQL. Unanswered by both, it
+  records nothing — the last recorded answer stays in the registry, but is never
+  *answered* from, since a repository made private since would read as public; `inspect`
+  says `unknown` — and the write is held
   as `Unavailability::HostVisibility`, exit 2, before a term is derived. Screening it
   instead read every repository whose answer was lost as private, and refused public
   work for carrying its own destination's name (onevcs#432). The reason is built from

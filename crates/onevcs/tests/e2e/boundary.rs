@@ -883,6 +883,131 @@ fn inspect_answers_visibility_alone_refreshed_recorded_and_overridden() {
     assert_eq!(output.status.code(), Some(2));
 }
 
+/// How many times the substituted host was asked a repository's visibility through
+/// GitHub's GraphQL API.
+fn graphql_visibility_reads(host: &Boundary) -> usize {
+    host.world
+        .host_calls()
+        .iter()
+        .filter(|call| call.starts_with("api graphql") && call.contains("{ visibility }"))
+        .count()
+}
+
+#[test]
+fn inspect_answers_from_graphql_when_the_rest_quota_is_spent() {
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    host.world
+        .host_visibility("sample-owner/openwidget", "rate-limited:1792285566");
+    for (graphql, answered) in [
+        ("PUBLIC", "public"),
+        ("PRIVATE", "private"),
+        ("INTERNAL", "private"),
+    ] {
+        host.world
+            .host_graphql_visibility("sample-owner/openwidget", graphql);
+        let asked = graphql_visibility_reads(&host);
+        let answer = host.inspect("github.com/sample-owner/openwidget");
+        assert_eq!(answer.code, 0, "{graphql}: {}", answer.stderr);
+        assert_eq!(
+            answer.stdout.trim(),
+            format!(r#"{{"visibility":"{answered}"}}"#),
+            "{graphql}"
+        );
+        assert_eq!(graphql_visibility_reads(&host), asked + 1, "{graphql}");
+        // Recorded exactly as a REST answer is: observed by the host, stamped now.
+        let recorded = &host.registry()["identities"]["github.com/sample-owner/openwidget"];
+        assert_eq!(recorded["visibility"], answered, "{graphql}: {recorded}");
+        assert_eq!(recorded["observation"], "host", "{graphql}: {recorded}");
+        assert!(
+            recorded["observed_at"]
+                .as_str()
+                .is_some_and(|at| at.ends_with('Z')),
+            "{graphql}: {recorded}"
+        );
+    }
+
+    // A GraphQL answer that does not say, and a GraphQL refusal, are refused as the REST
+    // read refuses one, and recorded unknown over the answer held before.
+    for refused in ["fieldless", "refuse"] {
+        host.world
+            .host_graphql_visibility("sample-owner/openwidget", "PUBLIC");
+        assert_eq!(
+            host.inspect("openwidget").stdout.trim(),
+            r#"{"visibility":"public"}"#
+        );
+        host.world
+            .host_graphql_visibility("sample-owner/openwidget", refused);
+        assert_eq!(
+            host.inspect("openwidget").stdout.trim(),
+            r#"{"visibility":"unknown"}"#,
+            "{refused}"
+        );
+        let recorded = &host.registry()["identities"]["github.com/sample-owner/openwidget"];
+        assert_eq!(recorded.get("visibility"), None, "{refused}: {recorded}");
+        assert_eq!(recorded.get("observed_at"), None, "{refused}: {recorded}");
+    }
+}
+
+#[test]
+fn inspect_answers_unknown_and_records_nothing_when_neither_api_answers() {
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    // The host said public, and that observation is recorded.
+    assert_eq!(
+        host.inspect("github.com/sample-owner/openwidget")
+            .stdout
+            .trim(),
+        r#"{"visibility":"public"}"#
+    );
+    let recorded = host.registry()["identities"]["github.com/sample-owner/openwidget"].clone();
+    assert_eq!(recorded["visibility"], "public");
+    assert_eq!(recorded["observation"], "host");
+
+    // Both of the host's allowances are spent: the recorded public is never answered in
+    // place of a fresh one, and nothing is recorded over it.
+    host.world
+        .host_visibility("sample-owner/openwidget", "rate-limited:1792285566");
+    host.world
+        .host_graphql_visibility("sample-owner/openwidget", "rate-limited");
+    let answer = host.inspect("openwidget");
+    assert_eq!(answer.code, 0, "{}", answer.stderr);
+    assert_eq!(answer.stdout.trim(), r#"{"visibility":"unknown"}"#);
+    assert_eq!(graphql_visibility_reads(&host), 1);
+    assert_eq!(
+        host.registry()["identities"]["github.com/sample-owner/openwidget"],
+        recorded,
+        "the record moved"
+    );
+}
+
+#[test]
+fn inspect_takes_a_rest_refusal_as_the_answer_and_asks_graphql_nothing() {
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    assert_eq!(
+        host.inspect("github.com/sample-owner/openwidget")
+            .stdout
+            .trim(),
+        r#"{"visibility":"public"}"#
+    );
+    // GraphQL would say public, and is not asked: a 404 is the host's answer.
+    host.world
+        .host_graphql_visibility("sample-owner/openwidget", "PUBLIC");
+    for refusal in ["refuse", "forbidden"] {
+        host.world
+            .host_visibility("sample-owner/openwidget", refusal);
+        let answer = host.inspect("openwidget");
+        assert_eq!(answer.code, 0, "{refusal}: {}", answer.stderr);
+        assert_eq!(
+            answer.stdout.trim(),
+            r#"{"visibility":"unknown"}"#,
+            "{refusal}"
+        );
+        let recorded = &host.registry()["identities"]["github.com/sample-owner/openwidget"];
+        assert_eq!(recorded.get("visibility"), None, "{refusal}: {recorded}");
+        assert_eq!(recorded.get("observed_at"), None, "{refusal}: {recorded}");
+    }
+    assert_eq!(graphql_visibility_reads(&host), 0, "GraphQL was asked");
+}
+
 #[test]
 fn check_takes_its_destination_from_the_flag_and_refuses_one_that_disagrees() {
     let host = Boundary::new("{publication: local-direct, approvals: none}");

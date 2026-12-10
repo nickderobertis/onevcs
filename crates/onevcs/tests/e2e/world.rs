@@ -579,6 +579,18 @@ impl World {
         std::fs::write(answer, visibility).expect("the host's visibility answer");
     }
 
+    /// What the substituted host's GraphQL API says one repository's visibility is,
+    /// once its REST read went unanswered: `PUBLIC`, `PRIVATE`, `INTERNAL`, `fieldless`
+    /// for an answer without it, `refuse` for a repository the credential cannot see,
+    /// or `rate-limited`. A repository it has been told nothing about is rate limited
+    /// there too.
+    pub fn host_graphql_visibility(&self, slug: &str, visibility: &str) {
+        let answer = self.path("gh-state/graphql-visibility").join(slug);
+        std::fs::create_dir_all(answer.parent().expect("an owner directory"))
+            .expect("a GraphQL visibility directory");
+        std::fs::write(answer, visibility).expect("the GraphQL visibility answer");
+    }
+
     /// What the substituted host reports as a change request's checks.
     ///
     /// One `|`-separated row per check: name, status, conclusion, and whether it
