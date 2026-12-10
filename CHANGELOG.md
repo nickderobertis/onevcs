@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.1](https://github.com/nickderobertis/onevcs/compare/v0.73.0...v0.73.1) - 2026-12-10
+
+### Added
+
+- *(history)* read commits, changes and throwaway snapshots of any local git repository ([#762](https://github.com/nickderobertis/onevcs/pull/762))
+
 ## [0.73.0](https://github.com/nickderobertis/onevcs/compare/v0.72.0...v0.73.0) - 2026-12-08
 
 ### Added
