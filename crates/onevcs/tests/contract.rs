@@ -4300,6 +4300,78 @@ fn the_amendment_declares_the_registered_identity_read() {
     );
 }
 
+#[test]
+fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
+    // The signatures are fixed for `llmlint-test-package`, which is written against
+    // exactly these: a rename or a retype here is a break in another repository.
+    use onevcs::history::{self, Change, Commit, Snapshot};
+    use onevcs::{Result, Sha};
+    use std::path::{Path, PathBuf};
+
+    let _: fn(&Path, &str) -> Result<Option<Commit>> = history::commit;
+    let _: fn(&Path, &Sha, &Sha) -> Result<bool> = history::is_ancestor;
+    let _: fn(&Path) -> Result<bool> = history::is_shallow;
+    let _: fn(&Path, Option<&Sha>, &Sha) -> Result<Vec<Change>> = history::changes;
+    type Log = fn(&Path, Option<&Sha>, &Sha, bool) -> Result<Vec<Commit>>;
+    let _: Log = history::log;
+    let _: fn(&Path, Option<&Sha>) -> Result<Snapshot> = Snapshot::open;
+    let _: fn(&Snapshot) -> &Path = Snapshot::path;
+    let _: fn(&mut Snapshot, &str) -> Result<Sha> = Snapshot::record;
+    let _: fn(&mut Snapshot, &Sha, &[PathBuf]) -> Result<()> = Snapshot::restore_paths;
+    let _: fn(Snapshot) -> Result<()> = Snapshot::close;
+    let commit = |c: Commit| -> (Sha, Vec<Sha>, String) { (c.id, c.parents, c.summary) };
+    let _ = commit;
+    let change = |c: Change| -> Vec<PathBuf> {
+        match c {
+            Change::Added { path }
+            | Change::Deleted { path }
+            | Change::Modified { path }
+            | Change::TypeChanged { path } => vec![path],
+            Change::Renamed { from, to } => vec![from, to],
+        }
+    };
+    let _ = change;
+
+    let declarations = amendment_declaring("pub mod history");
+    // The module's rustdoc restates the same surface for a reader of the crate's
+    // docs, and is held to the amendment here so the two cannot drift.
+    let rustdoc =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
+            .expect("the history module's source");
+    for declared in [
+        "pub fn commit(repo: &Path, rev: &str) -> Result<Option<Commit>>;",
+        "pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool>;",
+        "pub fn is_shallow(repo: &Path) -> Result<bool>;",
+        "pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;",
+        "pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;",
+        "pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot>;",
+        "pub fn path(&self) -> &Path;",
+        "pub fn record(&mut self, message: &str) -> Result<Sha>;",
+        "pub fn restore_paths(&mut self, source: &Sha, paths: &[PathBuf]) -> Result<()>;",
+        "pub fn close(self) -> Result<()>;",
+        "Renamed { from: PathBuf, to: PathBuf },",
+        "TypeChanged { path: PathBuf },",
+        "Added { path: PathBuf },",
+        "Deleted { path: PathBuf },",
+        "Modified { path: PathBuf },",
+        "pub struct Commit {",
+        "pub id: Sha,",
+        "pub parents: Vec<Sha>,",
+        "pub summary: String,",
+        "pub enum Change {",
+        "pub struct Snapshot { /* private */ }",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the history amendment no longer declares {declared:?}: {declarations}"
+        );
+        assert!(
+            rustdoc.contains(declared),
+            "the history module's rustdoc no longer states {declared:?}"
+        );
+    }
+}
+
 /// The envelope fixture as a value, with the labels the contract stamps on it.
 fn envelope(source: &str, kind: &str) -> Envelope {
     serde_json::from_value(envelope_fixture(source, kind)).expect("the fixture deserializes")

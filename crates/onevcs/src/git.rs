@@ -1349,12 +1349,12 @@ fn unstarted(error: &std::io::Error, args: &[&str], cwd: Option<&Path>) -> Error
 /// metadata. Keep canonical paths in our records, but simplify them where they
 /// leave this process for Git.
 #[cfg(windows)]
-fn git_path(path: &Path) -> &Path {
+pub(crate) fn git_path(path: &Path) -> &Path {
     dunce::simplified(path)
 }
 
 #[cfg(not(windows))]
-fn git_path(path: &Path) -> &Path {
+pub(crate) fn git_path(path: &Path) -> &Path {
     path
 }
 
@@ -1371,6 +1371,78 @@ fn git_location(value: &str) -> Cow<'_, str> {
 #[cfg(not(windows))]
 fn git_location(value: &str) -> Cow<'_, str> {
     Cow::Borrowed(value)
+}
+
+/// What one git command run by [`plain`] wrote, with its standard output as git's own
+/// bytes: a `-z` listing names paths, and a path need not be UTF-8.
+#[derive(Debug, Clone)]
+pub(crate) struct Plain {
+    /// git's exit status.
+    pub status: i32,
+    /// git's standard output, unconverted.
+    pub stdout: Vec<u8>,
+    /// git's standard error, for a message a human reads.
+    pub stderr: String,
+}
+
+/// The variables through which a caller's own environment would point git at some
+/// other repository, index or object store than the directory it is run in.
+const LOCATING: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    ALTERNATE_OBJECTS,
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+];
+
+/// Run one git command in `cwd` exactly as asked, bounded, and nothing else.
+///
+/// No memo, no proof, no checkout turn and no in-process answer: each of those is
+/// keyed to, or recorded under, the state root, and this is how a repository nobody
+/// registered is read without this host's onevcs state being consulted or written.
+/// The caller's own `GIT_DIR` and its kin are dropped, so the repository asked is the
+/// one `cwd` names however this process was started — inside a hook included.
+pub(crate) fn plain<A: AsRef<std::ffi::OsStr>>(
+    args: &[A],
+    cwd: &Path,
+    env: &[(String, String)],
+    input: Option<&[u8]>,
+) -> Result<Plain> {
+    let mut command = Command::new(git_program());
+    command.args(args);
+    for name in LOCATING {
+        command.env_remove(name);
+    }
+    // Arguments may be paths that are not UTF-8; they reach git as they are, and only
+    // the words naming the run in a refusal are rendered lossily.
+    let spelled: Vec<String> = args
+        .iter()
+        .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+        .collect();
+    let spelled: Vec<&str> = spelled.iter().map(String::as_str).collect();
+    let ran = bounded(
+        command,
+        Some(cwd),
+        env,
+        Bound::Ordinary,
+        &format!("git {}", spelled.join(" ")),
+        |e| unstarted(&e, &spelled, Some(cwd)),
+        Ending {
+            stop: None,
+            elapse: Elapse::Refuse,
+            input,
+        },
+    )?;
+    Ok(Plain {
+        status: ran.status,
+        stdout: ran.stdout,
+        stderr: prose(&ran.stderr).trim().to_owned(),
+    })
 }
 
 /// Run one git command and turn a non-zero status into an error naming it.

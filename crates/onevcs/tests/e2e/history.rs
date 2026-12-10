@@ -1,0 +1,1396 @@
+//! `onevcs::history`, driven over real git repositories nobody registered.
+//!
+//! This module drives the library in process, like `declaration`, because the
+//! surface under test *is* a library one: there is no command for it, and the
+//! promise is that a linking consumer reads any repository's history — and opens a
+//! throwaway checkout of it — with no onevcs setup at all. So every journey builds
+//! its repositories with the real `git`, points `ONEVCS_HOME` at an empty directory,
+//! and finishes by asserting that directory is still empty.
+//!
+//! It runs on every platform, Windows included: a symlink is committed through the
+//! index (`update-index --cacheinfo 120000`), which needs no privilege, and a
+//! working-tree symlink is expected only where this process could make one.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use onevcs::history::{self, Change, Snapshot};
+use onevcs::Sha;
+
+/// One scratch directory per journey, with the state root a host with no onevcs
+/// setup has: an empty one.
+struct Scratch {
+    dir: tempfile::TempDir,
+    clock: std::cell::Cell<u64>,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let home = dir.path().join("onevcs-home");
+        std::fs::create_dir(&home).expect("an empty state root");
+        // Each test runs in its own process under nextest, so this is the test's alone.
+        std::env::set_var("ONEVCS_HOME", &home);
+        Scratch {
+            dir,
+            clock: std::cell::Cell::new(1_700_000_000),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// Run git in `cwd`, with an identity, a stable clock (so history orders by the
+    /// sequence it was made in), and none of this host's line-ending conversion.
+    fn git(&self, cwd: &Path, args: &[&str]) -> String {
+        let output = self.git_output(cwd, args);
+        assert!(
+            output.status.success(),
+            "git {args:?} in {} failed: {}",
+            cwd.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    fn git_output(&self, cwd: &Path, args: &[&str]) -> std::process::Output {
+        let tick = self.clock.get() + 60;
+        self.clock.set(tick);
+        let date = format!("{tick} +0000");
+        Command::new("git")
+            .args([
+                "-c",
+                "user.name=History Journey",
+                "-c",
+                "user.email=journey@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "init.defaultBranch=main",
+            ])
+            .args(args)
+            .current_dir(cwd)
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_DATE", &date)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git runs")
+    }
+
+    fn init(&self, name: &str) -> PathBuf {
+        let repo = self.path(name);
+        std::fs::create_dir_all(&repo).expect("a repository directory");
+        self.git(&repo, &["init", "--quiet"]);
+        repo
+    }
+
+    fn commit(&self, repo: &Path, message: &str) -> Sha {
+        self.git(repo, &["add", "--all"]);
+        self.git(repo, &["commit", "--quiet", "--allow-empty", "-m", message]);
+        Sha(self.git(repo, &["rev-parse", "HEAD"]))
+    }
+
+    /// Replace `path` in the index with a symlink to `target`, as git stores one: a
+    /// blob holding the target, at mode 120000. Works where symlinks cannot be made.
+    fn stage_symlink(&self, repo: &Path, path: &str, target: &str) {
+        let blob_source = self.path("link-target");
+        std::fs::write(&blob_source, target).expect("the link's target text");
+        let blob = self.git(
+            repo,
+            &[
+                "hash-object",
+                "-w",
+                blob_source.to_str().expect("a UTF-8 scratch path"),
+            ],
+        );
+        let _ = self.git_output(
+            repo,
+            &["rm", "--cached", "--quiet", "--ignore-unmatch", path],
+        );
+        self.git(
+            repo,
+            &[
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                &format!("120000,{blob},{path}"),
+            ],
+        );
+    }
+
+    /// The state root is exactly as a host with no onevcs setup has it: empty.
+    fn assert_home_untouched(&self) {
+        let home = self.path("onevcs-home");
+        let entries: Vec<_> = std::fs::read_dir(&home)
+            .expect("the state root still exists")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert!(
+            entries.is_empty(),
+            "history wrote to ONEVCS_HOME: {entries:?}"
+        );
+    }
+}
+
+fn write(repo: &Path, path: &str, content: &str) {
+    let path = repo.join(path);
+    std::fs::create_dir_all(path.parent().expect("a parent")).expect("its directory");
+    std::fs::write(path, content).expect("a file");
+}
+
+fn lines(count: usize, tag: &str) -> String {
+    (0..count).map(|n| format!("{tag} line {n}\n")).collect()
+}
+
+/// A commit's id, or a failure naming the revision.
+fn id_of(repo: &Path, rev: &str) -> Sha {
+    history::commit(repo, rev)
+        .expect("the read answers")
+        .unwrap_or_else(|| panic!("{rev} names a commit"))
+        .id
+}
+
+fn ids(commits: &[history::Commit]) -> Vec<Sha> {
+    commits.iter().map(|commit| commit.id.clone()).collect()
+}
+
+fn sorted(mut changes: Vec<Change>) -> Vec<Change> {
+    changes.sort_by_key(|change| format!("{change:?}"));
+    changes
+}
+
+fn path(value: &str) -> PathBuf {
+    PathBuf::from(value)
+}
+
+/// The base `past` and the commit `change` after it: one each of an added, a
+/// deleted, a modified, a renamed-and-edited and a file-to-symlink path.
+struct Changed {
+    repo: PathBuf,
+    past: Sha,
+    change: Sha,
+}
+
+fn changed_history(scratch: &Scratch) -> Changed {
+    let repo = scratch.init("source");
+    write(&repo, "keep.txt", "kept\n");
+    write(&repo, "gone.txt", "going\n");
+    write(&repo, "edit.txt", "before\n");
+    write(&repo, "dir/old.txt", &lines(20, "moved"));
+    write(&repo, "typed.txt", "a plain file\n");
+    let past = scratch.commit(&repo, "the past");
+
+    write(
+        &repo,
+        "dir/added.txt",
+        "first added line\nsecond added line\n",
+    );
+    std::fs::remove_file(repo.join("gone.txt")).expect("a deletion");
+    write(&repo, "edit.txt", "after\n");
+    std::fs::remove_file(repo.join("dir/old.txt")).expect("the rename's source");
+    write(
+        &repo,
+        "dir/new.txt",
+        &lines(20, "moved").replace("moved line 3\n", "edited line 3\n"),
+    );
+    scratch.git(&repo, &["add", "--all"]);
+    scratch.stage_symlink(&repo, "typed.txt", "keep.txt");
+    scratch.git(&repo, &["commit", "--quiet", "-m", "the change"]);
+    // The working tree still holds `typed.txt` as a file; put it back in step.
+    scratch.git(&repo, &["reset", "--quiet", "--hard"]);
+    let change = Sha(scratch.git(&repo, &["rev-parse", "HEAD"]));
+    Changed { repo, past, change }
+}
+
+#[test]
+fn a_commit_reports_its_parents_and_a_revision_naming_none_is_none() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("merges");
+    write(&repo, "a.txt", "root\n");
+    let root = scratch.commit(&repo, "root commit\n\nwith a body");
+    scratch.git(&repo, &["checkout", "--quiet", "-b", "side"]);
+    write(&repo, "side.txt", "side\n");
+    let side = scratch.commit(&repo, "on the side");
+    scratch.git(&repo, &["checkout", "--quiet", "main"]);
+    write(&repo, "a.txt", "main\n");
+    let ordinary = scratch.commit(&repo, "ordinary");
+    scratch.git(
+        &repo,
+        &["merge", "--quiet", "--no-ff", "-m", "the merge", "side"],
+    );
+    let merge = Sha(scratch.git(&repo, &["rev-parse", "HEAD"]));
+
+    let read = history::commit(&repo, "HEAD~1")
+        .unwrap()
+        .expect("HEAD~1 is a commit");
+    assert_eq!(read.id, ordinary);
+    assert_eq!(read.parents, vec![root.clone()]);
+    assert_eq!(read.summary, "ordinary");
+
+    let read = history::commit(&repo, &root.0).unwrap().expect("the root");
+    assert_eq!(read.id, root);
+    assert!(read.parents.is_empty(), "a root commit has no parents");
+    assert_eq!(read.summary, "root commit", "the subject line alone");
+
+    let abbreviated = &merge.0[..10];
+    let read = history::commit(&repo, abbreviated)
+        .unwrap()
+        .expect("the merge");
+    assert_eq!(read.id, merge, "an abbreviation resolves to the full id");
+    assert_eq!(read.parents, vec![ordinary, side.clone()], "in order");
+
+    assert_eq!(
+        history::commit(&repo, "side").unwrap().map(|c| c.id),
+        Some(side)
+    );
+
+    for absent in [
+        "0123456789abcdef0123456789abcdef01234567",
+        "no-such-branch",
+        "-v",
+    ] {
+        assert_eq!(
+            history::commit(&repo, absent).unwrap(),
+            None,
+            "{absent} names no commit present"
+        );
+    }
+
+    let not_a_repository = scratch.path("plain-directory");
+    std::fs::create_dir(&not_a_repository).unwrap();
+    let refused = history::commit(&not_a_repository, "HEAD");
+    assert!(
+        refused.is_err(),
+        "a directory that is no repository is a fault: {refused:?}"
+    );
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn ancestry_survives_a_rebase_and_the_replaced_commit_is_still_readable() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("rebased");
+    write(&repo, "a.txt", "root\n");
+    let root = scratch.commit(&repo, "root");
+    scratch.git(&repo, &["checkout", "--quiet", "-b", "feature"]);
+    write(&repo, "feature.txt", "feature\n");
+    let replaced = scratch.commit(&repo, "the feature");
+    scratch.git(&repo, &["checkout", "--quiet", "main"]);
+    write(&repo, "a.txt", "moved on\n");
+    let moved = scratch.commit(&repo, "main moved");
+    scratch.git(&repo, &["rebase", "--quiet", "main", "feature"]);
+    let rebased = id_of(&repo, "feature");
+    assert_ne!(rebased, replaced);
+
+    assert!(history::is_ancestor(&repo, &root, &rebased).unwrap());
+    assert!(history::is_ancestor(&repo, &moved, &rebased).unwrap());
+    assert!(
+        history::is_ancestor(&repo, &rebased, &rebased).unwrap(),
+        "its own ancestor"
+    );
+    assert!(!history::is_ancestor(&repo, &rebased, &root).unwrap());
+    assert!(
+        !history::is_ancestor(&repo, &replaced, &rebased).unwrap(),
+        "the commit a rebase replaced is not in the new history"
+    );
+    let old = history::commit(&repo, &replaced.0)
+        .unwrap()
+        .expect("the replaced commit is still readable");
+    assert_eq!(old.parents, vec![root]);
+    assert_eq!(old.summary, "the feature");
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_depth_clone_is_shallow_and_a_full_one_is_not() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("full");
+    write(&repo, "a.txt", "one\n");
+    let first = scratch.commit(&repo, "first");
+    write(&repo, "a.txt", "two\n");
+    let second = scratch.commit(&repo, "second");
+    assert!(!history::is_shallow(&repo).unwrap());
+
+    let url = onevcs::Url::from_directory_path(&repo).expect("a file URL");
+    let clone = scratch.path("shallow");
+    scratch.git(
+        scratch.dir.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            url.as_str(),
+            clone.to_str().expect("a UTF-8 scratch path"),
+        ],
+    );
+    assert!(history::is_shallow(&clone).unwrap());
+    let tip = history::commit(&clone, "HEAD")
+        .unwrap()
+        .expect("the fetched tip");
+    assert_eq!(tip.id, second);
+    assert_eq!(
+        tip.parents,
+        vec![first.clone()],
+        "the parent the commit names, though the clone never fetched it"
+    );
+    assert_eq!(
+        history::commit(&clone, &first.0).unwrap(),
+        None,
+        "a commit the shallow clone never fetched is not present"
+    );
+    assert_eq!(
+        ids(&history::log(&clone, None, &second, false).unwrap()),
+        vec![second.clone()]
+    );
+
+    // A snapshot of a shallow clone carries its boundary, so its history reads there.
+    let mut snapshot = Snapshot::open(&clone, Some(&second)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    assert!(history::is_shallow(&at).unwrap());
+    assert_eq!(scratch.git(&at, &["rev-list", "--count", "HEAD"]), "1");
+    write(&at, "a.txt", "three\n");
+    let recorded = snapshot.record("on a shallow base").unwrap();
+    assert_eq!(
+        ids(&history::log(&at, None, &recorded, false).unwrap()),
+        vec![recorded, second]
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn changes_name_each_kind_with_renames_and_forward_slashes() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+
+    let changes = history::changes(&repo, Some(&past), &change).unwrap();
+    assert_eq!(
+        sorted(changes.clone()),
+        sorted(vec![
+            Change::Added {
+                path: path("dir/added.txt")
+            },
+            Change::Deleted {
+                path: path("gone.txt")
+            },
+            Change::Modified {
+                path: path("edit.txt")
+            },
+            Change::Renamed {
+                from: path("dir/old.txt"),
+                to: path("dir/new.txt")
+            },
+            Change::TypeChanged {
+                path: path("typed.txt")
+            },
+        ])
+    );
+    let spelled: Vec<String> = changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Added { path } => Some(path.to_str().unwrap().to_owned()),
+            Change::Renamed { from, to } => Some(format!(
+                "{} -> {}",
+                from.to_str().unwrap(),
+                to.to_str().unwrap()
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sorted_strings(spelled),
+        vec!["dir/added.txt", "dir/old.txt -> dir/new.txt"],
+        "separators are `/` on every platform"
+    );
+
+    assert_eq!(
+        sorted(history::changes(&repo, None, &past).unwrap()),
+        sorted(
+            [
+                "dir/old.txt",
+                "edit.txt",
+                "gone.txt",
+                "keep.txt",
+                "typed.txt"
+            ]
+            .into_iter()
+            .map(|p| Change::Added { path: path(p) })
+            .collect()
+        ),
+        "None is the empty tree"
+    );
+    assert!(history::changes(&repo, Some(&change), &change)
+        .unwrap()
+        .is_empty());
+    scratch.assert_home_untouched();
+}
+
+fn sorted_strings(mut values: Vec<String>) -> Vec<String> {
+    values.sort();
+    values
+}
+
+#[test]
+fn log_lists_a_range_newest_first_with_and_without_first_parents() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("logged");
+    write(&repo, "a.txt", "root\n");
+    let root = scratch.commit(&repo, "root");
+    scratch.git(&repo, &["checkout", "--quiet", "-b", "side"]);
+    write(&repo, "side.txt", "one\n");
+    let side_one = scratch.commit(&repo, "side one");
+    scratch.git(&repo, &["checkout", "--quiet", "main"]);
+    write(&repo, "a.txt", "main\n");
+    let main_one = scratch.commit(&repo, "main one");
+    scratch.git(&repo, &["checkout", "--quiet", "side"]);
+    write(&repo, "side.txt", "two\n");
+    let side_two = scratch.commit(&repo, "side two");
+    scratch.git(&repo, &["checkout", "--quiet", "main"]);
+    scratch.git(
+        &repo,
+        &["merge", "--quiet", "--no-ff", "-m", "merge side", "side"],
+    );
+    let merge = id_of(&repo, "HEAD");
+    write(&repo, "a.txt", "after\n");
+    let after = scratch.commit(&repo, "after the merge");
+
+    let all = history::log(&repo, None, &after, false).unwrap();
+    assert_eq!(
+        ids(&all),
+        vec![
+            after.clone(),
+            merge.clone(),
+            side_two.clone(),
+            main_one.clone(),
+            side_one.clone(),
+            root.clone()
+        ]
+    );
+    let merged = &all[1];
+    assert_eq!(merged.summary, "merge side");
+    assert_eq!(merged.parents, vec![main_one.clone(), side_two.clone()]);
+
+    assert_eq!(
+        ids(&history::log(&repo, None, &after, true).unwrap()),
+        vec![after.clone(), merge.clone(), main_one.clone(), root.clone()]
+    );
+    assert_eq!(
+        ids(&history::log(&repo, Some(&main_one), &after, false).unwrap()),
+        vec![after.clone(), merge.clone(), side_two, side_one],
+        "from..to leaves out what `from` reaches"
+    );
+    assert_eq!(
+        ids(&history::log(&repo, Some(&main_one), &after, true).unwrap()),
+        vec![after.clone(), merge]
+    );
+    assert!(history::log(&repo, Some(&after), &root, false)
+        .unwrap()
+        .is_empty());
+    scratch.assert_home_untouched();
+}
+
+/// Everything in a directory, byte for byte: each file's content and each
+/// symlink's target, keyed by its path below the directory.
+fn fingerprint(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, at: &Path, into: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(at).expect("a readable directory") {
+            let entry = entry.expect("an entry");
+            let path = entry.path();
+            let relative = path.strip_prefix(root).unwrap().to_path_buf();
+            let kind = entry.file_type().expect("its type");
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).expect("a link target");
+                into.insert(relative, format!("-> {}", target.display()).into_bytes());
+            } else if kind.is_dir() {
+                into.insert(relative, b"<directory>".to_vec());
+                walk(root, &path, into);
+            } else {
+                into.insert(relative, std::fs::read(&path).expect("a readable file"));
+            }
+        }
+    }
+    let mut into = BTreeMap::new();
+    walk(root, root, &mut into);
+    into
+}
+
+/// Every path whose bytes differ between two fingerprints, named rather than dumped.
+fn assert_unchanged(
+    what: &str,
+    before: &BTreeMap<PathBuf, Vec<u8>>,
+    after: &BTreeMap<PathBuf, Vec<u8>>,
+) {
+    let moved: Vec<String> = before
+        .keys()
+        .chain(after.keys())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|path| before.get(*path) != after.get(*path))
+        .map(
+            |path| match (before.contains_key(path), after.contains_key(path)) {
+                (true, false) => format!("removed {}", path.display()),
+                (false, true) => format!("added {}", path.display()),
+                _ => format!("changed {}", path.display()),
+            },
+        )
+        .collect();
+    assert!(
+        moved.is_empty(),
+        "{what} is not byte-for-byte unchanged: {moved:?}"
+    );
+}
+
+/// A source repository in the state a caller's checkout is likely to be in: a
+/// stash, a linked worktree, and an uncommitted edit standing in its tree.
+fn busy_source(scratch: &Scratch) -> (Changed, PathBuf) {
+    let changed = changed_history(scratch);
+    let repo = &changed.repo;
+    write(repo, "keep.txt", "stashed edit\n");
+    scratch.git(repo, &["stash", "push", "--quiet", "-m", "a stash"]);
+    let linked = scratch.path("linked");
+    scratch.git(
+        repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().expect("a UTF-8 scratch path"),
+            &changed.past.0,
+        ],
+    );
+    write(repo, "edit.txt", "an uncommitted edit\n");
+    write(repo, "untracked.txt", "nobody added this\n");
+    (changed, linked)
+}
+
+/// Whether this process can make a symlink, which decides whether a snapshot's
+/// working tree can hold one.
+fn can_make_symlinks(scratch: &Scratch) -> bool {
+    let probe = scratch.path("probe-link");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink("target", &probe).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file("target", &probe).is_ok();
+    let _ = std::fs::remove_file(&probe);
+    made
+}
+
+fn index_entry(scratch: &Scratch, snapshot: &Path, path: &str) -> String {
+    scratch.git(snapshot, &["ls-files", "--stage", "--", path])
+}
+
+#[test]
+fn a_snapshot_checks_out_records_restores_and_closes_leaving_its_source_untouched() {
+    let scratch = Scratch::new();
+    let (Changed { repo, past, change }, linked) = busy_source(&scratch);
+    let source_before = fingerprint(&repo);
+    let linked_before = fingerprint(&linked);
+    let worktrees_before = scratch.git(&repo, &["worktree", "list", "--porcelain"]);
+
+    // A past commit: HEAD is that commit, detached, and the tree matches it.
+    let mut snapshot = Snapshot::open(&repo, Some(&past)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    assert!(
+        !at.starts_with(&repo),
+        "the snapshot is outside its repository"
+    );
+    assert_eq!(scratch.git(&at, &["rev-parse", "HEAD"]), past.0);
+    assert!(
+        !scratch
+            .git_output(&at, &["symbolic-ref", "--quiet", "HEAD"])
+            .status
+            .success(),
+        "HEAD is detached"
+    );
+    assert_eq!(
+        scratch.git(&at, &["status", "--porcelain"]),
+        "",
+        "index and tree match HEAD"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at.join("edit.txt")).unwrap(),
+        "before\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at.join("gone.txt")).unwrap(),
+        "going\n"
+    );
+
+    // Restoring the change's paths stages it, uncommitted, as `git diff HEAD` reads it.
+    snapshot
+        .restore_paths(
+            &change,
+            &[
+                path("dir/added.txt"),
+                path("gone.txt"),
+                path("dir/old.txt"),
+                path("dir/new.txt"),
+                path("typed.txt"),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        scratch.git(&at, &["rev-parse", "HEAD"]),
+        past.0,
+        "restored, not recorded"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at.join("dir/added.txt")).unwrap(),
+        "first added line\nsecond added line\n"
+    );
+    assert!(index_entry(&scratch, &at, "dir/added.txt").starts_with("100644 "));
+    assert!(
+        !at.join("gone.txt").exists(),
+        "deleted from the working tree"
+    );
+    assert_eq!(
+        index_entry(&scratch, &at, "gone.txt"),
+        "",
+        "and from the index"
+    );
+    assert!(!at.join("dir/old.txt").exists());
+    assert!(
+        index_entry(&scratch, &at, "typed.txt").starts_with("120000 "),
+        "a symlink in the index"
+    );
+    let link = std::fs::symlink_metadata(at.join("typed.txt")).unwrap();
+    if can_make_symlinks(&scratch) {
+        assert!(
+            link.file_type().is_symlink(),
+            "kept as a symlink in the working tree"
+        );
+        assert_eq!(
+            std::fs::read_link(at.join("typed.txt")).unwrap(),
+            path("keep.txt")
+        );
+    } else {
+        assert_eq!(
+            std::fs::read_to_string(at.join("typed.txt")).unwrap(),
+            "keep.txt"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(at.join("edit.txt")).unwrap(),
+        "before\n",
+        "a path not asked for is left as it was"
+    );
+
+    let diff = scratch.git(&at, &["diff", "HEAD"]);
+    assert!(diff.contains("new file mode 100644"), "{diff}");
+    assert!(
+        diff.contains("+first added line\n+second added line"),
+        "the added file's whole patch: {diff}"
+    );
+    assert!(diff.contains("deleted file mode 100644"), "{diff}");
+    assert!(diff.contains("-going"), "{diff}");
+    assert!(
+        diff.contains("rename from dir/old.txt") && diff.contains("rename to dir/new.txt"),
+        "a rename is detectable: {diff}"
+    );
+
+    // A record makes a commit that exists only inside the snapshot.
+    let recorded = snapshot.record("recorded inside").unwrap();
+    assert_eq!(scratch.git(&at, &["rev-parse", "HEAD"]), recorded.0);
+    assert_eq!(
+        scratch.git(&at, &["status", "--porcelain"]),
+        "",
+        "the whole tree recorded"
+    );
+    let inside = history::commit(&at, &recorded.0)
+        .unwrap()
+        .expect("visible inside");
+    assert_eq!(inside.parents, vec![past.clone()]);
+    assert_eq!(inside.summary, "recorded inside");
+    assert_eq!(
+        history::commit(&repo, &recorded.0).unwrap(),
+        None,
+        "and nowhere in its source"
+    );
+    // Additions and deletions alike: a second record of a file removed by hand.
+    std::fs::remove_file(at.join("keep.txt")).unwrap();
+    write(&at, "fresh.txt", "fresh\n");
+    let second = snapshot.record("by hand").unwrap();
+    assert_eq!(
+        sorted(history::changes(&at, Some(&recorded), &second).unwrap()),
+        sorted(vec![
+            Change::Added {
+                path: path("fresh.txt")
+            },
+            Change::Deleted {
+                path: path("keep.txt")
+            },
+        ])
+    );
+
+    snapshot.close().unwrap();
+    assert!(!at.exists(), "close removes the snapshot's directory");
+
+    // Dropping one removes it as well.
+    let dropped = Snapshot::open(&repo, Some(&change)).unwrap();
+    let dropped_at = dropped.path().to_path_buf();
+    assert!(dropped_at.join("dir/new.txt").exists());
+    drop(dropped);
+    assert!(
+        !dropped_at.exists(),
+        "dropping removes the snapshot's directory"
+    );
+
+    assert_unchanged("the source repository", &source_before, &fingerprint(&repo));
+    assert_unchanged("its linked worktree", &linked_before, &fingerprint(&linked));
+    assert_eq!(
+        scratch.git(&repo, &["worktree", "list", "--porcelain"]),
+        worktrees_before
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("edit.txt")).unwrap(),
+        "an uncommitted edit\n"
+    );
+    assert_eq!(scratch.git(&repo, &["stash", "list"]).lines().count(), 1);
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn an_empty_base_starts_unborn_and_records_a_parentless_commit() {
+    let scratch = Scratch::new();
+    let (Changed { repo, change, .. }, _) = busy_source(&scratch);
+    let source_before = fingerprint(&repo);
+
+    // Restored without a record, an empty base reads the paths as wholly new.
+    let mut snapshot = Snapshot::open(&repo, None).unwrap();
+    let at = snapshot.path().to_path_buf();
+    assert!(
+        !scratch
+            .git_output(&at, &["rev-parse", "--verify", "--quiet", "HEAD"])
+            .status
+            .success(),
+        "HEAD is unborn"
+    );
+    assert_eq!(scratch.git(&at, &["ls-files"]), "", "the index is empty");
+    let listed: Vec<_> = std::fs::read_dir(&at)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        listed,
+        vec![std::ffi::OsString::from(".git")],
+        "the working tree is empty"
+    );
+
+    snapshot
+        .restore_paths(
+            &change,
+            &[path("dir/added.txt"), path("gone.txt"), path("keep.txt")],
+        )
+        .unwrap();
+    let staged = scratch.git(&at, &["diff", "--cached"]);
+    assert!(staged.contains("new file mode 100644"), "{staged}");
+    assert!(
+        staged.contains("+first added line\n+second added line"),
+        "{staged}"
+    );
+    assert!(staged.contains("+kept"), "{staged}");
+    assert!(
+        !at.join("gone.txt").exists(),
+        "the source lacks it, so it is absent"
+    );
+    snapshot.close().unwrap();
+
+    // Recorded, an empty base makes a commit with no parent.
+    let mut snapshot = Snapshot::open(&repo, None).unwrap();
+    let at = snapshot.path().to_path_buf();
+    write(&at, "only.txt", "only\n");
+    let recorded = snapshot.record("a first commit").unwrap();
+    let read = history::commit(&at, "HEAD")
+        .unwrap()
+        .expect("the recorded commit");
+    assert_eq!(read.id, recorded);
+    assert!(read.parents.is_empty(), "a parentless commit");
+    assert_eq!(
+        history::changes(&at, None, &recorded).unwrap(),
+        vec![Change::Added {
+            path: path("only.txt")
+        }]
+    );
+    drop(snapshot);
+    assert!(!at.exists());
+
+    let refused = Snapshot::open(&repo, Some(&Sha("not-an-id".to_owned())));
+    assert!(refused.is_err(), "an id that is not hex is refused");
+    assert_unchanged("the source repository", &source_before, &fingerprint(&repo));
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_restored_directory_is_replaced_whole_and_unusable_inputs_are_refused() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+
+    let mut snapshot = Snapshot::open(&repo, Some(&change)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    write(&at, "dir/stray.txt", "made in the snapshot\n");
+    scratch.git(&at, &["add", "dir/stray.txt"]);
+    snapshot.restore_paths(&past, &[path("dir")]).unwrap();
+    let listed = scratch.git(&at, &["ls-files", "--", "dir"]);
+    assert_eq!(
+        listed, "dir/old.txt",
+        "the directory holds exactly the source's"
+    );
+    assert!(!at.join("dir/stray.txt").exists());
+    assert!(!at.join("dir/added.txt").exists());
+
+    for unusable_id in ["abc", &"a".repeat(65)] {
+        let refused = history::is_ancestor(&repo, &Sha(unusable_id.to_owned()), &change);
+        assert!(
+            matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("4 to 64")),
+            "{unusable_id:?}: {refused:?}"
+        );
+    }
+    for unusable in [
+        "../outside.txt",
+        "",
+        ".git/config",
+        ".GIT/config",
+        "dir/.Git/HEAD",
+    ] {
+        let refused = snapshot.restore_paths(&change, &[path(unusable)]);
+        assert!(refused.is_err(), "{unusable:?} is refused: {refused:?}");
+    }
+    // A path below a committed symlink is inside nothing: restoring it removes
+    // nothing the link points at.
+    if cfg!(unix) {
+        let outside = scratch.path("outside");
+        write(&outside, "victim.txt", "not the snapshot's\n");
+        scratch.stage_symlink(&repo, "escape", outside.to_str().unwrap());
+        scratch.git(&repo, &["commit", "--quiet", "-m", "a link out"]);
+        let linked = id_of(&repo, "HEAD");
+        scratch.git(&repo, &["reset", "--quiet", "--hard"]);
+        let mut escaping = Snapshot::open(&repo, Some(&linked)).unwrap();
+        assert!(std::fs::symlink_metadata(escaping.path().join("escape"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        escaping
+            .restore_paths(&past, &[path("escape/victim.txt")])
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(outside.join("victim.txt")).unwrap(),
+            "not the snapshot's\n",
+            "the link was not followed"
+        );
+        escaping.close().unwrap();
+    }
+
+    let absolute = scratch.path("absolute.txt");
+    assert!(snapshot.restore_paths(&change, &[absolute]).is_err());
+    let absent = Sha("0123456789abcdef0123456789abcdef01234567".to_owned());
+    assert!(
+        snapshot
+            .restore_paths(&absent, &[path("keep.txt")])
+            .is_err(),
+        "a source commit the repository lacks is a fault"
+    );
+    snapshot.close().unwrap();
+
+    assert!(history::is_ancestor(&repo, &absent, &change).is_err());
+    assert!(history::changes(&repo, Some(&absent), &change).is_err());
+    assert!(history::log(&repo, None, &Sha("HEAD".to_owned()), false).is_err());
+    let not_a_repository = scratch.path("plain-directory");
+    std::fs::create_dir(&not_a_repository).unwrap();
+    assert!(history::is_shallow(&not_a_repository).is_err());
+    assert!(Snapshot::open(&not_a_repository, None).is_err());
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_commit_is_read_as_its_object_holds_it_past_replacement_refs() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("replaced");
+    write(&repo, "a.txt", "root\n");
+    let root = scratch.commit(&repo, "root");
+    write(&repo, "a.txt", "one\n");
+    let original = scratch.commit(
+        &repo,
+        "a subject that\nwraps onto a second line\n\nand a body",
+    );
+    write(&repo, "a.txt", "two\n");
+    let stand_in = scratch.commit(&repo, "the stand-in");
+    scratch.git(&repo, &["replace", &original.0, &stand_in.0]);
+    assert_eq!(
+        scratch.git(&repo, &["log", "-1", "--format=%s", &original.0]),
+        "the stand-in",
+        "git itself now shows the replacement"
+    );
+
+    let read = history::commit(&repo, &original.0)
+        .unwrap()
+        .expect("the original");
+    assert_eq!(read.id, original);
+    assert_eq!(read.parents, vec![root.clone()]);
+    assert_eq!(
+        read.summary, "a subject that wraps onto a second line",
+        "the first paragraph, joined as git's subject joins it"
+    );
+    assert_eq!(
+        ids(&history::log(&repo, None, &original, false).unwrap()),
+        vec![original, root]
+    );
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn the_repository_asked_is_the_one_named_whatever_git_dir_the_caller_inherited() {
+    let scratch = Scratch::new();
+    let decoy = scratch.init("decoy");
+    write(&decoy, "decoy.txt", "decoy\n");
+    let decoyed = scratch.commit(&decoy, "the decoy");
+    let Changed { repo, past, change } = changed_history(&scratch);
+
+    // As a caller running inside a git hook of some other repository would have it,
+    // with every variable that could point git anywhere but where it is run.
+    let decoy_git = decoy.join(".git");
+    std::env::set_var("GIT_DIR", &decoy_git);
+    std::env::set_var("GIT_WORK_TREE", &decoy);
+    std::env::set_var("GIT_INDEX_FILE", decoy_git.join("index"));
+    std::env::set_var("GIT_OBJECT_DIRECTORY", decoy_git.join("objects"));
+    std::env::set_var(
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        decoy_git.join("objects"),
+    );
+    std::env::set_var("GIT_COMMON_DIR", &decoy_git);
+    std::env::set_var("GIT_NAMESPACE", "decoy");
+    std::env::set_var("GIT_PREFIX", "no/such/prefix/");
+    std::env::set_var("GIT_CEILING_DIRECTORIES", &repo);
+    std::env::set_var("GIT_DISCOVERY_ACROSS_FILESYSTEM", "0");
+
+    assert_eq!(id_of(&repo, "HEAD"), change);
+    assert_eq!(
+        id_of(&repo, "main"),
+        change,
+        "no namespace hides the branch"
+    );
+    assert_eq!(
+        history::commit(&repo.join("dir"), "HEAD")
+            .unwrap()
+            .map(|c| c.id),
+        Some(change.clone()),
+        "found from a subdirectory, past an inherited ceiling"
+    );
+    assert_eq!(
+        history::commit(&repo, &decoyed.0).unwrap(),
+        None,
+        "no other repository's objects are borrowed"
+    );
+    assert_eq!(
+        history::changes(&repo, Some(&past), &change).unwrap().len(),
+        5
+    );
+    let mut snapshot = Snapshot::open(&repo, Some(&past)).unwrap();
+    assert!(snapshot.path().join("gone.txt").exists());
+    let recorded = snapshot.record("inside").unwrap();
+    assert_eq!(
+        history::commit(snapshot.path(), "HEAD")
+            .unwrap()
+            .map(|c| c.id),
+        Some(recorded)
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_snapshot_is_its_commits_bytes_whatever_the_hosts_git_configuration() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    write(&repo, "crlf.txt", "one\ntwo\n");
+    let with_lf = scratch.commit(&repo, "line feeds");
+
+    // A host configured to convert line endings, sign every commit with a program
+    // that is not there, run a hook that leaves a mark, and refuse to guess an
+    // identity — none of which a snapshot may depend on or set off.
+    let hooks = scratch.path("hooks");
+    let mark = scratch.path("a-hook-ran");
+    for hook in [
+        "post-checkout",
+        "pre-commit",
+        "post-commit",
+        "post-index-change",
+    ] {
+        write(
+            &hooks,
+            hook,
+            &format!("#!/bin/sh\necho {hook} >> '{}'\n", mark.display()),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(hooks.join(hook), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+    }
+    let global = scratch.path("global.gitconfig");
+    std::fs::write(
+        &global,
+        format!(
+            "[core]\n\tautocrlf = true\n\thooksPath = {}\n[commit]\n\tgpgSign = true\n\
+             [gpg]\n\tprogram = {}\n[user]\n\tuseConfigOnly = true\n",
+            hooks.display().to_string().replace('\\', "/"),
+            scratch
+                .path("no-such-gpg")
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+        ),
+    )
+    .unwrap();
+    std::env::set_var("GIT_CONFIG_GLOBAL", &global);
+    std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    for identity in [
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ] {
+        std::env::remove_var(identity);
+    }
+
+    let mut snapshot = Snapshot::open(&repo, Some(&with_lf)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    assert_eq!(
+        std::fs::read(at.join("crlf.txt")).unwrap(),
+        b"one\ntwo\n",
+        "the commit's own bytes, unconverted"
+    );
+    snapshot
+        .restore_paths(&change, &[path("dir/added.txt")])
+        .unwrap();
+    snapshot.restore_paths(&past, &[path("gone.txt")]).unwrap();
+    let recorded = snapshot.record("under a hostile host").unwrap();
+    assert_eq!(
+        history::commit(&at, "HEAD").unwrap().map(|c| c.id),
+        Some(recorded),
+        "recorded with no identity configured and signing demanded"
+    );
+    snapshot.close().unwrap();
+    assert!(
+        !mark.exists(),
+        "a hook ran: {:?}",
+        std::fs::read_to_string(&mark)
+    );
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_sha256_repository_is_read_and_snapshotted() {
+    let scratch = Scratch::new();
+    let repo = scratch.path("sha256");
+    std::fs::create_dir(&repo).unwrap();
+    scratch.git(&repo, &["init", "--quiet", "--object-format=sha256"]);
+    write(&repo, "a.txt", "one\n");
+    let first = scratch.commit(&repo, "first");
+    write(&repo, "b.txt", "two\n");
+    let second = scratch.commit(&repo, "second");
+    assert_eq!(second.0.len(), 64, "a SHA-256 id");
+
+    let read = history::commit(&repo, "HEAD").unwrap().expect("the tip");
+    assert_eq!(read.parents, vec![first.clone()]);
+    assert_eq!(
+        history::changes(&repo, None, &first).unwrap(),
+        vec![Change::Added {
+            path: path("a.txt")
+        }],
+        "the empty tree in this repository's own format"
+    );
+    let mut snapshot = Snapshot::open(&repo, Some(&first)).unwrap();
+    snapshot.restore_paths(&second, &[path("b.txt")]).unwrap();
+    let recorded = snapshot.record("borrowing a SHA-256 store").unwrap();
+    assert_eq!(recorded.0.len(), 64);
+    assert_eq!(
+        history::changes(snapshot.path(), Some(&first), &recorded).unwrap(),
+        vec![Change::Added {
+            path: path("b.txt")
+        }]
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_snapshot_that_fails_to_open_leaves_no_directory_behind() {
+    let scratch = Scratch::new();
+    let temporary = scratch.path("tmp");
+    std::fs::create_dir(&temporary).unwrap();
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        std::env::set_var(name, &temporary);
+    }
+    let Changed { repo, past, .. } = changed_history(&scratch);
+
+    let opened = Snapshot::open(&repo, Some(&past)).unwrap();
+    assert!(
+        opened.path().starts_with(&temporary),
+        "a snapshot is made in the temporary directory"
+    );
+    opened.close().unwrap();
+
+    // The commit is present and its tree is not, so the open fails part way.
+    let tree = scratch.git(&repo, &["rev-parse", &format!("{}^{{tree}}", past.0)]);
+    let loose = repo.join(".git/objects").join(&tree[..2]).join(&tree[2..]);
+    make_writable(&loose);
+    std::fs::remove_file(&loose).expect("the tree is a loose object");
+    let refused = Snapshot::open(&repo, Some(&past));
+    assert!(
+        refused.is_err(),
+        "a tree that is not there cannot be checked out"
+    );
+    let left: Vec<_> = std::fs::read_dir(&temporary)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(left.is_empty(), "a failed open left {left:?} behind");
+
+    // A store whose path an alternates file cannot name is refused, not misnamed.
+    if cfg!(unix) {
+        let awkward = scratch.init("a repository\nnamed across two lines");
+        write(&awkward, "a.txt", "one\n");
+        let only = scratch.commit(&awkward, "only");
+        assert_eq!(id_of(&awkward, "HEAD"), only, "it is readable");
+        let refused = Snapshot::open(&awkward, Some(&only));
+        assert!(
+            matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("alternates")),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0);
+    }
+    scratch.assert_home_untouched();
+}
+
+/// git writes objects read-only, which Windows will not remove.
+fn make_writable(path: &Path) {
+    let mut permissions = std::fs::metadata(path).expect("the file").permissions();
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "a fixture's own scratch object, removed on purpose"
+    )]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions).expect("the file made writable");
+}
+
+// Only a filesystem that stores a name as the bytes it was handed holds one that is
+// not UTF-8; Apple's refuse it, and Windows names are UTF-16.
+#[cfg(all(unix, not(target_vendor = "apple")))]
+#[test]
+fn a_path_that_is_not_utf8_is_reported_as_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let scratch = Scratch::new();
+    let repo = scratch.init("bytes");
+    write(&repo, "a.txt", "root\n");
+    let root = scratch.commit(&repo, "root");
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    std::fs::write(repo.join(name), "bytes\n").unwrap();
+    let added = scratch.commit(&repo, "a latin-1 name");
+    assert_eq!(
+        history::changes(&repo, Some(&root), &added).unwrap(),
+        vec![Change::Added {
+            path: PathBuf::from(name)
+        }]
+    );
+    let mut snapshot = Snapshot::open(&repo, Some(&root)).unwrap();
+    snapshot
+        .restore_paths(&added, &[PathBuf::from(name)])
+        .unwrap();
+    assert_eq!(
+        std::fs::read(snapshot.path().join(name)).unwrap(),
+        b"bytes\n"
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_git_refusal_inside_a_snapshot_is_an_error_that_moves_nothing() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    let mut snapshot = Snapshot::open(&repo, Some(&past)).unwrap();
+    let at = snapshot.path().to_path_buf();
+
+    // Another git process holding the snapshot's index refuses every write to it.
+    let lock = at.join(".git").join("index.lock");
+    std::fs::write(&lock, "").unwrap();
+    write(&at, "new.txt", "new\n");
+    let refused = snapshot.record("refused");
+    assert!(
+        matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("index.lock")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        scratch.git(&at, &["rev-parse", "HEAD"]),
+        past.0,
+        "HEAD did not move"
+    );
+    let refused = snapshot.restore_paths(&change, &[path("dir/added.txt")]);
+    assert!(
+        matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("index.lock")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        index_entry(&scratch, &at, "dir/added.txt"),
+        "",
+        "nothing staged"
+    );
+
+    // Released, the same snapshot records and restores.
+    std::fs::remove_file(&lock).unwrap();
+    snapshot
+        .restore_paths(&change, &[path("dir/added.txt")])
+        .unwrap();
+    let recorded = snapshot.record("once released").unwrap();
+    assert_eq!(
+        sorted(history::changes(&at, Some(&past), &recorded).unwrap()),
+        sorted(vec![
+            Change::Added {
+                path: path("dir/added.txt")
+            },
+            Change::Added {
+                path: path("new.txt")
+            },
+        ])
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+// A directory this process may not write into is what makes a removal fail, and
+// only Unix spells that as a mode.
+#[cfg(unix)]
+#[test]
+fn a_close_that_cannot_remove_the_snapshot_says_so() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let Changed { repo, past, .. } = changed_history(&scratch);
+    let snapshot = Snapshot::open(&repo, Some(&past)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    let sealed = at.join("dir");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = sealed.join("probe");
+    if std::fs::write(&probe, "").is_ok() {
+        // A process that ignores modes (root) cannot be refused this way.
+        std::fs::remove_file(&probe).unwrap();
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        snapshot.close().unwrap();
+        return;
+    }
+
+    let refused = snapshot.close();
+    assert!(
+        matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("cannot remove")),
+        "{refused:?}"
+    );
+    assert!(sealed.exists(), "what could not be removed is still there");
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let root = at
+        .parent()
+        .expect("the snapshot's own directory")
+        .to_path_buf();
+    std::fs::remove_dir_all(&root).unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_restored_path_is_matched_literally_never_as_a_pattern() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("patterns");
+    write(&repo, "x[ab].txt", "literal before\n");
+    write(&repo, "xa.txt", "matched before\n");
+    let before = scratch.commit(&repo, "before");
+    write(&repo, "x[ab].txt", "literal after\n");
+    write(&repo, "xa.txt", "matched after\n");
+    let after = scratch.commit(&repo, "after");
+
+    let mut snapshot = Snapshot::open(&repo, Some(&before)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    snapshot
+        .restore_paths(&after, &[path("x[ab].txt")])
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(at.join("x[ab].txt")).unwrap(),
+        "literal after\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(at.join("xa.txt")).unwrap(),
+        "matched before\n",
+        "a path the name would match as a pattern is left alone"
+    );
+    assert_eq!(
+        scratch.git(&at, &["diff", "HEAD", "--name-only"]),
+        "x[ab].txt"
+    );
+    snapshot.close().unwrap();
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_snapshot_opened_from_a_linked_worktree_borrows_the_shared_store() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    let linked = scratch.path("linked");
+    scratch.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().expect("a UTF-8 scratch path"),
+            &past.0,
+        ],
+    );
+    let before = fingerprint(&repo);
+
+    // A linked worktree's store is its main repository's, which git names absolutely.
+    let mut snapshot = Snapshot::open(&linked, Some(&change)).unwrap();
+    assert!(snapshot.path().join("dir/added.txt").exists());
+    snapshot.restore_paths(&past, &[path("gone.txt")]).unwrap();
+    snapshot.record("from a linked worktree").unwrap();
+    snapshot.close().unwrap();
+    assert_unchanged("the main repository", &before, &fingerprint(&repo));
+
+    // Where a store's path is not text, it is refused rather than read as some other.
+    #[cfg(all(unix, not(target_vendor = "apple")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let named = scratch
+            .dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        std::fs::create_dir(&named).unwrap();
+        scratch.git(&named, &["init", "--quiet"]);
+        write(&named, "a.txt", "one\n");
+        let only = scratch.commit(&named, "only");
+        let elsewhere = scratch.path("elsewhere");
+        scratch.git(
+            &named,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                elsewhere.to_str().unwrap(),
+                &only.0,
+            ],
+        );
+        let refused = Snapshot::open(&elsewhere, Some(&only));
+        assert!(
+            matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("alternates")),
+            "{refused:?}"
+        );
+    }
+    scratch.assert_home_untouched();
+}
