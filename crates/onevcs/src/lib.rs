@@ -71,6 +71,7 @@ mod gate_run;
 mod gh;
 mod git;
 mod guidance;
+pub mod history;
 mod holdup;
 mod home;
 mod host;

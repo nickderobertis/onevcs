@@ -1,0 +1,752 @@
+//! Read any local git repository's history, and open a throwaway checkout of it.
+//!
+//! Everything here takes a path to a repository and nothing else: no registration,
+//! no `ONEVCS_HOME`, no host. It reads (and a [`Snapshot`] writes) only what it is
+//! pointed at, so it answers for a repository this host never registered, on a host
+//! with no onevcs state at all, and leaves the state root exactly as it found it.
+//!
+//! ```text
+//! pub mod history {
+//!     /// One commit as the repository holds it.
+//!     pub struct Commit {
+//!         pub id: Sha,            // the full commit id
+//!         pub parents: Vec<Sha>,  // in order; empty for a root commit, two or more for a merge
+//!         pub summary: String,    // the subject line
+//!     }
+//!
+//!     /// One path's change between two trees, with git's default rename detection.
+//!     pub enum Change {
+//!         Added { path: PathBuf },
+//!         Deleted { path: PathBuf },
+//!         Modified { path: PathBuf },
+//!         Renamed { from: PathBuf, to: PathBuf },  // modified or not
+//!         TypeChanged { path: PathBuf },           // e.g. a file became a symlink
+//!     }
+//!
+//!     pub fn commit(repo: &Path, rev: &str) -> Result<Option<Commit>>;
+//!     pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool>;
+//!     pub fn is_shallow(repo: &Path) -> Result<bool>;
+//!     pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;
+//!     pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;
+//!
+//!     pub struct Snapshot { /* private */ }
+//!     impl Snapshot {
+//!         pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot>;
+//!         pub fn path(&self) -> &Path;
+//!         pub fn record(&mut self, message: &str) -> Result<Sha>;
+//!         pub fn restore_paths(&mut self, source: &Sha, paths: &[PathBuf]) -> Result<()>;
+//!         pub fn close(self) -> Result<()>;
+//!     }
+//! }
+//! ```
+//!
+//! # What a commit is, here
+//!
+//! A commit's parents are read off the commit object itself, never through the
+//! shallow boundary's grafts: a shallow clone's oldest commit still names the parent
+//! it lacks, which is exactly what a caller asking "is this the immediate parent"
+//! needs to see. Replacement refs are not applied for the same reason — the answer is
+//! the commit as the repository holds it.
+//!
+//! # How a snapshot leaves its repository alone
+//!
+//! A [`Snapshot`] is not a worktree of `repo` — adding one writes `repo`'s worktree
+//! list. It is a repository of its own in a new temporary directory, whose object
+//! store *borrows* `repo`'s through git's alternates file. Every object a snapshot
+//! writes (a recorded commit, a staged blob) lands in the snapshot's own store, and
+//! nothing in `repo` — refs, config, index, working tree, worktree list, stash or
+//! objects — is opened for writing.
+
+use std::path::{Path, PathBuf};
+
+use crate::error::{invalid, Error, Result};
+use crate::git::{self, Plain};
+use crate::host::Sha;
+
+/// One commit as the repository holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commit {
+    /// The full commit id.
+    pub id: Sha,
+    /// Its parents in order: empty for a root commit, two or more for a merge.
+    pub parents: Vec<Sha>,
+    /// The subject line.
+    pub summary: String,
+}
+
+/// One path's change between two trees, with git's default rename detection.
+///
+/// Paths are repository-relative, with `/` separators on every platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    /// A path the second tree has and the first does not.
+    Added {
+        /// The added path.
+        path: PathBuf,
+    },
+    /// A path the first tree has and the second does not.
+    Deleted {
+        /// The deleted path.
+        path: PathBuf,
+    },
+    /// A path both trees have, with different content or mode.
+    Modified {
+        /// The modified path.
+        path: PathBuf,
+    },
+    /// A path moved, modified or not.
+    Renamed {
+        /// Where it was.
+        from: PathBuf,
+        /// Where it is.
+        to: PathBuf,
+    },
+    /// A path whose kind changed, e.g. a file became a symlink.
+    TypeChanged {
+        /// The path whose kind changed.
+        path: PathBuf,
+    },
+}
+
+/// Environment every read here runs under: replacement refs are not applied, and a
+/// partial clone is never made to fetch an object it lacks, so a read stays local.
+fn read_env() -> Vec<(String, String)> {
+    vec![
+        ("GIT_NO_REPLACE_OBJECTS".to_owned(), "1".to_owned()),
+        ("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned()),
+        ("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned()),
+    ]
+}
+
+fn run(repo: &Path, args: &[&str]) -> Result<Plain> {
+    git::plain(args, repo, &read_env(), None)
+}
+
+fn run_given(repo: &Path, args: &[&str], input: &[u8]) -> Result<Plain> {
+    git::plain(args, repo, &read_env(), Some(input))
+}
+
+/// A git command that has to succeed, its failure named as a fault.
+fn checked(repo: &Path, args: &[&str]) -> Result<Plain> {
+    let output = run(repo, args)?;
+    if output.status == 0 {
+        Ok(output)
+    } else {
+        Err(failed(repo, args, &output))
+    }
+}
+
+fn failed(repo: &Path, args: &[&str], output: &Plain) -> Error {
+    invalid(format!(
+        "git {} failed in {} (exit {}): {}",
+        args.join(" "),
+        repo.display(),
+        output.status,
+        if output.stderr.is_empty() {
+            "<no output>"
+        } else {
+            &output.stderr
+        }
+    ))
+}
+
+fn trimmed(output: &Plain) -> String {
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+/// Refuse a `repo` that is not inside a git repository, naming it — the one fault a
+/// read that otherwise answers "no such commit" must not hide.
+fn require_repository(repo: &Path) -> Result<()> {
+    let output = run(repo, &["rev-parse", "--git-dir"])?;
+    if output.status == 0 {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{} is not a git repository: {}",
+            repo.display(),
+            output.stderr
+        )))
+    }
+}
+
+/// Whether a caller's id is something git can only read as an object name: hex, of
+/// an abbreviation's length or longer. Anything else could be read as an option or a
+/// revision expression, so it is refused at this boundary rather than handed on.
+fn object_name(sha: &Sha) -> Result<&str> {
+    let value = sha.0.as_str();
+    if (4..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(value)
+    } else {
+        Err(invalid(format!(
+            "{value:?} is not a commit id: expected 4 to 64 hexadecimal digits"
+        )))
+    }
+}
+
+/// The full id of the commit `rev` names, or `None` where it names none present.
+fn resolve(repo: &Path, rev: &str) -> Result<Option<String>> {
+    if rev.is_empty() || rev.starts_with('-') {
+        return Ok(None);
+    }
+    let peeled = format!("{rev}^{{commit}}");
+    let output = run(repo, &["rev-parse", "--verify", "--quiet", &peeled])?;
+    Ok((output.status == 0)
+        .then(|| trimmed(&output))
+        .filter(|id| !id.is_empty()))
+}
+
+/// The full id of a commit the caller named by id, which must be present.
+fn present(repo: &Path, sha: &Sha) -> Result<String> {
+    let name = object_name(sha)?;
+    resolve(repo, name)?.ok_or_else(|| {
+        invalid(format!(
+            "{name} names no commit present in {}",
+            repo.display()
+        ))
+    })
+}
+
+/// Read a raw commit object: its parents from the headers, its subject as git's `%s`
+/// spells it — the first paragraph, its lines joined by a space.
+fn parse_commit(id: String, raw: &[u8]) -> Commit {
+    let text = String::from_utf8_lossy(raw);
+    let (headers, message) = text.split_once("\n\n").unwrap_or((&text, ""));
+    let parents = headers
+        .lines()
+        .filter_map(|line| line.strip_prefix("parent "))
+        .map(|parent| Sha(parent.trim().to_owned()))
+        .collect();
+    let summary = message
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .take_while(|line| !line.trim().is_empty())
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    Commit {
+        id: Sha(id),
+        parents,
+        summary,
+    }
+}
+
+/// Resolve any revision (`HEAD`, a branch, a full or abbreviated id) in `repo`.
+///
+/// `Ok(None)` when it names no commit present in this repository (an id that was
+/// rewritten away, or one a shallow clone never fetched); `Err` only for a fault
+/// such as `repo` not being a git repository.
+pub fn commit(repo: &Path, rev: &str) -> Result<Option<Commit>> {
+    require_repository(repo)?;
+    let Some(id) = resolve(repo, rev)? else {
+        return Ok(None);
+    };
+    let raw = checked(repo, &["cat-file", "commit", &id])?;
+    Ok(Some(parse_commit(id, &raw.stdout)))
+}
+
+/// Whether `ancestor` is reachable from `descendant` (a commit is its own ancestor).
+pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool> {
+    require_repository(repo)?;
+    let ancestor = present(repo, ancestor)?;
+    let descendant = present(repo, descendant)?;
+    let args = ["merge-base", "--is-ancestor", &ancestor, &descendant];
+    let output = run(repo, &args)?;
+    match output.status {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(failed(repo, &args, &output)),
+    }
+}
+
+/// Whether `repo` is a shallow clone, so history it lacks may simply be unfetched.
+pub fn is_shallow(repo: &Path) -> Result<bool> {
+    require_repository(repo)?;
+    let output = checked(repo, &["rev-parse", "--is-shallow-repository"])?;
+    match trimmed(&output).as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(invalid(format!(
+            "git rev-parse --is-shallow-repository answered {other:?} in {}",
+            repo.display()
+        ))),
+    }
+}
+
+/// The empty tree's id in `repo`'s object format, computed rather than spelled, so a
+/// SHA-256 repository is answered as well as a SHA-1 one. Nothing is written.
+fn empty_tree(repo: &Path) -> Result<String> {
+    let args = ["hash-object", "-t", "tree", "--stdin"];
+    let output = run_given(repo, &args, b"")?;
+    if output.status == 0 {
+        Ok(trimmed(&output))
+    } else {
+        Err(failed(repo, &args, &output))
+    }
+}
+
+/// A path git printed, as the bytes it printed: `/`-separated, and not necessarily
+/// UTF-8 on a platform whose paths need not be.
+fn path_of(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
+/// Changes from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
+///
+/// Paths are repository-relative, with `/` separators on every platform.
+pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>> {
+    require_repository(repo)?;
+    let from = match from {
+        Some(from) => present(repo, from)?,
+        None => empty_tree(repo)?,
+    };
+    let to = present(repo, to)?;
+    let args = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "-M",
+        "--name-status",
+        "--no-ext-diff",
+        "--no-textconv",
+        &from,
+        &to,
+    ];
+    let output = checked(repo, &args)?;
+    parse_changes(&output.stdout)
+}
+
+/// Read `diff-tree -z --name-status`: a status, then one path, or two for a rename.
+fn parse_changes(listing: &[u8]) -> Result<Vec<Change>> {
+    let mut fields = listing
+        .split(|byte| *byte == 0)
+        .filter(|field| !field.is_empty());
+    let mut changes = Vec::new();
+    while let Some(status) = fields.next() {
+        let mut path = || {
+            fields
+                .next()
+                .map(path_of)
+                .ok_or_else(|| invalid("git diff-tree listed a status with no path"))
+        };
+        let change = match status.first() {
+            Some(b'A') => Change::Added { path: path()? },
+            Some(b'D') => Change::Deleted { path: path()? },
+            Some(b'M') => Change::Modified { path: path()? },
+            Some(b'T') => Change::TypeChanged { path: path()? },
+            Some(b'R') => {
+                let from = path()?;
+                let to = path()?;
+                Change::Renamed { from, to }
+            }
+            _ => {
+                return Err(invalid(format!(
+                    "git diff-tree listed a status this build does not read: {:?}",
+                    String::from_utf8_lossy(status)
+                )))
+            }
+        };
+        changes.push(change);
+    }
+    Ok(changes)
+}
+
+/// The commits reachable from `to` and not from `from` (`from..to`; `None` means all
+/// of `to`'s history), newest first, following only first parents when `first_parent`.
+pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>> {
+    require_repository(repo)?;
+    let to = present(repo, to)?;
+    let excluded = from
+        .map(|from| present(repo, from).map(|from| format!("^{from}")))
+        .transpose()?;
+    let mut args = vec!["rev-list"];
+    if first_parent {
+        args.push("--first-parent");
+    }
+    args.push(&to);
+    if let Some(excluded) = &excluded {
+        args.push(excluded);
+    }
+    let listed = checked(repo, &args)?;
+    let ids: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Every commit's object in one process, over standard input: a history is a list
+    // that grows without bound, and no argument vector carries one.
+    let input = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    let batch = ["cat-file", "--batch"];
+    let read = run_given(repo, &batch, input.as_bytes())?;
+    if read.status != 0 {
+        return Err(failed(repo, &batch, &read));
+    }
+    parse_batch(&read.stdout, ids)
+}
+
+/// Read `cat-file --batch`: per object, `<id> <type> <size>\n`, the content, `\n`.
+fn parse_batch(mut bytes: &[u8], ids: Vec<String>) -> Result<Vec<Commit>> {
+    let mut commits = Vec::with_capacity(ids.len());
+    for id in ids {
+        let end = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or_else(|| invalid("git cat-file --batch ended before every commit was read"))?;
+        let header = String::from_utf8_lossy(&bytes[..end]).into_owned();
+        let mut words = header.split(' ');
+        let (Some(_), Some("commit"), Some(size)) = (words.next(), words.next(), words.next())
+        else {
+            return Err(invalid(format!(
+                "git cat-file --batch answered {header:?} for commit {id}"
+            )));
+        };
+        let size: usize = size
+            .parse()
+            .map_err(|_| invalid(format!("git cat-file --batch answered {header:?}")))?;
+        let start = end + 1;
+        let content = bytes
+            .get(start..start + size)
+            .ok_or_else(|| invalid("git cat-file --batch ended inside a commit"))?;
+        commits.push(parse_commit(id, content));
+        bytes = bytes.get(start + size + 1..).unwrap_or_default();
+    }
+    Ok(commits)
+}
+
+/// Who a snapshot's own commits are made by: they exist inside the snapshot alone,
+/// and a host with no git identity configured can still record one.
+const SNAPSHOT_IDENTITY: &[(&str, &str)] = &[
+    ("GIT_AUTHOR_NAME", "onevcs snapshot"),
+    ("GIT_AUTHOR_EMAIL", "snapshot@onevcs.invalid"),
+    ("GIT_COMMITTER_NAME", "onevcs snapshot"),
+    ("GIT_COMMITTER_EMAIL", "snapshot@onevcs.invalid"),
+];
+
+/// A throwaway checkout, in a new temporary directory outside `repo`.
+///
+/// It shares `repo`'s objects without writing to `repo`: opening, using and closing
+/// one changes none of `repo`'s refs, config, index, working tree, worktree list,
+/// stash or objects. Dropping a `Snapshot` removes its directory, as [`close`]
+/// does.
+///
+/// [`close`]: Snapshot::close
+#[derive(Debug)]
+pub struct Snapshot {
+    /// The temporary directory this snapshot owns, holding the working tree.
+    root: PathBuf,
+    /// The working tree's root, with the snapshot's own `.git` inside it.
+    tree: PathBuf,
+    /// Whether the directory is already gone, so a drop after `close` does nothing.
+    removed: bool,
+}
+
+impl Snapshot {
+    /// Open a snapshot of `repo`.
+    ///
+    /// `Some(at)`: HEAD is `at`, detached, with index and working tree matching it.
+    /// `None`: an empty base. HEAD is unborn, and the index and working tree are
+    /// empty; the first [`record`](Snapshot::record) then makes a commit with no
+    /// parent.
+    pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot> {
+        require_repository(repo)?;
+        let at = at.map(|at| present(repo, at)).transpose()?;
+        let objects = git_owned(repo, "objects")?;
+        let shallow = git_owned(repo, "shallow")?;
+        // A git predating the question knows one format, which is the default.
+        let format = run(repo, &["rev-parse", "--show-object-format"])
+            .map(|output| trimmed(&output))
+            .unwrap_or_default();
+
+        let root = tempfile::Builder::new()
+            .prefix("onevcs-snapshot-")
+            .tempdir()
+            .map_err(|error| invalid(format!("cannot create a snapshot directory: {error}")))?
+            .keep();
+        let mut snapshot = Snapshot {
+            tree: root.join("tree"),
+            root,
+            removed: false,
+        };
+        // Built inside the value, so a failure part way removes what it made.
+        snapshot.build(&objects, &shallow, &format, at.as_deref())?;
+        Ok(snapshot)
+    }
+
+    fn build(
+        &mut self,
+        objects: &Path,
+        shallow: &Path,
+        format: &str,
+        at: Option<&str>,
+    ) -> Result<()> {
+        let templates = self.root.join("templates");
+        for directory in [&self.tree, &templates] {
+            std::fs::create_dir_all(directory).map_err(crate::error::at("create", directory))?;
+        }
+        let template = format!("--template={}", git::git_path(&templates).display());
+        let object_format = format!("--object-format={format}");
+        let mut init = vec!["init", "--quiet", template.as_str()];
+        if !format.is_empty() && format != "sha1" {
+            init.push(&object_format);
+        }
+        self.git(&init)?;
+        let _ = std::fs::remove_dir_all(&templates);
+
+        let dot_git = self.tree.join(".git");
+        let info = dot_git.join("objects").join("info");
+        std::fs::create_dir_all(&info).map_err(crate::error::at("create", &info))?;
+        let alternates = info.join("alternates");
+        let borrowed =
+            std::path::absolute(objects).map_err(crate::error::at("resolve", objects))?;
+        let line = format!("{}\n", git::git_path(&borrowed).display()).replace('\\', "/");
+        std::fs::write(&alternates, line).map_err(crate::error::at("write", &alternates))?;
+        if shallow.is_file() {
+            let copied = dot_git.join("shallow");
+            std::fs::copy(shallow, &copied).map_err(crate::error::at("copy", shallow))?;
+        }
+
+        let symlinks = if self.can_hold_symlinks() {
+            "true"
+        } else {
+            "false"
+        };
+        let hooks = dot_git.join("no-hooks");
+        let hooks = git::git_path(&hooks)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        for (key, value) in [
+            // The commit's own bytes, whatever line-ending conversion this host's
+            // global configuration asks of an ordinary checkout.
+            ("core.autocrlf", "false"),
+            ("core.symlinks", symlinks),
+            ("core.hooksPath", hooks.as_str()),
+            ("gc.auto", "0"),
+            ("maintenance.auto", "false"),
+            ("commit.gpgSign", "false"),
+        ] {
+            self.git(&["config", key, value])?;
+        }
+
+        if let Some(at) = at {
+            self.git(&["update-ref", "--no-deref", "HEAD", at])?;
+            self.git(&["read-tree", "--reset", "-u", "HEAD"])?;
+        }
+        Ok(())
+    }
+
+    /// Whether symlinks can be made here: always on Unix, and on Windows only where
+    /// this process holds the privilege, which is also when git may write one.
+    fn can_hold_symlinks(&self) -> bool {
+        let probe = self.root.join("symlink-probe");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink("target", &probe).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file("target", &probe).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        let made = false;
+        let _ = std::fs::remove_file(&probe);
+        made
+    }
+
+    fn git(&self, args: &[&str]) -> Result<Plain> {
+        self.git_with(args, &[])
+    }
+
+    fn git_with(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Plain> {
+        let mut environment = read_env();
+        environment.extend(env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+        let output = git::plain(args, &self.tree, &environment, None)?;
+        if output.status == 0 {
+            Ok(output)
+        } else {
+            Err(failed(&self.tree, args, &output))
+        }
+    }
+
+    /// The working tree's root.
+    pub fn path(&self) -> &Path {
+        &self.tree
+    }
+
+    /// Record the working tree as it stands, additions and deletions included, as a
+    /// new commit on the snapshot's HEAD (a parentless one on an unborn HEAD). It
+    /// exists only inside the snapshot.
+    pub fn record(&mut self, message: &str) -> Result<Sha> {
+        self.git(&["add", "--all"])?;
+        let tree = trimmed(&self.git(&["write-tree"])?);
+        let head = git::plain(
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            &self.tree,
+            &read_env(),
+            None,
+        )?;
+        let parent = (head.status == 0).then(|| trimmed(&head));
+        let mut args = vec!["commit-tree", "--no-gpg-sign", tree.as_str()];
+        if let Some(parent) = &parent {
+            args.extend(["-p", parent.as_str()]);
+        }
+        args.extend(["-m", message]);
+        let made = trimmed(&self.git_with(&args, SNAPSHOT_IDENTITY)?);
+        self.git(&["update-ref", "--no-deref", "HEAD", &made])?;
+        Ok(Sha(made))
+    }
+
+    /// Make each path match `source`'s tree in both the working tree and the index:
+    /// written and staged as there, symlinks kept as symlinks, and deleted from both
+    /// where `source` lacks it.
+    ///
+    /// Staged, not recorded: an added path is in the index, so an ordinary
+    /// `git diff HEAD` (or `git diff --cached` on an unborn HEAD) run in the snapshot
+    /// reports its whole patch, and a rename is detectable.
+    pub fn restore_paths(&mut self, source: &Sha, paths: &[PathBuf]) -> Result<()> {
+        let source = present(&self.tree, source)?;
+        for path in paths {
+            let spelled = repository_path(path)?;
+            let literal = format!(":(literal){spelled}");
+            // Whatever stands there now goes first, from both, so a directory is
+            // left holding exactly what the source's holds.
+            self.git(&[
+                "rm",
+                "-r",
+                "-q",
+                "--cached",
+                "--ignore-unmatch",
+                "--",
+                &literal,
+            ])?;
+            let on_disk = self.tree.join(path);
+            remove_entry(&on_disk)?;
+            let named = format!("{source}:{spelled}");
+            let exists = git::plain(&["cat-file", "-e", &named], &self.tree, &read_env(), None)?;
+            if exists.status == 0 {
+                self.git(&["checkout", &source, "--", &literal])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove the snapshot's directory. Dropping a `Snapshot` removes it too.
+    pub fn close(mut self) -> Result<()> {
+        self.removed = true;
+        remove_tree(&self.root)
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if !self.removed {
+            let _ = remove_tree(&self.root);
+        }
+    }
+}
+
+/// A path git owns for `repo`, resolved by git and made absolute against `repo`.
+fn git_owned(repo: &Path, name: &str) -> Result<PathBuf> {
+    let output = checked(repo, &["rev-parse", "--git-path", name])?;
+    let path = PathBuf::from(trimmed(&output));
+    Ok(if path.is_absolute() {
+        path
+    } else {
+        repo.join(path)
+    })
+}
+
+/// A caller's path as git names it inside the repository: relative, inside it, and
+/// `/`-separated whichever separator the caller's platform wrote.
+fn repository_path(path: &Path) -> Result<String> {
+    use std::path::Component;
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_str().ok_or_else(|| {
+                invalid(format!(
+                    "{} is not a path git can be asked about",
+                    path.display()
+                ))
+            })?),
+            Component::CurDir => {}
+            _ => {
+                return Err(invalid(format!(
+                    "{} is not a path inside the repository: it must be relative and \
+                     must not leave it",
+                    path.display()
+                )))
+            }
+        }
+    }
+    if parts.is_empty() || parts.first() == Some(&".git") {
+        return Err(invalid(format!(
+            "{} names no path in the repository's tree",
+            path.display()
+        )));
+    }
+    Ok(parts.join("/"))
+}
+
+/// Remove one working-tree entry, whatever kind it is; an absent one is already gone.
+fn remove_entry(path: &Path) -> Result<()> {
+    let removed = match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => Err(error),
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path).or_else(|error| {
+            // A directory symlink on Windows is removed as a directory.
+            std::fs::remove_dir(path).map_err(|_| error)
+        }),
+    };
+    removed.map_err(crate::error::at("remove", path))
+}
+
+/// Remove a snapshot's directory. Git writes its objects read-only, and Windows
+/// refuses to delete a read-only file, so there a refused removal clears that and
+/// retries.
+fn remove_tree(root: &Path) -> Result<()> {
+    match std::fs::remove_dir_all(root) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        #[cfg(windows)]
+        Err(_) => {
+            writable(root);
+            std::fs::remove_dir_all(root).map_err(crate::error::at("remove", root))
+        }
+        #[cfg(not(windows))]
+        Err(error) => Err(crate::error::at("remove", root)(error)),
+    }
+}
+
+#[cfg(windows)]
+fn writable(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if meta.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                writable(&entry.path());
+            }
+        }
+    } else if !meta.file_type().is_symlink() {
+        let mut permissions = meta.permissions();
+        if permissions.readonly() {
+            #[expect(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows only, where this clears the read-only attribute git puts on \
+                          its objects so the throwaway directory can be removed"
+            )]
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+}

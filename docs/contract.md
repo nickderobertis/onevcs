@@ -7955,6 +7955,105 @@ The optional internal keys `sealed_root`, `sealed_base`, `released_commit` and
 `sealed_bundle` are omitted when absent. The sealed v4 golden holds
 the new shape to its writer; the existing shared v3 goldens stay unchanged.
 
+### Any local repository's history is read, and a throwaway checkout of it opened, with no onevcs setup
+
+A consumer testing against real commits — `llmlint-test-package` is the first — needs
+to read a repository's history and build a faithful copy of a past state on its own
+machine, without registering the repository, without any `ONEVCS_HOME` state, and
+without risk to the checkout it is working in. These are general git reads, so they
+live here rather than in each consumer as its own plumbing. The surface is a public
+module, `history`, and nothing else; it has no command, because no command renders it.
+
+```rust
+pub mod history {
+    /// One commit as the repository holds it.
+    pub struct Commit {
+        pub id: Sha,            // the full commit id
+        pub parents: Vec<Sha>,  // in order; empty for a root commit, two or more for a merge
+        pub summary: String,    // the subject line
+    }
+
+    /// One path's change between two trees, with git's default rename detection.
+    pub enum Change {
+        Added { path: PathBuf },
+        Deleted { path: PathBuf },
+        Modified { path: PathBuf },
+        Renamed { from: PathBuf, to: PathBuf },  // modified or not
+        TypeChanged { path: PathBuf },           // e.g. a file became a symlink
+    }
+
+    /// Resolve any revision (`HEAD`, a branch, a full or abbreviated id) in `repo`.
+    /// `Ok(None)` when it names no commit present in this repository (an id that was
+    /// rewritten away, or one a shallow clone never fetched); `Err` only for a fault
+    /// such as `repo` not being a git repository.
+    pub fn commit(repo: &Path, rev: &str) -> Result<Option<Commit>>;
+
+    /// Whether `ancestor` is reachable from `descendant` (a commit is its own ancestor).
+    pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool>;
+
+    /// Whether `repo` is a shallow clone, so history it lacks may simply be unfetched.
+    pub fn is_shallow(repo: &Path) -> Result<bool>;
+
+    /// Changes from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
+    /// Paths are repository-relative, with `/` separators on every platform.
+    pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;
+
+    /// The commits reachable from `to` and not from `from` (`from..to`; `None` means all
+    /// of `to`'s history), newest first, following only first parents when `first_parent`.
+    pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;
+
+    /// A throwaway checkout, in a new temporary directory outside `repo`. It shares
+    /// `repo`'s objects without writing to `repo`: opening, using and closing one changes
+    /// none of `repo`'s refs, config, index, working tree, worktree list, stash or objects.
+    pub struct Snapshot { /* private */ }
+    impl Snapshot {
+        /// `Some(at)`: HEAD is `at`, detached, with index and working tree matching it.
+        /// `None`: an empty base. HEAD is unborn, and the index and working tree are empty;
+        /// the first `record` then makes a commit with no parent.
+        pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot>;
+        /// The working tree's root.
+        pub fn path(&self) -> &Path;
+        /// Record the working tree as it stands, additions and deletions included, as a
+        /// new commit on the snapshot's HEAD (a parentless one on an unborn HEAD). It
+        /// exists only inside the snapshot.
+        pub fn record(&mut self, message: &str) -> Result<Sha>;
+        /// Make each path match `source`'s tree in both the working tree and the index:
+        /// written and staged as there, symlinks kept as symlinks, and deleted from both
+        /// where `source` lacks it. Staged, not recorded: an added path is in the index,
+        /// so an ordinary `git diff HEAD` (or `git diff --cached` on an unborn HEAD) run
+        /// in the snapshot reports its whole patch, and a rename is detectable.
+        pub fn restore_paths(&mut self, source: &Sha, paths: &[PathBuf]) -> Result<()>;
+        /// Remove the snapshot's directory. Dropping a Snapshot removes it too.
+        pub fn close(self) -> Result<()>;
+    }
+}
+```
+
+`Sha` and `Result` are the crate's existing types. Four things about how this holds:
+
+- **Nothing in it reads or writes the state root.** Every git command here runs as asked
+  and nothing more — none of the memo, proofs, checkout turns or in-process answers the
+  registered-repository reads go through, each of which is keyed to or recorded under
+  `ONEVCS_HOME` — and a caller's own `GIT_DIR` and its kin are dropped, so the
+  repository asked is the one `repo` names.
+- **A commit is the commit object, not the graph a shallow clone or a replacement ref
+  shows.** `parents` are read off the object, so a shallow clone's oldest fetched commit
+  still names the parent the clone lacks, and replacement refs are not applied. A
+  caller's id that is not 4 to 64 hexadecimal digits is refused as `Invalid` rather
+  than handed to git, where it could read as an option or an expression.
+- **A snapshot is a repository of its own, borrowing `repo`'s object store through git's
+  alternates file** — never a worktree of `repo`, which would write `repo`'s worktree
+  list. Every object it writes lands in its own store. Its local configuration fixes
+  what a host's global configuration would otherwise vary: no line-ending conversion
+  (`core.autocrlf=false`), symlinks written where this process can make them, no hooks,
+  no automatic maintenance, no signing. A recorded commit is made by plumbing under a
+  fixed identity, so a host with no git identity configured can record one. A shallow
+  `repo`'s boundary is copied in, so history in the snapshot reads as it does in `repo`.
+- **A restored path is replaced whole.** What stands at the path is removed from index
+  and working tree first and the source's entry checked out over it, so a directory is
+  left holding exactly what the source's holds and a path the source lacks is gone
+  from both.
+
 ---
 
 ### Shared event envelope (the shape is `onemessagebus`'s; the words in it are this crate's)
