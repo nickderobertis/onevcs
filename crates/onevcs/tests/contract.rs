@@ -4333,6 +4333,11 @@ fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
     let _ = change;
 
     let declarations = amendment_declaring("pub mod history");
+    // The module's rustdoc restates the same surface for a reader of the crate's
+    // docs, and is held to the amendment here so the two cannot drift.
+    let rustdoc =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
+            .expect("the history module's source");
     for declared in [
         "pub fn commit(repo: &Path, rev: &str) -> Result<Option<Commit>>;",
         "pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool>;",
@@ -4350,6 +4355,10 @@ fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
         assert!(
             declarations.contains(declared),
             "the history amendment no longer declares {declared:?}: {declarations}"
+        );
+        assert!(
+            rustdoc.contains(declared),
+            "the history module's rustdoc no longer states {declared:?}"
         );
     }
 }

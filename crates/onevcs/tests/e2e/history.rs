@@ -814,3 +814,49 @@ fn an_empty_base_starts_unborn_and_records_a_parentless_commit() {
     assert_unchanged("the source repository", &source_before, &fingerprint(&repo));
     scratch.assert_home_untouched();
 }
+
+#[test]
+fn a_restored_directory_is_replaced_whole_and_unusable_inputs_are_refused() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    let source_before = fingerprint(&repo);
+
+    let mut snapshot = Snapshot::open(&repo, Some(&change)).unwrap();
+    let at = snapshot.path().to_path_buf();
+    write(&at, "dir/stray.txt", "made in the snapshot\n");
+    scratch.git(&at, &["add", "dir/stray.txt"]);
+    snapshot.restore_paths(&past, &[path("dir")]).unwrap();
+    let listed = scratch.git(&at, &["ls-files", "--", "dir"]);
+    assert_eq!(
+        listed, "dir/old.txt",
+        "the directory holds exactly the source's"
+    );
+    assert!(!at.join("dir/stray.txt").exists());
+    assert!(!at.join("dir/added.txt").exists());
+
+    for unusable in ["../outside.txt", "", ".git/config"] {
+        let refused = snapshot.restore_paths(&change, &[path(unusable)]);
+        assert!(refused.is_err(), "{unusable:?} is refused: {refused:?}");
+    }
+    let absolute = scratch.path("absolute.txt");
+    assert!(snapshot.restore_paths(&change, &[absolute]).is_err());
+    let absent = Sha("0123456789abcdef0123456789abcdef01234567".to_owned());
+    assert!(
+        snapshot
+            .restore_paths(&absent, &[path("keep.txt")])
+            .is_err(),
+        "a source commit the repository lacks is a fault"
+    );
+    snapshot.close().unwrap();
+
+    assert!(history::is_ancestor(&repo, &absent, &change).is_err());
+    assert!(history::changes(&repo, Some(&absent), &change).is_err());
+    assert!(history::log(&repo, None, &Sha("HEAD".to_owned()), false).is_err());
+    let not_a_repository = scratch.path("plain-directory");
+    std::fs::create_dir(&not_a_repository).unwrap();
+    assert!(history::is_shallow(&not_a_repository).is_err());
+    assert!(Snapshot::open(&not_a_repository, None).is_err());
+
+    assert_unchanged("the source repository", &source_before, &fingerprint(&repo));
+    scratch.assert_home_untouched();
+}
