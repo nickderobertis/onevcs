@@ -846,7 +846,13 @@ fn a_restored_directory_is_replaced_whole_and_unusable_inputs_are_refused() {
     assert!(!at.join("dir/stray.txt").exists());
     assert!(!at.join("dir/added.txt").exists());
 
-    for unusable in ["../outside.txt", "", ".git/config"] {
+    for unusable in [
+        "../outside.txt",
+        "",
+        ".git/config",
+        ".GIT/config",
+        "dir/.Git/HEAD",
+    ] {
         let refused = snapshot.restore_paths(&change, &[path(unusable)]);
         assert!(refused.is_err(), "{unusable:?} is refused: {refused:?}");
     }
@@ -1114,6 +1120,20 @@ fn a_snapshot_that_fails_to_open_leaves_no_directory_behind() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert!(left.is_empty(), "a failed open left {left:?} behind");
+
+    // A store whose path an alternates file cannot name is refused, not misnamed.
+    if cfg!(unix) {
+        let awkward = scratch.init("a repository\nnamed across two lines");
+        write(&awkward, "a.txt", "one\n");
+        let only = scratch.commit(&awkward, "only");
+        assert_eq!(id_of(&awkward, "HEAD"), only, "it is readable");
+        let refused = Snapshot::open(&awkward, Some(&only));
+        assert!(
+            matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("alternates")),
+            "{refused:?}"
+        );
+        assert_eq!(std::fs::read_dir(&temporary).unwrap().count(), 0);
+    }
     scratch.assert_home_untouched();
 }
 

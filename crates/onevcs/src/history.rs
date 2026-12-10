@@ -741,7 +741,13 @@ fn repository_path(path: &Path) -> Result<Vec<OsString>> {
             }
         }
     }
-    if parts.first().is_none_or(|first| first == ".git") {
+    // Any spelling of `.git` a case-insensitive filesystem would take for it is the
+    // snapshot's own repository, never a path in a tree.
+    let repository_itself = |part: &OsString| {
+        part.to_str()
+            .is_some_and(|part| part.eq_ignore_ascii_case(".git"))
+    };
+    if parts.is_empty() || parts.iter().any(repository_itself) {
         return Err(invalid(format!(
             "{} names no path in the repository's tree",
             path.display()
