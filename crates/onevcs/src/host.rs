@@ -1618,6 +1618,52 @@ impl GitHub {
         gh::json(&gh::invoke(&["api", path])?)
     }
 
+    /// The visibility GitHub's GraphQL API states, asked only once the REST read went
+    /// unanswered: GraphQL draws on an allowance of its own, so a spent REST quota does
+    /// not leave every repository unknown. `PUBLIC` is public; `PRIVATE` and `INTERNAL`
+    /// are private; an answer carrying neither is refused, as the REST read refuses one.
+    ///
+    /// Where GraphQL does not answer either, the REST read's `unanswered` is what is
+    /// answered, unchanged, so the hold and its reason are exactly what they were
+    /// without the fallback. Nothing recorded stands in for either answer: a repository
+    /// made private since it was last observed would otherwise read as public.
+    fn visibility_by_graphql(&self, unanswered: gh::Unanswered) -> Result<Visibility> {
+        let (owner, name) = self
+            .repo
+            .split_once('/')
+            .ok_or_else(|| invalid(format!("{:?} does not name one repository", self.repo)))?;
+        let read = format!(
+            "GitHub's GraphQL read of repository.visibility for {}",
+            self.repo
+        );
+        let answered = match gh::invoke(&[
+            "api",
+            "graphql",
+            "-f",
+            &format!("query={REPOSITORY_VISIBILITY}"),
+            "-f",
+            &format!("owner={owner}"),
+            "-f",
+            &format!("name={name}"),
+        ]) {
+            Ok(raw) => gh::json(&raw)?,
+            Err(failed) if gh::Unanswered::of(&failed).is_some() => {
+                return Err(unanswered.into_error())
+            }
+            Err(failed) => return Err(invalid(format!("{read} failed: {failed}"))),
+        };
+        match answered
+            .pointer("/data/repository/visibility")
+            .and_then(serde_json::Value::as_str)
+        {
+            Some("PUBLIC") => Ok(Visibility::Public),
+            Some("PRIVATE" | "INTERNAL") => Ok(Visibility::Private),
+            _ => Err(invalid(format!(
+                "{read} answered without its visibility: {answered}"
+            ))),
+        }
+    }
+
     /// One REST read, asked with `--include` so a request the host did not answer —
     /// rate limited, failing on its own side, or never reached — is told from one it
     /// refused, and is a [`gh::Unanswered`] carrying the reset its headers name.
@@ -2439,17 +2485,23 @@ impl RemoteHost for GitHub {
     /// an answer carrying neither field is refused rather than read as either.
     ///
     /// Asked with `--include`, so a request the host did not answer — rate limited,
-    /// failing, or never reached — is told from one it refused, and is
-    /// `gh::Unanswered` carrying the limit and reset the response's headers name.
+    /// failing, or never reached — is told from one it refused. A refusal is the
+    /// host's answer and is reported as one; an unanswered read is asked once more of
+    /// GitHub's GraphQL API (`visibility_by_graphql`), and stays `gh::Unanswered`,
+    /// carrying the limit and reset the REST response's headers name, only where that
+    /// goes unanswered too.
     fn visibility(&self) -> Result<Visibility> {
         let path = format!("repos/{}", self.repo);
         let answer = gh::attempt(&["api", &path, "--include"])?;
         if answer.code != Some(0) {
             let api = "GitHub's REST API (GET /repos/{owner}/{repo})";
-            return Err(match gh::Unanswered::read(api, &answer) {
-                Some(unanswered) => unanswered.into_error(),
-                None => invalid(format!("gh api {path} failed: {}", answer.detail())),
-            });
+            return match gh::Unanswered::read(api, &answer) {
+                Some(unanswered) => self.visibility_by_graphql(unanswered),
+                None => Err(invalid(format!(
+                    "gh api {path} failed: {}",
+                    answer.detail()
+                ))),
+            };
         }
         let answer = gh::json(&gh::Response::read(&answer.stdout).body)?;
         match answer.get("visibility").and_then(serde_json::Value::as_str) {
@@ -2766,6 +2818,12 @@ impl RemoteHost for GitHub {
 /// which the substituted host's answer is held to.
 const AUTO_MERGE_ALLOWED: &str = "query($owner: String!, $name: String!) { \
 repository(owner: $owner, name: $name) { autoMergeAllowed } }";
+
+/// A repository's visibility as GitHub's GraphQL API states it: `PUBLIC`, `PRIVATE` or
+/// `INTERNAL`. Recorded against GitHub as
+/// `tests/fixtures/graphql-recordings/printobserver-visibility`, beside the enum's values.
+const REPOSITORY_VISIBILITY: &str = "query($owner: String!, $name: String!) { \
+repository(owner: $owner, name: $name) { visibility } }";
 
 /// The same refusal from the rulesets read, which is addressed to a base branch and
 /// names whatever asked about it — a change request's URL, or an identity.

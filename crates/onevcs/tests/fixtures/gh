@@ -18,17 +18,22 @@ done
 # (`repository.autoMergeAllowed`), which names its repository by the `owner` and `name`
 # variables rather than `--repo`: it is answered here from that repository's own world
 # file, not by the review host every other GraphQL query is handed to.
-auto_merge_read=0
+# GitHub's GraphQL read of a repository's visibility (`repository.visibility`), which
+# `onevcs` asks only once the REST read of it went unanswered, is the same shape and is
+# answered from the same kind of world file.
+repository_read=0
+visibility_read=0
 if [ "${1:-}" = "api" ] && [ "${2:-}" = "graphql" ]; then
   read_owner=""; read_name=""
   for argument in "$@"; do
     case "$argument" in
-      query=*autoMergeAllowed*) auto_merge_read=1 ;;
+      query=*autoMergeAllowed*) repository_read=1 ;;
+      query=*"{ visibility }"*) repository_read=1; visibility_read=1 ;;
       owner=*) read_owner="${argument#owner=}" ;;
       name=*) read_name="${argument#name=}" ;;
     esac
   done
-  if [ "$auto_merge_read" = 1 ] && [ "$repo_given" = 0 ]; then
+  if [ "$repository_read" = 1 ] && [ "$repo_given" = 0 ]; then
     # The variables reach a path below, so they are held to a slug here as `--repo` is.
     if ! [[ "$read_owner/$read_name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
       printf 'gh: Could not resolve to a Repository with the name %s/%s.\n' "$read_owner" "$read_name" >&2
@@ -208,7 +213,7 @@ fi
 # other call is written here. `gh pr` subcommands are GraphQL on the real host, one point
 # each; `gh api` paths and `gh run` are REST requests, one each.
 delegated=0
-if [ "${1:-}" = "api" ] && [ -z "$rest_call" ] && [ "$auto_merge_read" = 0 ]; then
+if [ "${1:-}" = "api" ] && [ -z "$rest_call" ] && [ "$repository_read" = 0 ]; then
   case "${2:-}" in
     graphql|repos/*/*/pulls/*|repos/*/*/issues/*/comments) delegated=1 ;;
   esac
@@ -234,7 +239,7 @@ if [ "$delegated" = "0" ] && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ]; then
     pr|repo) ledger_points=1; ledger_rest=0 ;;
     *) ledger_points=0; ledger_rest=1 ;;
   esac
-  [ "$auto_merge_read" = 0 ] || { ledger_points=1; ledger_rest=0; }
+  [ "$repository_read" = 0 ] || { ledger_points=1; ledger_rest=0; }
   printf '{"method":"%s %s","changes":%s,"graphql_points":%s,"rest_requests":%s}\n' \
     "${1:-}" "${2:-}" "$ledger_changes" "$ledger_points" "$ledger_rest" >>"$STATE/ledger.ndjson"
 fi
@@ -558,7 +563,33 @@ case "$command" in
     # arming itself refused says no here, so the two answers cannot disagree;
     # `refuse-auto-merge-read` is a credential GitHub will not show the repository to,
     # and `auto-merge-read-fieldless` an answer that does not carry the field.
-    if [ "$auto_merge_read" = 1 ]; then
+    # A repository's visibility, as GitHub's GraphQL API answers it, from
+    # `graphql-visibility/<slug>`: `PUBLIC`, `PRIVATE` or `INTERNAL`; `fieldless`, an
+    # answer that does not carry it; `refuse`, a repository this credential cannot see;
+    # and `rate-limited`, the GraphQL allowance spent too. A world that has said nothing
+    # about it has spent that allowance as well, so a REST read it leaves unanswered is
+    # unanswered whichever way it is asked.
+    if [ "$visibility_read" = 1 ]; then
+      graphql_answer="$STATE/graphql-visibility/$called_repo"
+      graphql_visibility=rate-limited
+      [ ! -f "$graphql_answer" ] || graphql_visibility="$(cat "$graphql_answer")"
+      case "$graphql_visibility" in
+        PUBLIC|PRIVATE|INTERNAL)
+          printf '{"data":{"repository":{"visibility":"%s"}}}\n' "$graphql_visibility" ;;
+        fieldless)
+          printf '{"data":{"repository":{}}}\n' ;;
+        refuse)
+          printf '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '"'"'%s'"'"'."}]}\n' "$called_repo"
+          printf 'gh: Could not resolve to a Repository with the name '"'"'%s'"'"'.\n' "$called_repo" >&2
+          exit 1 ;;
+        *)
+          printf '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for user ID 1."}]}\n'
+          printf 'gh: API rate limit already exceeded for user ID 1.\n' >&2
+          exit 1 ;;
+      esac
+      exit 0
+    fi
+    if [ "$repository_read" = 1 ]; then
       if [ -f "$STATE/refuse-auto-merge-read" ]; then
         printf 'GraphQL: Resource not accessible by personal access token (repository)\n' >&2
         exit 1

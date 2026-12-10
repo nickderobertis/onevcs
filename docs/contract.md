@@ -5371,14 +5371,24 @@ when a checkout is registered, by `onevcs boundary inspect`, and **at every writ
 could reach a public destination**; its answer is recorded as `observation: host`, and a
 probe the host refuses (a `404`, a `401`, a `403` that is not a rate limit) is recorded
 as `unknown` — never as the last answer — so a refusal is private wherever terms are
-derived. A probe the host **did not answer** — a rate limit (a `403` with no
+derived. A REST probe the host **did not answer** — a rate limit (a `403` with no
 requests remaining, a `Retry-After`, or a message saying so; any `429`), a `5xx`, or no
-HTTP response at all — says nothing about the repository: it records nothing, so a
-visibility recorded before it stands, and the write that asked is held as an
-unavailable check with the reason `host-visibility` before any term is derived. Its
-reason names the API that did not answer and why, with the limit and reset the
-response's headers supplied as numbers, and never the repository; it is retried by publishing again
-once the host answers, and needs no flag or declaration. A local-only identity is never
+HTTP response at all — is asked once more of GitHub's GraphQL API
+(`repository(owner, name) { visibility }`), which draws on an allowance of its own:
+`PUBLIC` is public, `PRIVATE` and `INTERNAL` are private, an answer carrying no
+visibility is refused as the REST read refuses one, and an answer is recorded exactly
+as a REST answer is (`observation: host`, stamped now). A REST refusal is the host's
+answer and is never asked again of GraphQL. Only where GraphQL does not answer either
+does the probe say nothing about the repository: it records nothing, so a visibility
+recorded before it stays in the registry, and the write that asked is held as an
+unavailable check with the reason `host-visibility` before any term is derived, while
+`boundary inspect` answers `unknown`. **A recorded observation never stands in for an
+unanswered probe**: a repository made private since it was recorded public would
+otherwise be read as public, so nothing is answered public but on a fresh answer from
+the host. The held write's reason names the REST API that did not answer and why, with
+the limit and reset the response's headers supplied as numbers, and never the
+repository; it is retried by publishing again once the host answers, and needs no flag
+or declaration. A local-only identity is never
 probed. **A write is let through unchecked only where its destination is verified not
 public**: a rule declaring it private, a host answering private, or a local-only
 identity no rule calls public. A hosted destination whose visibility the host refused to

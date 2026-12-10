@@ -1,4 +1,4 @@
-//! The shape GitHub answers the standings, open-listing and auto-merge-setting queries in, read off the
+//! The shape GitHub answers the standings, open-listing, auto-merge-setting and visibility queries in, read off the
 //! recordings under `tests/fixtures/graphql-recordings/`, and the check every answer
 //! the substituted host serves to those queries is held to.
 //!
@@ -22,9 +22,10 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 /// The recordings whose shape an answer is held to.
-const RECORDINGS: [&str; 10] = [
+const RECORDINGS: [&str; 11] = [
     "printobserver-holdup-listing",
     "printobserver-auto-merge-allowed",
+    "printobserver-visibility",
     "printobserver-holdup-standings",
     "printobserver-standings-without-closes",
     "printobserver-follow-51-first",
@@ -213,6 +214,19 @@ impl Recorded {
         Ok(())
     }
 
+    /// Whether `value` is one of the values GitHub's schema gives the enum `name`, where
+    /// `introspection.json` holds that enum; an enum it does not hold is any string.
+    fn enum_value(&self, value: &Value, name: &str, at: &str) -> Result<(), String> {
+        let Some(values) = enum_values(name) else {
+            return Ok(());
+        };
+        if values.iter().any(|known| value == known.as_str()) {
+            Ok(())
+        } else {
+            Err(format!("{at}: GitHub's {name} has no value {value}"))
+        }
+    }
+
     fn value(
         &self,
         value: &Value,
@@ -238,6 +252,7 @@ impl Recorded {
             Shape::Named(_, "Int" | "Boolean") => Err(format!(
                 "{at}: not the kind GitHub's schema answers: {value}"
             )),
+            Shape::Named("ENUM", name) if value.is_string() => self.enum_value(value, name, at),
             Shape::Named(_, _) if value.is_string() => Ok(()),
             Shape::Named(_, name) => Err(format!(
                 "{at}: GitHub answers a {name} as a string, not {value}"
@@ -246,8 +261,20 @@ impl Recorded {
     }
 }
 
+/// The values GitHub's schema gives the enum `name`, as `introspection.json` recorded
+/// them, where it recorded that enum.
+pub fn enum_values(name: &str) -> Option<BTreeSet<String>> {
+    let values = recorded().types.get(name)?["enumValues"].as_array()?;
+    Some(
+        values
+            .iter()
+            .filter_map(|value| value["name"].as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
 /// Whether `answer` — a whole `gh api graphql` answer to the standings, the
-/// open-listing or the auto-merge-setting query — is in the shape GitHub answers those queries in; why not if not.
+/// open-listing, the auto-merge-setting or the visibility query — is in the shape GitHub answers those queries in; why not if not.
 pub fn conforms(answer: &Value) -> Result<(), String> {
     let recorded = recorded();
     let object = answer
@@ -294,6 +321,11 @@ fn an_answer_with_a_field_invented_omitted_or_null_where_the_schema_forbids_is_r
         "https://github.com/nickderobertis/printobserver/pull/440".into();
     let why = conforms(&answer).expect_err("a field the listing does not select");
     assert!(why.contains("url"), "{why}");
+
+    let mut answer = read("printobserver-visibility.json");
+    answer["data"]["repository"]["visibility"] = "SECRET".into();
+    let why = conforms(&answer).expect_err("a visibility GitHub's enum does not have");
+    assert!(why.contains("RepositoryVisibility has no value"), "{why}");
 
     let mut answer = read("printobserver-holdup-listing.json");
     answer["data"]["repository"]["pullRequests"]["nodes"][0]["number"] = "440".into();
