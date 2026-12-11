@@ -1959,7 +1959,11 @@ computation, so no session can have `publish` and a `change` verb naming two dif
 change requests; on a stacked session `change show` therefore answers the change
 request the stack publishes onto, and its `base` is that resolved base.
 `session_change` answers `None` when the host holds no open change request from the
-session's branch into that base, and never invents one. `describe_change` refuses a
+session's branch into that base, and never invents one. A session whose branch was
+retired after it landed resolves that base from the landing it recorded — the base
+its change request was opened against — rather than from the retired branch, so
+`session_change` answers it exactly as before the retirement, and a branch missing
+with no recorded landing or retirement on a proof is still refused. `describe_change` refuses a
 session with no change request rather than opening one; `ready_change` on a change
 request that is not a draft is a no-op that reports the change as it stands. A `title`
 handed to `describe_change` is a `Subject` and is held to the repository's own

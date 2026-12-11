@@ -1139,9 +1139,48 @@ pub(crate) fn session_target(record: &workspace::Record) -> Result<Target> {
 /// recorded base would then fail on a branch nothing has any more, for a session
 /// whose work is exactly where its publication put it.
 pub(crate) fn standing_target(record: &workspace::Record) -> Result<Target> {
+    if let Some(landed) = landed_and_gone(record) {
+        return Ok(landed);
+    }
     let recorded = recorded_target(record, &record.publication_checkout)?;
     let (target, _replay) = landed_target(&record.clone, &record.branch, &recorded)?;
     Ok(target)
+}
+
+/// Where a session whose branch is gone landed, read from what this host recorded
+/// when it did — or `None` where its branch is still held, or where nothing recorded
+/// says its work landed.
+///
+/// A landed branch is retired from the clone and the origin, and with it goes
+/// everything the stack resolution reads: the branch the ancestry is asked of, and —
+/// once the session's run root is reclaimed — the commit it was cut from. What stays
+/// is immutable evidence: the landing this host recorded, or a retirement recorded as
+/// retirable on a proof. Either says the work reached its base, and the change request
+/// that landed it names which base that was; the recorded base answers where the
+/// stream named none. A branch that is missing with neither is not resolved here, so
+/// it meets the refusal it always met.
+fn landed_and_gone(record: &workspace::Record) -> Option<Target> {
+    if git::branch_exists(&record.clone, &record.branch)
+        || git::branch_exists(&record.execution_checkout, &record.branch)
+    {
+        return None;
+    }
+    let streams = crate::status::recorded_streams(&mut Vec::new()).ok()?;
+    let (identity, branch) = (record.identity.as_str(), &record.branch[..]);
+    let token = Some(&record.token[..]);
+    let recorded = crate::status::recorded_for(&streams, identity, branch, token);
+    let retired_on_a_proof =
+        crate::status::retirement_of(&streams, identity, branch).is_some_and(|retired| {
+            retired.class() == crate::retire::RetirementClass::Retirable
+                && retired.proof().is_some()
+        });
+    if recorded.landing.is_none() && !retired_on_a_proof {
+        return None;
+    }
+    let base = crate::status::opened_change(&streams, identity, branch, token)
+        .and_then(|opened| opened.base)
+        .unwrap_or_else(|| preserved_change_base(&record.base, record.change_base.as_ref()));
+    Some(Target::Base(base))
 }
 
 impl<'a> Context<'a> {
