@@ -1,0 +1,16 @@
+# Throwaway spike harness (spike-gh-capture). Its own workspace so the repository's
+# workspace (`crates/*`) never builds it. Nothing on this branch lands.
+[package]
+name = "ghcap"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+debug = false
