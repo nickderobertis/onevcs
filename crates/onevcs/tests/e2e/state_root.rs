@@ -74,8 +74,9 @@ const SPAWNS: &[&str] = &[
 /// The in-process modules, which start no subprocess and so answer to the ambient
 /// environment of the test binary itself.
 ///
-/// `honesty::inhabit` is their equivalent of a spawn helper: it writes the same
-/// scratch root into this process before any of them calls into the library.
+/// `world::inhabit` (re-exported as `honesty::inhabit`) is their equivalent of a
+/// spawn helper: it writes the same scratch root into this process before any of
+/// them calls into the library.
 const IN_PROCESS: &[&str] = &[
     "crates/onevcs/tests/e2e/honesty.rs",
     "crates/onevcs/tests/e2e/library.rs",
@@ -141,8 +142,8 @@ fn every_spawn_helper_names_the_state_root_it_points_at() {
 
     // …and the in-process equivalent, for the modules that call into the library
     // rather than spawning it.
-    let honesty = read(&workspace_root().join("crates/onevcs/tests/e2e/honesty.rs"));
-    let inhabit = function_body(&honesty, "inhabit").expect("honesty.rs declares `inhabit`");
+    let world = read(&workspace_root().join("crates/onevcs/tests/e2e/world.rs"));
+    let inhabit = function_body(&world, "inhabit").expect("world.rs declares `inhabit`");
     assert!(
         inhabit.contains(HOME_ENV),
         "`inhabit` is what points an in-process journey at a scratch state root"

@@ -36,7 +36,11 @@ pub(crate) fn open(registry: &Registry, request: &SessionRequest, root: &Path) -
         .as_ref()
         .map(|path| -> Result<Ref> {
             let heads = git::checked(
-                &["bundle", "list-heads", &path.to_string_lossy()],
+                &[
+                    "bundle",
+                    "list-heads",
+                    &git::git_path(path).to_string_lossy(),
+                ],
                 Some(&execution),
             )?
             .stdout;
@@ -94,7 +98,7 @@ pub(crate) fn open(registry: &Registry, request: &SessionRequest, root: &Path) -
                 &[
                     "fetch",
                     "--no-tags",
-                    &bundle.to_string_lossy(),
+                    &git::git_path(bundle).to_string_lossy(),
                     &format!("refs/heads/{branch}:refs/heads/{branch}"),
                 ],
                 Some(&clone),
@@ -105,7 +109,7 @@ pub(crate) fn open(registry: &Registry, request: &SessionRequest, root: &Path) -
                 &[
                     "fetch",
                     "--no-tags",
-                    &execution.to_string_lossy(),
+                    &git::git_path(&execution).to_string_lossy(),
                     &format!("refs/heads/{branch}:refs/heads/{branch}"),
                 ],
                 Some(&clone),
@@ -271,7 +275,7 @@ pub(crate) fn release_session(
             "pack.window=0",
             "bundle",
             "create",
-            &bundle.to_string_lossy(),
+            &git::git_path(&bundle).to_string_lossy(),
             export_ref,
             &format!("^{base}"),
         ],
@@ -282,7 +286,7 @@ pub(crate) fn release_session(
         &[
             "fetch",
             "--no-tags",
-            &bundle.to_string_lossy(),
+            &git::git_path(&bundle).to_string_lossy(),
             &format!("{export_ref}:refs/heads/{}", record.branch),
         ],
         Some(&record.execution_checkout),
@@ -337,7 +341,7 @@ pub(crate) fn close(record: &Record) -> Result<Record> {
             &[
                 "bundle",
                 "create",
-                &path.to_string_lossy(),
+                &git::git_path(&path).to_string_lossy(),
                 &format!("refs/heads/{}", record.branch),
             ],
             Some(&record.clone),

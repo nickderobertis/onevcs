@@ -87,10 +87,15 @@ dunce = { workspace = true }
 # suspended into it, and `Win32_System_Diagnostics_ToolHelp` finds the thread to resume.
 # `Win32_Storage_FileSystem` reads which file a path names — its volume, file id and
 # change time — which is what a kept read is held to (`src/git/kept.rs`).
+# `Wdk_System_Threading` and `Win32_System_Diagnostics_Debug` read where another process
+# is working out of its own memory, which is how a close finds a process inside the
+# session it would remove (`src/processes.rs`).
 windows-sys = { version = "0.61.2", features = [
+    "Wdk_System_Threading",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_System_Pipes",

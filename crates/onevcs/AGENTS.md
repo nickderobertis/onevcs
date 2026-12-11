@@ -1046,9 +1046,14 @@ repository's resolution makes. `just bootstrap` provisions the package; without 
 those journeys refuse rather than skip, since one that passed without building its
 own premise would prove nothing.
 
-`tests/e2e/world.rs` is the fixture, and it is Unix-only: the program it installs
-as `gh` and the `pre-push` hooks the verification journeys write are POSIX shell, and a
-fired timeout takes a process *group*, which has no portable spelling.
+`tests/e2e/world.rs` is the fixture, and almost everything built on it is Unix-only:
+the program it installs as `gh` and the `pre-push` hooks the verification journeys
+write are POSIX shell, and a fired timeout takes a process *group*, which has no
+portable spelling. It compiles everywhere for `sealed.rs`, whose journeys run on the
+Windows `cross` job: there `bin/gh.exe`, a launcher `rustc` builds from
+`tests/e2e/programs/gh_launcher.rs`, runs the same script under Git for Windows'
+`bash`, and the world turns `core.autocrlf` off. A module that moves onto Windows takes
+that route rather than a second fixture.
 
 `tests/e2e/inherited_pipes.rs` carries a fixture of its own rather than
 `world.rs`'s, because it has to run where `world.rs` cannot. It holds one rule in
