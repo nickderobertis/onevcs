@@ -41,6 +41,12 @@ mod base_merge;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod change;
+// Unix only: publications and follow reads through the same substituted `gh` as
+// `host.rs`, scripting a commit that carries two runs sharing check names. Its own
+// header carries the reason in full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod check_executions;
 // llmlint: ignore[e2e_not_mocked] these journeys drive `Vcs::recoverable_matching` over real
 // git because that typed library call is the surface a consumer links. Unix only: the
 // counting `git` they all reach is a shell script found on a colon-separated PATH.

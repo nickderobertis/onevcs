@@ -115,8 +115,8 @@ fn a_publication_reports_every_call_it_made_a_failed_one_and_its_retry_among_the
     let hosted = Hosted::new(AUTOMATED);
     let world = &hosted.world;
     world.host_checks(&[green()]);
-    // The lookup of where the settled check ran answers 502 once, and is asked again.
-    world.host_does_not_answer("/check-runs?check_name=", "server-error:1");
+    // The settled check's log answers 502 once, and is asked again.
+    world.host_does_not_answer("/actions/jobs/", "server-error:1");
     let token = hosted.change("feature/counted", "feat: land and be counted");
     // Opening a session asks the host nothing, and says nothing about calls.
     assert_eq!(reported(world), Vec::<Value>::new());
@@ -126,9 +126,9 @@ fn a_publication_reports_every_call_it_made_a_failed_one_and_its_retry_among_the
     let lookups = world
         .host_calls()
         .iter()
-        .filter(|call| call.contains("/check-runs?check_name="))
+        .filter(|call| call.contains("/actions/jobs/"))
         .count();
-    assert_eq!(lookups, 2, "the failed lookup and its retry are both calls");
+    assert_eq!(lookups, 2, "the failed log request and its retry are both calls");
     // One event, the last the publication wrote on its session's stream…
     let events = world.events(&token);
     let last = events.last().expect("the publication recorded events");
@@ -139,16 +139,9 @@ fn a_publication_reports_every_call_it_made_a_failed_one_and_its_retry_among_the
     let total = summed(&reported(world));
     assert_eq!(total, asked(world, 0));
     assert!(total["rest"] > 0 && total["graphql"] > 0, "{total:?}");
-    // The settled check's log is fetched by a command whose API its name does not fix.
-    assert_eq!(
-        total.get("other").copied().unwrap_or(0),
-        world
-            .host_calls()
-            .iter()
-            .filter(|call| call.starts_with("run view"))
-            .count() as u64
-    );
-    assert!(total.contains_key("other"), "{total:?}");
+    // The settled check's log is asked of its job by a REST request, so nothing the
+    // publication asked is a command whose API its name does not fix.
+    assert_eq!(total.get("other").copied().unwrap_or(0), 0, "{total:?}");
     assert_eq!(
         total.values().sum::<u64>(),
         world.host_calls().len() as u64,

@@ -130,12 +130,15 @@ fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-/// One check row of the world's rollup: name, status, conclusion, required.
+/// One check row of the world's rollup: name, status, conclusion, required, and — past
+/// the kind — the workflow run it is a job of, `1` where it names none, as
+/// `fixtures/gh` reads the same rows.
 struct Row {
     name: String,
     status: String,
     conclusion: String,
     required: bool,
+    run: String,
 }
 
 fn rows_in(path: &Path) -> Vec<Row> {
@@ -146,11 +149,15 @@ fn rows_in(path: &Path) -> Vec<Row> {
         .map(|line| {
             let mut fields = line.split('|');
             let mut next = || fields.next().unwrap_or_default().to_owned();
+            let (name, status, conclusion, required) = (next(), next(), next(), next());
+            let _kind = next();
+            let run = Some(next()).filter(|run| !run.is_empty());
             Row {
-                name: next(),
-                status: next(),
-                conclusion: next(),
-                required: next() == "true",
+                name,
+                status,
+                conclusion,
+                required: required == "true",
+                run: run.unwrap_or_else(|| "1".to_owned()),
             }
         })
         .collect()
@@ -583,7 +590,8 @@ impl Model {
             let contexts: Vec<Value> = self
                 .rows_for(&head)
                 .iter()
-                .map(|row| {
+                .enumerate()
+                .map(|(index, row)| {
                     let completed = row.status == "completed";
                     json!({
                         "__typename": "CheckRun",
@@ -594,9 +602,22 @@ impl Model {
                         } else {
                             json!(row.conclusion.to_ascii_uppercase())
                         },
-                        "startedAt": "2026-09-30T12:00:00Z",
+                        // Each run at its own start, and its own address: a second run of
+                        // one workflow on one head is another execution of every check.
+                        "startedAt": if row.run == "1" {
+                            "2026-09-30T12:00:00Z".to_owned()
+                        } else {
+                            format!("2026-09-30T12:00:{:0>2}Z", row.run)
+                        },
                         "completedAt": if completed { "2026-09-30T12:00:30Z" } else { "0001-01-01T00:00:00Z" },
-                        "detailsUrl": format!("https://github.com/{}/actions/runs/1", self.slug),
+                        // The address `fixtures/gh` reports the same row's check run at: one
+                        // check, one place on the host, whichever transport read it.
+                        "detailsUrl": format!(
+                            "https://github.com/{}/actions/runs/{}/job/{}",
+                            self.slug,
+                            row.run,
+                            index + 1
+                        ),
                         "isRequired": required.contains(&row.name),
                     })
                 })

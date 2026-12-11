@@ -273,6 +273,7 @@ _sessionless-test: (_cover "onevcs-sessionless-e2e" "binary(sessionless)")
 _sessionless-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run -p onevcs --test sessionless --locked --status-level fail {{recovery-no-tests}}
 _e2e-test: (_cover "onevcs-e2e" e2e-tier)
+    @node --test crates/onevcs/scripts/check-watch-hour-host-requests-budget.test.mjs
 _e2e-test-quick: (_quick e2e-tier)
 _recovery-cost-test: (_cover "onevcs-recovery-cost" recovery-cost-tier)
 _recovery-cost-test-quick:

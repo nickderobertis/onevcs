@@ -192,12 +192,11 @@ fn a_read_the_host_fails_once_or_never_receives_is_asked_again_and_answered() {
 #[test]
 fn a_check_log_the_host_failed_to_send_is_asked_for_again() {
     // The log of a settled check is read after the push too, and a host that failed
-    // the lookup of where the check ran is asked again rather than leaving the check
-    // recorded without its log.
+    // to send it is asked again rather than leaving the check recorded without its log.
     let hosted = hosted();
     hosted
         .world
-        .host_does_not_answer("/check-runs?check_name=", "server-error:1");
+        .host_does_not_answer("/actions/jobs/", "server-error:1");
     let token = hosted.change("feature/logged", "feat: land with its log");
     let assert = hosted
         .world
@@ -220,7 +219,7 @@ fn a_check_log_the_host_failed_to_send_is_asked_for_again() {
         "with its log: {settled}"
     );
     assert_eq!(waits(&hosted, &token).len(), 1);
-    assert_eq!(calls_to(&hosted, "/check-runs?check_name=").len(), 2);
+    assert_eq!(calls_to(&hosted, "/actions/jobs/").len(), 2);
 }
 
 #[test]

@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Record",
+  "description": "The record `crates/onevcs/scripts/check-watch-hour-host-requests-budget.mjs` reads,\nand nothing else writes.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "polls_an_hour": {
+      "description": "The polls an hour holds at the real interval, which unchanged polls scale to.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "polls": {
+      "description": "Readings of the checks, one a poll.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "unchanged_polls": {
+      "description": "Polls on which nothing the watch reads changed.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "first_read_requests": {
+      "description": "Requests counted against the allowance before the first poll.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "changed_poll_requests": {
+      "description": "Requests counted on polls on which something changed, log downloads aside.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "unchanged_poll_requests": {
+      "description": "Requests counted on polls on which nothing changed.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "log_downloads": {
+      "description": "Logs downloaded, one an execution.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "log_download_requests": {
+      "description": "The requests those downloads took.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "failed_log_fetches": {
+      "description": "Log fetches that did not produce a log.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "not_modified": {
+      "description": "Requests GitHub answered `304`, which it does not count.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "requests": {
+      "description": "Every request counted, from the first read to the end of the watch.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "executions": {
+      "description": "Executions of checks the watch saw.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "change_check_events": {
+      "description": "`change-check` records the watch wrote.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "build",
+    "polls_an_hour",
+    "polls",
+    "unchanged_polls",
+    "first_read_requests",
+    "changed_poll_requests",
+    "unchanged_poll_requests",
+    "log_downloads",
+    "log_download_requests",
+    "failed_log_fetches",
+    "not_modified",
+    "requests",
+    "executions",
+    "change_check_events"
+  ],
+  "$defs": {
+    "Build": {
+      "description": "What the record was produced from: a digest of every input that decides it.",
+      "type": "object",
+      "properties": {
+        "source_sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_sha256"
+      ]
+    }
+  },
+  "x-workload": {
+    "names": 24,
+    "runs": 2,
+    "executions": 48,
+    "min_polls": 30,
+    "polls_an_hour": 120,
+    "source_inputs": [
+      "crates/onevcs/src",
+      "crates/onevcs/tests/fixtures/gh",
+      "crates/onevcs/tests/e2e/check_executions.rs"
+    ]
+  }
+}

@@ -3058,6 +3058,9 @@ fn change_check_records_host_times_without_completion_only_duplicates() {
     completion_only.completed_at = Some("2026-09-30T12:02:01Z".to_owned());
     let mut waiting = queued.clone();
     waiting.name = "external".to_owned();
+    // The same execution of `external` throughout, at its own address: a reading at
+    // another address is another run of it.
+    waiting.url = check("external", None, true, 2).url;
     let mut missing_start = check("external", Some("success"), true, 2);
     missing_start.started_at = None;
     missing_start.completed_at = Some("2026-09-30T12:03:00Z".to_owned());

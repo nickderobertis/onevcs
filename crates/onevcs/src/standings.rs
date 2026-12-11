@@ -50,7 +50,7 @@ use url::Url;
 use crate::boundary::{Surface, TermScope};
 use crate::error::{invalid, Error, Result};
 use crate::event::EventKind;
-use crate::host::{ChangeId, Check, RemoteHost, Sha};
+use crate::host::{ChangeId, Check, Execution, RemoteHost, Sha};
 use crate::providers::Providers;
 use crate::review::{ReadCost, ReadMarker, ReviewRead};
 use crate::stream::Stream;
@@ -411,7 +411,14 @@ fn record_followed(identity: &str, followed: &FollowedChange) -> u32 {
             conclusion: check.conclusion.clone(),
             started_at: check.started_at.clone(),
         };
-        let previous = latest.get(&check.name);
+        // This execution's own last record; for one with an address that has none yet,
+        // a record an earlier build wrote without an address stands for its name.
+        let previous = latest.get(&check.execution()).or_else(|| {
+            check
+                .url
+                .as_ref()
+                .and_then(|_| latest.get(&Execution::Named(check.name.clone())))
+        });
         if previous == Some(&now) {
             continue;
         }
@@ -439,10 +446,14 @@ struct CheckReading {
     started_at: Option<String>,
 }
 
-/// The newest `change-check` a stream holds for each check name, refused where a record
-/// cannot be read or a `change-check` does not say what it recorded: a transition decided
-/// against history this build could not read would be recorded twice, or not at all.
-fn latest_checks(token: &str) -> Result<BTreeMap<String, CheckReading>> {
+/// The newest `change-check` a stream holds for each execution of a check — by the
+/// `url` it recorded, or by its name where it recorded none, as a record an earlier
+/// build wrote may — refused where a record cannot be read or a `change-check` does not
+/// say what it recorded: a transition decided against history this build could not read
+/// would be recorded twice, or not at all. By execution rather than by name, because two
+/// runs sharing check names on one head would otherwise each read the other's record as
+/// its own last reading, and record a transition for both on every follow.
+fn latest_checks(token: &str) -> Result<BTreeMap<Execution, CheckReading>> {
     let mut latest = BTreeMap::new();
     if !crate::stream::path_for(token)?.is_file() {
         return Ok(latest);
@@ -486,8 +497,13 @@ fn latest_checks(token: &str) -> Result<BTreeMap<String, CheckReading>> {
                 ))
             })
         };
+        let name = required("name")?;
+        let execution = match text("url")? {
+            Some(url) => Execution::At { url, name },
+            None => Execution::Named(name),
+        };
         latest.insert(
-            required("name")?,
+            execution,
             CheckReading {
                 status: required("status")?,
                 conclusion: text("conclusion")?,

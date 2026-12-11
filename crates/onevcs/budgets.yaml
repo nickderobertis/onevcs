@@ -120,3 +120,33 @@ budgets:
       download-completion trace responses, never queued requests. Detail retains
       each attempt's objects, bytes, progress and trace lines, completion count
       and the counting source.
+  # Basis: arithmetic (onevcs's read costs on d848c10: one log download per settled
+  # execution, 48; a poll's three reads counted only when their answer changed, up to
+  # 50; the watch's first reads; 150 leaves the rest as room — GitHub answered 8
+  # repeated reads carrying the last ETag 304 on 2026-12-11 without moving the
+  # allowance). Measurement source: telemetry, the record the onevcs-e2e journey
+  # `check_executions.rs` writes. Check runtime: about 10 seconds.
+  - id: check-watch-hour-host-requests
+    measure: reported
+    command: [node, scripts/check-watch-hour-host-requests-budget.mjs]
+    unit: requests
+    direction: max
+    threshold: 150
+    description: >-
+      Check watch hour requests: GitHub requests counted against the hourly allowance
+      that one publication watch spends over one hour of waiting on a change request's
+      checks — each `gh api` request one, except one the stand-in answers 304, which
+      GitHub does not count; each `gh pr` call one GraphQL point — counted from the gh
+      stand-in's call ledger and scaled to the hour. Workload: one change-auto
+      publication watched by the committed e2e journey for at least thirty polls at a
+      short poll interval, its pushed commit carrying two runs of one CI workflow with
+      the same 24 check names each (48 executions); the first run's 24 checks have all
+      completed when the watch starts and the second run's complete partway through it.
+      The requests of polls on which something changed, and the log downloads, count
+      once; the requests of polls on which nothing changed are averaged and scaled to
+      the hour's 120 polls, and are none when GitHub answers 304. Inner measure: the
+      outcome is the shared token's hourly headroom of 5,000 requests across every
+      machine and CI job of the account, and one watch's hour is the share this path
+      takes of it. Detail, unbudgeted: polls made, requests a poll, 304 answers, log
+      downloads and the requests they took, failed log fetches, executions seen, and
+      `change-check` events emitted.
