@@ -3265,19 +3265,18 @@ fn a_check_whose_job_the_host_will_not_name_is_recorded_rather_than_undoing_the_
     // is no log on stderr rather than in an artifact that would read as the log.
     // Two ways it can decline, because they are two different answers and an
     // operator has to be told which one: the check run names no address at all, or
-    // its details URL is not a job of this repository's Actions — a run's page, or a
-    // third-party CI's own job page, whose number is no job here. The log is asked for by the job its own details
-    // URL names, so neither is answered by searching for some other run of that name.
+    // its details URL is not a job of this repository's Actions — a run's page, a
+    // third-party CI's own job page, another repository's job, or a job page whose run or
+    // job is not a number. The log is asked for by the job its own details URL names, so
+    // none is answered by searching for some other run of that name.
+    let not_a_job = "names no job of acme-corp/hosted's GitHub Actions";
     for (shape, reason) in [
         ("no-job", "reports no job for check"),
-        (
-            "jobless-link",
-            "names no job of acme-corp/hosted's GitHub Actions",
-        ),
-        (
-            "foreign-job",
-            "names no job of acme-corp/hosted's GitHub Actions",
-        ),
+        ("jobless-link", not_a_job),
+        ("foreign-job", not_a_job),
+        ("other-repository-job", not_a_job),
+        ("unnumbered-run", not_a_job),
+        ("unnumbered-job", not_a_job),
     ] {
         let hosted = Hosted::new(AUTOMATED);
         hosted.world.host_checks(&[Check {

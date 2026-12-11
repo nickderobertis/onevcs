@@ -1530,6 +1530,11 @@ case "$subcommand" in
             # A third-party integration's own job page, whose number is no job of this
             # repository's Actions.
             foreign-job) details=",\"details_url\":\"https://ci.example.com/job/$row\"" ;;
+            # Another repository's job on the same host, and job pages whose run or job
+            # is not a number.
+            other-repository-job) details=",\"details_url\":\"https://github.com/acme-corp/elsewhere/actions/runs/${run:-1}/job/$row\"" ;;
+            unnumbered-run) details=",\"details_url\":\"https://github.com/$slug/actions/runs/latest/job/$row\"" ;;
+            unnumbered-job) details=",\"details_url\":\"https://github.com/$slug/actions/runs/${run:-1}/job/first\"" ;;
           esac
           runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details$html,\"started_at\":\"$(started_of "${run:-1}")\",\"completed_at\":$completed}"
           separator=","

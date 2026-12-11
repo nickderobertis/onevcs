@@ -1038,6 +1038,16 @@ pub struct GitHub {
 /// Kept per operation, as [`Listed`] is: an answer never outlives the operation that
 /// read it, and only the current operation's answers are held. A `304` stands for
 /// exactly the answer it repeats, so reusing it can never change what a read decides.
+///
+/// That last sentence is also why the operation scoping and the reset on `clone` have no
+/// journey of their own: they bound what is held, and decide no answer — a kept answer
+/// from another operation, sent back, would still be answered `304` only where it is
+/// the host's current answer. Every operation this crate runs asks `Hosting::for_repo`
+/// for a fresh `GitHub`, so the only way to carry one instance into a second operation is
+/// a consumer's `Hosting` delegating every `RemoteHost` method to a shared instance —
+/// a hundred lines of double to show memory freed. What is proved instead, by
+/// `tests/e2e/check_executions.rs`, is that the verdict is the same whether the host
+/// answers `304`s, full answers, or tags this build declines to send back.
 #[derive(Debug, Default)]
 struct Conditional(std::sync::Mutex<BTreeMap<String, Kept>>);
 
