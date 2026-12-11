@@ -1059,3 +1059,47 @@ fn records_an_earlier_build_wrote_with_and_without_an_address_still_read_and_hol
     assert_eq!(follow(&hosted.world, &change, &head), 0);
     assert_eq!(follow(&hosted.world, &change, &head), 0);
 }
+
+#[test]
+fn a_recorded_address_that_is_not_one_is_warned_about_and_records_nothing() {
+    let hosted = Hosted::new(HELD);
+    let _reviews = hosted.world.serve_reviews(SLUG);
+    let (token, change, head) = followed(&hosted, &[Job::passed(0, 1)]);
+    assert_eq!(follow(&hosted.world, &change, &head), 1);
+    // The record that follow read wrote, its address damaged on disk.
+    let path = hosted
+        .world
+        .home()
+        .join("streams")
+        .join(format!("{token}.ndjson"));
+    let text = std::fs::read_to_string(&path).expect("the session's stream");
+    let damaged = text.replace(&job_url(1, 1), "not an address");
+    assert_ne!(damaged, text, "the record carried its address");
+    // llmlint: ignore[tests_mirror_real_usage] damaged state is the input under test: no interface writes a change-check whose url is not an address, and a stream on disk can still hold one. The read of it goes through the real binary.
+    std::fs::write(&path, damaged).expect("the stream is writable");
+
+    // The read itself stands: what it says about the change is still answered, and
+    // only the recording is declined, on stderr, naming the record it could not key.
+    let output = hosted
+        .world
+        .onevcs()
+        .args([
+            "change",
+            "follow-checks",
+            &format!("github.com/{SLUG}"),
+            "--root",
+            "main",
+            "--change",
+            &format!("{change}={head}"),
+            "--json",
+        ])
+        .output()
+        .expect("the binary runs");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("are not recorded"), "{stderr}");
+    assert!(stderr.contains("\"not an address\""), "{stderr}");
+    let read: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(read["changes"][0]["recorded"], 0, "{read}");
+    assert_eq!(hosted.world.events_of(&token, "change-check").len(), 1);
+}

@@ -501,10 +501,7 @@ fn latest_checks(token: &str) -> Result<BTreeMap<Execution, CheckReading>> {
         let execution = match text("url")? {
             // Written from the host's own address, so it parses; one that does not is a
             // record this build cannot key, and keying it anyway would decide a transition
-            // against an address no reading carries. No journey reaches this refusal: every
-            // build serializes `url` from a parsed `Url`, so the only way to a stream holding
-            // another is to forge a line, which would test the forgery rather than a stream
-            // any build wrote; `Url`'s own parser is what this branch rests on.
+            // against an address no reading carries.
             Some(url) => Execution::At {
                 url: Url::parse(&url).map_err(|failure| {
                     invalid(format!(
