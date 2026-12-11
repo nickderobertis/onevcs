@@ -8135,8 +8135,8 @@ The rule, which is all of what decides an answer:
   or unpushed edit is never linked.
 - **"Carries" is proven from refs fetched from the GitHub origin, never from a ref only a
   local checkout holds.** The proof is the `refs/remotes/origin/*` of the repository whose
-  own `origin` is the identity's: for a session, the execution and publication checkouts
-  its record names. A session clone's own remote-tracking refs begin as its lender's
+  own `origin` is the identity's: for a session, the execution checkout its record
+  names, whose objects the session's clone borrows. A session clone's own remote-tracking refs begin as its lender's
   local branches, so they prove nothing and are never read as proof.
 - **Symlinks are resolved first.** The file's path is its real path inside the
   repository, so a file reached through a linked directory (`.claude/skills ->

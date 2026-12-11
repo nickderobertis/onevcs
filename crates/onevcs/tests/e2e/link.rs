@@ -95,6 +95,11 @@ fn a_file_at_a_pushed_head_links_head_and_its_serialized_shape_is_the_contracts(
         linked(&commit, SKILL, ".agents/skills/review/SKILL.md")
     );
     assert_eq!(commit.len(), 40);
+    // A file at the repository's root.
+    assert_eq!(
+        file_link(&checkout, Path::new("README.md")),
+        linked(&commit, "README.md", "README.md")
+    );
 
     let outside = file_link(&checkout, &world.path(".gitconfig"));
     assert_eq!(
@@ -153,6 +158,13 @@ fn unpushed_commits_link_the_newest_pushed_ancestor_and_never_an_edit_nobody_pus
     assert_eq!(
         file_link(&checkout, Path::new(SKILL)),
         linked(&now, SKILL, ".agents/skills/review/SKILL.md")
+    );
+    // Bytes an older pushed commit held, where the newest pushed one holds others:
+    // only the newest carried commit is asked, never searched back for a match.
+    std::fs::write(checkout.join(SKILL), "# review\nRead the diff.\n").expect("the old bytes");
+    assert_eq!(
+        file_link(&checkout, Path::new(SKILL)),
+        unlinked(UnlinkedReason::NotOnHost, Some(SKILL))
     );
     asked_no_host(&world, calls);
 }

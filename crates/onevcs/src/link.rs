@@ -12,8 +12,8 @@
 //! clone's `refs/remotes/origin/*` begin as the checkout's *local* branches — work
 //! nobody pushed — even though its `origin` URL is then pointed at the real origin. So
 //! a session's worktree is resolved through its session record, and the proof is read
-//! from the `refs/remotes/origin/*` of the checkouts it names, which a fetch from the
-//! origin wrote. Any other repository is resolved the way a registered one is, and its
+//! from the `refs/remotes/origin/*` of the execution checkout it names, which a fetch
+//! from the origin wrote. Any other repository is resolved the way a registered one is, and its
 //! proof is the remote-tracking refs of the repository whose own `origin` is the
 //! identity's. A tip the worktree cannot read is no proof: the clone borrows its
 //! execution checkout's objects, so every tip that checkout names is readable.
@@ -102,12 +102,12 @@ impl Unlinked {
     }
 }
 
-/// The repository on GitHub a worktree's identity names, and the repositories whose
+/// The repository on GitHub a worktree's identity names, and the repository whose
 /// `refs/remotes/origin/*` were fetched from it.
 struct WebOrigin {
     owner: String,
     name: String,
-    fetched_into: Vec<PathBuf>,
+    fetched_into: PathBuf,
 }
 
 fn link(worktree: &Path, file: &Path) -> Result<FileLink, Unlinked> {
@@ -191,8 +191,9 @@ fn relative(toplevel: &Path, real: &Path) -> Result<String, Unlinked> {
 /// is a local path or a host other than GitHub; `Err` is a read that failed.
 fn web_origin(toplevel: &Path) -> Result<Option<WebOrigin>, ()> {
     if let Some(record) = session_at(toplevel)? {
-        let fetched_into = vec![record.execution_checkout, record.publication_checkout];
-        return Ok(on_github(&record.identity, fetched_into));
+        // The checkout the clone borrows objects from, so every tip it names is
+        // readable from the worktree.
+        return Ok(on_github(&record.identity, record.execution_checkout));
     }
     following_origins(toplevel)
 }
@@ -227,14 +228,14 @@ fn following_origins(toplevel: &Path) -> Result<Option<WebOrigin>, ()> {
     let mut repo = toplevel.to_path_buf();
     for _ in 0..ORIGIN_HOPS {
         if let Some(checkout) = registry.checkouts.values().find(|c| c.path == repo) {
-            return Ok(on_github(&checkout.identity, vec![repo]));
+            return Ok(on_github(&checkout.identity, repo));
         }
         let Some(url) = origin_url(&repo)? else {
             // No origin at all: the repository is its own identity, a local path.
             return Ok(None);
         };
         if store::normalize(&url).hosted.is_some() {
-            return Ok(on_github(&url, vec![repo]));
+            return Ok(on_github(&url, repo));
         }
         let local = PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
         repo = std::fs::canonicalize(repo.join(local)).map_err(|_| ())?;
@@ -261,7 +262,7 @@ fn origin_url(repo: &Path) -> Result<Option<String>, ()> {
 }
 
 /// `identity`'s owner and name, where it is a GitHub repository.
-fn on_github(identity: &str, fetched_into: Vec<PathBuf>) -> Option<WebOrigin> {
+fn on_github(identity: &str, fetched_into: PathBuf) -> Option<WebOrigin> {
     let hosted = store::normalize(identity).hosted?;
     (hosted.host == "github.com").then_some(WebOrigin {
         owner: hosted.owner,
@@ -281,28 +282,25 @@ fn hash(repo: &Path, bytes: &[u8]) -> Option<String> {
     line(&output)
 }
 
-/// The newest commit on HEAD's first-parent line, HEAD included, that a tip of one of
+/// The newest commit on HEAD's first-parent line, HEAD included, that a tip of
 /// `fetched_into`'s `refs/remotes/origin/*` reaches. `Ok(None)` where none does.
-fn newest_carried(toplevel: &Path, fetched_into: &[PathBuf]) -> Result<Option<String>, ()> {
-    let mut listed = String::new();
-    for repo in fetched_into {
-        let refs = git_ok(
-            repo,
-            &[
-                "for-each-ref",
-                "--format=%(objectname) %(objecttype)",
-                "refs/remotes/origin/",
-            ],
-            None,
-        )
-        .ok_or(())?;
-        for tip in std::str::from_utf8(&refs.stdout).map_err(|_| ())?.lines() {
-            if let Some(commit) = tip.strip_suffix(" commit") {
-                listed.push_str(commit);
-                listed.push('\n');
-            }
-        }
-    }
+fn newest_carried(toplevel: &Path, fetched_into: &Path) -> Result<Option<String>, ()> {
+    let refs = git_ok(
+        fetched_into,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(objecttype)",
+            "refs/remotes/origin/",
+        ],
+        None,
+    )
+    .ok_or(())?;
+    let listed: String = std::str::from_utf8(&refs.stdout)
+        .map_err(|_| ())?
+        .lines()
+        .filter_map(|tip| tip.strip_suffix(" commit"))
+        .map(|tip| format!("{tip}\n"))
+        .collect();
     // A tip the worktree cannot read is one it could not have descended from; git
     // answers `<id> commit <size>` for one it can and `<id> missing` otherwise.
     let checked = git_ok(
