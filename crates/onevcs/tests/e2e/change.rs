@@ -17,7 +17,7 @@
 use predicates::prelude::*;
 use serde_json::Value;
 
-use crate::host::{hosted_stack, squash_the_change_below, Hosted, OPEN, REVIEWED};
+use crate::host::{hosted_stack, squash_the_change_below, Hosted, DIRECT, OPEN, REVIEWED};
 use crate::lifecycle::local_direct;
 use crate::publish_branch::stderr_of;
 
@@ -1950,4 +1950,116 @@ fn a_kept_draft_record_reads_back_what_its_checks_field_says_and_names_what_it_c
             "{unreadable}: {report}"
         );
     }
+}
+
+/// What `onevcs change show TOKEN` answers, as its line and as its JSON.
+fn show_both(hosted: &Hosted, token: &str) -> (Vec<u8>, Value) {
+    let line = hosted
+        .world
+        .onevcs()
+        .args(["change", "show", token])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    (line, shown(hosted, token))
+}
+
+#[test]
+fn a_stacked_session_that_landed_and_whose_branch_was_retired_still_reads_its_change() {
+    // Closeout's read, after the cleanup. A stacked session publishes while its change
+    // below is still open, so its change request targets the branch below and the host
+    // merges it there. Its record still names the commit it was cut from, so every read
+    // of it resolves the stack — and once the branch is retired from the clone and the
+    // origin, that resolution has nothing left to ask. The read must answer what it
+    // answered before the branch went, rather than refuse, which is what turned a merged
+    // change into a failed closeout.
+    let hosted = Hosted::new(DIRECT);
+    let (token, _worktree) = hosted_stack(&hosted, "feature/filter");
+    hosted
+        .world
+        .onevcs()
+        .args(["publish", &token])
+        .assert()
+        .success();
+    let merged = hosted.world.events_of(&token, "change-merged");
+    assert_eq!(merged.len(), 1, "the change landed: {merged:?}");
+    let opened = hosted.world.events_of(&token, "change-opened");
+    assert_eq!(
+        opened[0]["payload"]["base"], "feature/engine",
+        "it landed onto the change below, so its record stays stacked: {opened:?}"
+    );
+    let landed = show_both(&hosted, &token);
+
+    hosted
+        .world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    assert_eq!(
+        show_both(&hosted, &token),
+        landed,
+        "the close moves nothing"
+    );
+
+    let (code, report) = crate::retire::verb(
+        &hosted.world,
+        &["retire", "feature/filter", "--repo", "hosted"],
+    );
+    assert_eq!(code, 0, "{report}");
+    let retired = crate::retire::events(&hosted.world, "branch-retired");
+    assert_eq!(retired.len(), 1, "the branch was retired: {report}");
+    assert_eq!(retired[0]["payload"]["class"], "retirable", "{retired:?}");
+    assert_eq!(hosted.branch_on_origin("feature/filter"), None);
+    assert!(
+        hosted
+            .world
+            .git(&hosted.checkout, &["branch", "--list", "feature/filter"])
+            .trim()
+            .is_empty(),
+        "no checkout holds the branch any more"
+    );
+
+    assert_eq!(
+        show_both(&hosted, &token),
+        landed,
+        "the read answers exactly what it answered before the branch was retired"
+    );
+}
+
+#[test]
+fn a_stacked_session_whose_branch_is_missing_and_never_landed_is_still_refused() {
+    // The other half: a branch gone with no landing to answer for it is not something
+    // the session's record can stand in for. Discarding it records a retirement — so
+    // the session read takes its retired shortcut — but one that threw the work away
+    // rather than proving it landed, and the read of its change request still refuses
+    // rather than answering for a change nothing landed.
+    let hosted = Hosted::new(DIRECT);
+    let (token, _worktree) = hosted_stack(&hosted, "feature/filter");
+    assert_eq!(shown(&hosted, &token), Value::Null);
+    hosted
+        .world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    let (code, report) = crate::retire::verb(
+        &hosted.world,
+        &["reclaim", "feature/filter", "--repo", "hosted", "--discard"],
+    );
+    assert_eq!(code, 0, "{report}");
+    let retired = crate::retire::events(&hosted.world, "branch-retired");
+    assert_eq!(retired.len(), 1, "the branch was discarded: {report}");
+    assert_ne!(retired[0]["payload"]["class"], "retirable", "{retired:?}");
+    assert!(hosted.world.events_of(&token, "change-merged").is_empty());
+
+    hosted
+        .world
+        .onevcs()
+        .args(["change", "show", &token])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("feature/filter"));
 }
