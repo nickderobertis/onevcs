@@ -82,6 +82,7 @@ mod integrate;
 mod label;
 mod landed;
 mod lfs_pointer;
+mod link;
 mod lock;
 mod merge_path;
 mod native_objects;
@@ -171,6 +172,7 @@ pub use integrate::{
     BranchOutcome, Ending as IntegrationEnding, Outcome as Integration, Status as IntegrationStatus,
 };
 pub use landed::{Landed, LandingEvidence};
+pub use link::{file_link, FileLink, UnlinkedReason};
 pub use ops::{
     import_branch, integrate, integrate_in_operation, publish_branch, publish_branch_in_operation,
     read_artifact, recover, recover_in_operation, register_checkout, registered_identities,

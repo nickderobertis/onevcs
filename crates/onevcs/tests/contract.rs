@@ -859,6 +859,39 @@ fn the_batched_landing_read_is_declared_as_the_crate_exports_it() {
 }
 
 #[test]
+fn the_file_link_amendment_declares_the_function_and_spells_the_wire_the_types_write() {
+    // The engine journals the serialized answer, so the amendment's JSON lines are the
+    // wire: each must read back as a `FileLink` and serialize to exactly those bytes.
+    let declared = amendment_block_declaring("rust", "pub fn file_link(");
+    assert!(
+        declared.contains("pub fn file_link(worktree: &Path, file: &Path) -> FileLink;"),
+        "the file-link amendment no longer declares the function: {declared}"
+    );
+    let _: fn(&std::path::Path, &std::path::Path) -> onevcs::FileLink = onevcs::file_link;
+    let spelled = amendment_block_declaring("json", "\"state\": \"linked\"");
+    let mut reasons = Vec::new();
+    for line in spelled.lines().filter(|line| !line.trim().is_empty()) {
+        let written: Value = serde_json::from_str(line).expect("each line is JSON");
+        let read: onevcs::FileLink =
+            serde_json::from_value(written.clone()).expect("each line is a FileLink");
+        assert_eq!(serde_json::to_value(&read).expect("serializable"), written);
+        if let onevcs::FileLink::Unlinked { reason, .. } = read {
+            reasons.push(reason);
+        }
+    }
+    assert_eq!(
+        reasons,
+        [
+            onevcs::UnlinkedReason::NotOnHost,
+            onevcs::UnlinkedReason::OutsideRepository,
+            onevcs::UnlinkedReason::NoWebHost,
+            onevcs::UnlinkedReason::Unreadable,
+        ],
+        "the amendment spells every reason word the type writes"
+    );
+}
+
+#[test]
 fn the_worktree_provision_table_is_the_payload_type() {
     let contract = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/contract.md"),
