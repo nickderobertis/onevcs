@@ -1525,6 +1525,9 @@ case "$subcommand" in
           case "$malformed" in
             no-job) details=""; html="" ;;
             jobless-link) details=",\"details_url\":\"https://github.com/$slug/actions/runs/${run:-1}\"" ;;
+            # A third-party integration's own job page, whose number is no job of this
+            # repository's Actions.
+            foreign-job) details=",\"details_url\":\"https://ci.example.com/job/$row\"" ;;
           esac
           runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details$html,\"started_at\":\"$(started_of "${run:-1}")\",\"completed_at\":$completed}"
           separator=","

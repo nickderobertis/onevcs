@@ -892,8 +892,9 @@ impl World {
     /// something other than a change request's URL when one is opened.
     ///
     /// Two are about where the job that ran a check is, which its log is asked for by:
-    /// `no-job` reports every check run with no address at all, and `jobless-link`
-    /// with a details URL that is not a job's.
+    /// `no-job` reports every check run with no address at all, `jobless-link` with a
+    /// details URL that is not a job's, and `foreign-job` with a third-party CI's own
+    /// job page.
     ///
     /// `checks-refused` is a credential that can read no check source at all, and
     /// the `actions-only` family is the one this crate's real tier runs under: a

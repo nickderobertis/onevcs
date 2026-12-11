@@ -1313,18 +1313,14 @@ impl GitHub {
                 cr.url
             ))
         })?;
-        let job = link
-            .path()
-            .rsplit_once("/job/")
-            .map(|(_, id)| id.trim_end_matches('/'))
-            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "the host says check {name:?} ran at {:?}, which names no job this build \
-                     can ask for a log",
-                    link.as_str()
-                ))
-            })?;
+        let job = actions_job(link, &cr.url, &self.repo).ok_or_else(|| {
+            invalid(format!(
+                "the host says check {name:?} ran at {:?}, which names no job of {}'s GitHub \
+                 Actions this build can ask for a log",
+                link.as_str(),
+                self.repo
+            ))
+        })?;
         gh::invoke_content(&[
             "api",
             &format!("repos/{}/actions/jobs/{job}/logs", self.repo),
@@ -1935,6 +1931,33 @@ fn commit(sha: &Sha) -> Result<&str> {
 /// different and says so.
 fn is_commit_hash(sha: &str) -> bool {
     !sha.is_empty() && sha.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The id of the GitHub Actions job `link` is the page of, where it is one of `repo`'s
+/// on the host `change` is on: `<host>/<owner>/<name>/actions/runs/<run>/job/<id>`.
+///
+/// Held to that whole shape rather than to a trailing `/job/<id>`, because a details URL
+/// is whatever the integration that posted the check chose — a third-party CI's
+/// `https://ci.example/job/123`, or another repository's job — and its number asked of
+/// this repository's per-job request would fetch an unrelated job's log as this check's.
+fn actions_job<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'link str> {
+    if link.scheme() != change.scheme() || link.host_str() != change.host_str() {
+        return None;
+    }
+    let (owner, name) = repo.split_once('/')?;
+    let segments: Vec<&str> = link.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let digits = |segment: &str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
+    match segments.as_slice() {
+        [link_owner, link_name, "actions", "runs", run, "job", job]
+            if link_owner.eq_ignore_ascii_case(owner)
+                && link_name.eq_ignore_ascii_case(name)
+                && digits(run)
+                && digits(job) =>
+        {
+            Some(job)
+        }
+        _ => None,
+    }
 }
 
 /// One workflow job, as the Actions API reports it.
