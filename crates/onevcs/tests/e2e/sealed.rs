@@ -754,7 +754,16 @@ fn sealed_prepare_and_close_refuse_unfinished_merges_wrong_branches_and_occupant
     // was handed for it — on every platform, Windows included.
     let inside = worktree.join("nested");
     std::fs::create_dir_all(&inside).expect("a directory inside the session's tree");
-    let mut occupant = crate::world::working_in(&inside);
+    // On Windows the occupant is handed the directory spelled in upper case, which is
+    // the same directory there and a different string from the one the session
+    // record holds — so what is held is that a holder is named however its working
+    // directory is spelled. Linux and macOS answer a working directory resolved.
+    let spelled = if cfg!(windows) {
+        PathBuf::from(inside.to_string_lossy().to_uppercase())
+    } else {
+        inside.clone()
+    };
+    let mut occupant = crate::world::working_in(&spelled);
     let named = format!("pid {} in ", occupant.id());
     let refused = fixture
         .world

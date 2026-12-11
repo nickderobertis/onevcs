@@ -820,8 +820,17 @@ fn parent_of(pid: u32) -> Option<u32> {
     let (_, parent) = process_table()
         .into_iter()
         .find(|(listed, _)| *listed == pid)?;
+    // llmlint: ignore-block[changed_behavior_has_e2e] the two refusals — a parent pid
+    // reused by a process created after its child, and a creation time a process will
+    // not answer — need a parent that exited and a pid Windows then handed to somebody
+    // else, or a process this user may not query, neither of which a journey can
+    // arrange on a hosted runner without racing the kernel's pid allocator. Each stops
+    // the walk or reads the parent as unanswered, the side that protects fewer
+    // processes; the accepted path is driven by the sealed occupancy journey, which
+    // holds the refusal to name the journey's own pid as the holder's parent.
     let born = windows::created(pid)?;
     (windows::created(parent)? <= born).then_some(parent)
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
 /// Windows names a parent and a start, and no state this crate has a word for — its
@@ -843,9 +852,18 @@ fn vitals(pid: Pid) -> Vitals {
 /// several spellings — the verbatim `\\?\` namespace `canonicalize` answers in, a
 /// short 8.3 name, a case the filesystem does not distinguish — and `starts_with`
 /// compares spellings. A path that cannot be resolved is compared as it stands.
+///
+/// The sealed occupancy journey starts its occupant in a directory spelled in another
+/// case on Windows, so a holder whose spelling differs from the record's is the one it
+/// proves is named.
 #[cfg(windows)]
 fn comparable(path: &Path) -> PathBuf {
+    // llmlint: ignore-block[changed_behavior_has_e2e] the fallback is reached for a
+    // path that no longer exists — a run root already removed — which no process can be
+    // working inside on Windows, where a live working directory cannot be deleted; it
+    // can only make a comparison find nobody, which is the answer such a root has.
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
 /// Linux and macOS answer a working directory already resolved, which is the spelling a
@@ -1013,10 +1031,21 @@ mod windows {
 
     /// The UTF-16 a `UNICODE_STRING` names, as a path.
     fn text(process: &Owned, length: u16, at: usize) -> Option<PathBuf> {
+        // A length is a count of bytes of UTF-16, so an odd one is not a string this
+        // process wrote; it is unanswered rather than read short.
+        // llmlint: ignore-block[changed_behavior_has_e2e] every refusal here is a
+        // malformed block in another process's memory, which no process this suite can
+        // start writes and no interface here takes; each answers as a process that
+        // would not be read, which is the answer a journey does drive for a process
+        // this user may not open.
+        if !length.is_multiple_of(2) {
+            return None;
+        }
         let units = usize::from(length) / 2;
         if units == 0 || units > LONGEST_PATH || at == 0 {
             return None;
         }
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         let mut buffer = vec![0u16; units];
         let mut read = 0usize;
         // SAFETY: `buffer` is writable for exactly `units * 2` bytes and outlives the
