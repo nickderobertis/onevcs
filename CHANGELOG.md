@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.3](https://github.com/nickderobertis/onevcs/compare/v0.73.2...v0.73.3) - 2026-12-11
+
+### Fixed
+
+- *(session)* refuse to close an occupied sealed session on Windows and prove sealed sessions there ([#770](https://github.com/nickderobertis/onevcs/pull/770))
+
 ## [0.73.2](https://github.com/nickderobertis/onevcs/compare/v0.73.1...v0.73.2) - 2026-12-10
 
 ### Fixed
