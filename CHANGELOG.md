@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.2](https://github.com/nickderobertis/onevcs/compare/v0.73.1...v0.73.2) - 2026-12-10
+
+### Fixed
+
+- *(boundary)* answer a GitHub repository's visibility through GraphQL when its REST read goes unanswered ([#767](https://github.com/nickderobertis/onevcs/pull/767))
+
 ## [0.73.1](https://github.com/nickderobertis/onevcs/compare/v0.73.0...v0.73.1) - 2026-12-10
 
 ### Added
