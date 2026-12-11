@@ -1966,6 +1966,43 @@ fn show_both(hosted: &Hosted, token: &str) -> (Vec<u8>, Value) {
     (line, shown(hosted, token))
 }
 
+/// Close a landed session and retire its branch from every checkout and the origin,
+/// holding `change show` to the same answer — line and JSON — at each step.
+fn reads_alike_across_retirement(hosted: &Hosted, token: &str) {
+    let landed = show_both(hosted, token);
+    hosted
+        .world
+        .onevcs()
+        .args(["session", "close", token])
+        .assert()
+        .success();
+    assert_eq!(show_both(hosted, token), landed, "the close moves nothing");
+
+    let (code, report) = crate::retire::verb(
+        &hosted.world,
+        &["retire", "feature/filter", "--repo", "hosted"],
+    );
+    assert_eq!(code, 0, "{report}");
+    let retired = crate::retire::events(&hosted.world, "branch-retired");
+    assert_eq!(retired.len(), 1, "the branch was retired: {report}");
+    assert_eq!(retired[0]["payload"]["class"], "retirable", "{retired:?}");
+    assert_eq!(hosted.branch_on_origin("feature/filter"), None);
+    assert!(
+        hosted
+            .world
+            .git(&hosted.checkout, &["branch", "--list", "feature/filter"])
+            .trim()
+            .is_empty(),
+        "no checkout holds the branch any more"
+    );
+
+    assert_eq!(
+        show_both(hosted, token),
+        landed,
+        "the read answers exactly what it answered before the branch was retired"
+    );
+}
+
 #[test]
 fn a_stacked_session_that_landed_and_whose_branch_was_retired_still_reads_its_change() {
     // Closeout's read, after the cleanup. A stacked session publishes while its change
@@ -1990,43 +2027,63 @@ fn a_stacked_session_that_landed_and_whose_branch_was_retired_still_reads_its_ch
         opened[0]["payload"]["base"], "feature/engine",
         "it landed onto the change below, so its record stays stacked: {opened:?}"
     );
-    let landed = show_both(&hosted, &token);
+    reads_alike_across_retirement(&hosted, &token);
+}
 
+#[test]
+fn a_stacked_session_whose_base_already_carries_it_reads_after_retirement_on_that_proof() {
+    // Nothing merged it: the very same work — the change below and this one — reached
+    // the root by another hand, so this host recorded no landing at all. The retirement's proof — that the base
+    // already holds the branch's content — is the only evidence the work landed, and it
+    // is enough.
+    let hosted = Hosted::new(REVIEWED);
+    let (token, _worktree) = hosted_stack(&hosted, "feature/filter");
+    let elsewhere = hosted.world.clone_of(&hosted.origin, "elsewhere");
+    hosted.world.git(
+        &elsewhere,
+        &["merge", "-q", "--squash", "origin/feature/engine"],
+    );
+    std::fs::write(elsewhere.join("filter.txt"), "what it relays\n").expect("the same work");
+    hosted.world.git(&elsewhere, &["add", "filter.txt"]);
+    hosted.world.git(
+        &elsewhere,
+        &["commit", "-q", "-m", "feat: the engine and its filter"],
+    );
+    hosted
+        .world
+        .git(&elsewhere, &["push", "-q", "origin", "main"]);
+
+    reads_alike_across_retirement(&hosted, &token);
+    let retired = crate::retire::events(&hosted.world, "branch-retired");
+    assert_eq!(
+        retired[0]["payload"]["proof"]["kind"], "content-identical",
+        "{retired:?}"
+    );
+    assert!(hosted.world.events_of(&token, "change-merged").is_empty());
+    assert_eq!(shown(&hosted, &token), Value::Null);
+}
+
+#[test]
+fn a_session_landed_with_no_change_request_reads_after_retirement_from_its_recorded_base() {
+    // `local-direct` lands the branch with no change request, so no stream names a base
+    // one was opened against: the base the session recorded is what its read resolves
+    // once the branch is gone, and the host holds nothing open into it.
+    let hosted = Hosted::new(&local_direct());
+    let token = hosted.change("feature/filter", "feat: filter what the engine relays");
     hosted
         .world
         .onevcs()
-        .args(["session", "close", &token])
+        .args(["publish", &token])
         .assert()
         .success();
+    assert!(hosted.world.events_of(&token, "change-opened").is_empty());
     assert_eq!(
-        show_both(&hosted, &token),
-        landed,
-        "the close moves nothing"
+        hosted.origin_log()[0],
+        "feat: filter what the engine relays",
+        "the work landed on the base"
     );
-
-    let (code, report) = crate::retire::verb(
-        &hosted.world,
-        &["retire", "feature/filter", "--repo", "hosted"],
-    );
-    assert_eq!(code, 0, "{report}");
-    let retired = crate::retire::events(&hosted.world, "branch-retired");
-    assert_eq!(retired.len(), 1, "the branch was retired: {report}");
-    assert_eq!(retired[0]["payload"]["class"], "retirable", "{retired:?}");
-    assert_eq!(hosted.branch_on_origin("feature/filter"), None);
-    assert!(
-        hosted
-            .world
-            .git(&hosted.checkout, &["branch", "--list", "feature/filter"])
-            .trim()
-            .is_empty(),
-        "no checkout holds the branch any more"
-    );
-
-    assert_eq!(
-        show_both(&hosted, &token),
-        landed,
-        "the read answers exactly what it answered before the branch was retired"
-    );
+    reads_alike_across_retirement(&hosted, &token);
+    assert_eq!(shown(&hosted, &token), Value::Null);
 }
 
 #[test]
