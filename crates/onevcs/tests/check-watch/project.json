@@ -11,7 +11,20 @@
       "command": "just _check-watch-test",
       "inputs": [
         "{projectRoot}/project.json",
-        "e2eInputs",
+        "sharedGlobals",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/src/**/*",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/check_executions.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/host.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/registry.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/world.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
+        "{workspaceRoot}/crates/onevcs/scripts/check-watch-hour-host-requests-budget*",
         "{workspaceRoot}/scripts/coverage.sh"
       ],
       "outputs": [
@@ -23,7 +36,20 @@
       "command": "just _check-watch-test-quick",
       "inputs": [
         "{projectRoot}/project.json",
-        "e2eInputs",
+        "sharedGlobals",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/src/**/*",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/check_executions.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/host.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/registry.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/world.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
+        "{workspaceRoot}/crates/onevcs/scripts/check-watch-hour-host-requests-budget*",
         "{workspaceRoot}/scripts/coverage.sh"
       ]
     },
