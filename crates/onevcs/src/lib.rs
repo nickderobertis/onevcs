@@ -131,6 +131,7 @@ mod vcs;
 mod verdict;
 mod verified;
 mod vocabulary;
+mod usage_mock;
 mod workspace;
 pub mod workspaces;
 mod yaml;
