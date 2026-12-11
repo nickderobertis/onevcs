@@ -135,6 +135,34 @@ fn go_duration_ms(s: &str) -> Option<f64> {
     Some(total)
 }
 
+/// The line without terminal escapes: gh colours its debug output when stdout is a terminal
+/// (`< \x1b[34;1mHTTP/2.0\x1b[0m \x1b[31m404 Not Found\x1b[0m`), and may precede a line with
+/// its terminal queries (`\x1b]11;?\x1b\\\x1b[6n`).
+fn strip_ansi(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == b'[' {
+            i += 2;
+            while i < b.len() && !(0x40..=0x7e).contains(&b[i]) {
+                i += 1;
+            }
+            i += 1;
+        } else if b[i] == 0x1b && i + 1 < b.len() && b[i + 1] == b']' {
+            i += 2;
+            while i < b.len() && b[i] != 0x07 && !(b[i] == 0x1b && b.get(i + 1) == Some(&b'\\')) {
+                i += 1;
+            }
+            i += if i < b.len() && b[i] == 0x07 { 1 } else { 2 };
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The first named operation in a GraphQL document: `query Name`, `mutation Name`.
 fn op_name(line: &str) -> Option<String> {
     for kw in ["query", "mutation", "subscription"] {
@@ -190,10 +218,10 @@ impl Parser {
 
     /// One complete stderr line (with its newline). Returns whether to relay it.
     fn line(&mut self, raw: &[u8]) -> bool {
-        let text = String::from_utf8_lossy(raw);
+        let text = strip_ansi(&String::from_utf8_lossy(raw));
         let line = text.trim_end_matches(['\n', '\r']);
 
-        if raw.starts_with(START) {
+        if line.as_bytes().starts_with(START) {
             self.debug_lines += 1;
             let ambiguous = self.in_flight();
             if ambiguous {
@@ -206,6 +234,11 @@ impl Parser {
             return self.relay_debug(raw);
         }
         if !self.in_flight() {
+            // Plain debug also prints each command gh runs, as `[git remote -v]`.
+            if line.starts_with('[') && line.ends_with(']') && line.len() > 2 {
+                self.debug_lines += 1;
+                return self.mode != CallerDebug::Off;
+            }
             return true;
         }
         self.debug_lines += 1;
@@ -347,6 +380,7 @@ fn record_json(req: &Req, argv: &[OsString], exit: Option<i32>, unix_ms: u128) -
 }
 
 fn main() {
+    let t0 = Instant::now();
     let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
     let real = std::env::var_os("GHCAP_GH").unwrap_or_else(|| "/usr/bin/gh".into());
     let (mode, _, _) = caller_debug();
@@ -373,6 +407,7 @@ fn main() {
             std::process::exit(127);
         }
     };
+    let t_spawned = Instant::now();
     let mut err = child.stderr.take().unwrap();
     // Spike instrumentation: a copy of gh's unfiltered stderr, to count its requests.
     let mut tee = std::env::var_os("GHCAP_TEE")
@@ -422,6 +457,7 @@ fn main() {
     });
 
     let status: ExitStatus = child.wait().expect("wait for gh");
+    let t_exited = Instant::now();
     let parser = rx.recv_timeout(Duration::from_millis(200)).ok();
     let code = status.code();
 
@@ -432,11 +468,22 @@ fn main() {
             for r in &p.records {
                 all.push_str(&record_json(r, &argv, code, unix_ms));
             }
-            let t = Instant::now();
             if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
                 let _ = f.write_all(all.as_bytes());
             }
-            let _ = t;
+        }
+    }
+    // Spike instrumentation: the wall time ghcap itself spent before gh started and after
+    // gh exited (draining, parsing the tail, appending), in microseconds.
+    if let Some(path) = std::env::var_os("GHCAP_TIMING") {
+        let t_end = Instant::now();
+        let line = format!(
+            "{} {}\n",
+            (t_spawned - t0).as_micros(),
+            (t_end - t_exited).as_micros()
+        );
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = f.write_all(line.as_bytes());
         }
     }
 
