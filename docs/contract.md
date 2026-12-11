@@ -8069,6 +8069,83 @@ pub mod history {
   from both. A path below a symlink is inside nothing, so the link is never followed
   to remove what it points at.
 
+### A file in a worktree is linked to the GitHub page showing exactly its bytes, or says why it cannot be
+
+A person judging a worker's output needs the instructions it followed, and a worker is
+handed a repository's file — a `SKILL.md` — at a commit that keeps moving. A permalink to
+the exact bytes keeps that evidence readable for as long as the host keeps the commit. The
+engine asks for one per file it hands a worker, at dispatch, and records the serialized
+answer in its journal, so the field names, the `state` tag and the reason words below are
+part of the contract. It is a library function with no command, because nothing but a
+linking consumer asks it.
+
+```rust
+pub fn file_link(worktree: &Path, file: &Path) -> FileLink;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum FileLink {
+    /// A web page that shows exactly the bytes `file` held when it was asked.
+    Linked {
+        url: String,    // https://github.com/<owner>/<name>/blob/<commit>/<path>, each path segment percent-encoded
+        commit: String, // 40 lowercase hex characters
+        path: String,   // repository-relative, `/`-separated, symlinks resolved to the real file
+    },
+    /// No such page exists, and why.
+    Unlinked {
+        reason: UnlinkedReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>, // as above, where onevcs got far enough to know it
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
+pub enum UnlinkedReason {
+    OutsideRepository, // the file, symlinks resolved, is not inside the worktree's repository
+    NoWebHost,         // the worktree's identity is a local path, or a host onevcs builds no web link for
+    NotOnHost,         // no commit the GitHub origin carries holds these bytes at this path
+    Unreadable,        // the file, or git, could not be read
+}
+```
+
+```json
+{"state": "linked", "url": "https://github.com/acme-corp/hosted/blob/<commit>/docs/with%20space.md", "commit": "<commit>", "path": "docs/with space.md"}
+{"state": "unlinked", "reason": "not-on-host", "path": ".agents/skills/review/SKILL.md"}
+{"state": "unlinked", "reason": "outside-repository"}
+```
+
+The rule, which is all of what decides an answer:
+
+- **The identity is the one onevcs resolves for its own sessions.** A session's worktree
+  is resolved through its session record, so the worktree of a per-run clone whose
+  `origin` is a local execution checkout has the GitHub identity that clone was made
+  for. Any other repository resolves as a registered checkout, or by its `origin`: a
+  hosted URL is the identity, and a local path is followed to the repository it names.
+  `no-web-host` is only an identity that is itself a local path, or a host other than
+  `github.com`.
+- **The commit is the newest in HEAD's first-parent history, HEAD included, that the
+  GitHub origin carries** — and it is linked only where its blob at the file's
+  repository-relative path, a regular file, is byte-identical to the file as read now;
+  otherwise the answer is `not-on-host`. So a branch with unpushed commits still links
+  its newest pushed ancestor wherever the file is unchanged since it, and an uncommitted
+  or unpushed edit is never linked.
+- **"Carries" is proven from refs fetched from the GitHub origin, never from a ref only a
+  local checkout holds.** The proof is the `refs/remotes/origin/*` of the repository whose
+  own `origin` is the identity's: for a session, the execution and publication checkouts
+  its record names. A session clone's own remote-tracking refs begin as its lender's
+  local branches, so they prove nothing and are never read as proof.
+- **Symlinks are resolved first.** The file's path is its real path inside the
+  repository, so a file reached through a linked directory (`.claude/skills ->
+  ../.agents/skills`) links the real file, never a symlink's page; a symlink that leaves
+  the repository is `outside-repository`.
+- **No host call, and no error.** The proof is the fetched refs, so nothing is fetched
+  and no GitHub API call is made, which costs no REST quota. Every failure — a missing or
+  unreadable file, a git read that fails, a state root that cannot be read — is an
+  `Unlinked` reason, because the caller is a dispatch that must neither fail nor wait on
+  a link.
+
 ---
 
 ### Shared event envelope (the shape is `onemessagebus`'s; the words in it are this crate's)

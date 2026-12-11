@@ -1,0 +1,307 @@
+//! `onevcs::file_link`, driven over real git, a real bare origin standing for the
+//! GitHub origin, and real onevcs sessions.
+//!
+//! In process, like `history` and `library`, because the surface under test is a
+//! library one: there is no command for it, since nothing but a linking consumer (the
+//! engine, at dispatch) asks it. The GitHub origin is stood in for the way every other
+//! journey stands one in — a real bare repository the checkout is cloned from and
+//! pushes to, registered with `--origin https://github.com/acme-corp/hosted.git` — so
+//! what the origin carries is decided by real pushes. The substituted `gh` records every
+//! call it is asked for, and each journey ends holding that it was asked for none.
+
+use std::path::{Path, PathBuf};
+
+use onevcs::{file_link, FileLink, Git, UnlinkedReason};
+
+use crate::library::{hosted, open};
+use crate::world::{inhabit, World};
+
+const SKILL: &str = ".agents/skills/review/SKILL.md";
+const SPACED: &str = "docs/with space.md";
+
+/// A registered hosted repository whose `main` carries a skill under a symlinked
+/// skills directory and a file whose name has a space, pushed. Answers the world, the
+/// registered checkout, and the substituted host's call count so far.
+fn pushed_skills() -> (World, PathBuf, usize) {
+    let world = World::new();
+    inhabit(&world);
+    let (origin, _identity) = hosted(&world, "{publication: change-open, approvals: none}");
+    world.install_fake_host(&origin);
+    let checkout = world.path("hosted");
+    std::fs::create_dir_all(checkout.join(".agents/skills/review")).expect("a skills directory");
+    std::fs::create_dir_all(checkout.join(".claude")).expect("a .claude directory");
+    std::fs::create_dir_all(checkout.join("docs")).expect("a docs directory");
+    std::fs::write(checkout.join(SKILL), "# review\nRead the diff.\n").expect("a skill");
+    std::fs::write(checkout.join(SPACED), "spaced\n").expect("a spaced file");
+    std::os::unix::fs::symlink("../.agents/skills", checkout.join(".claude/skills"))
+        .expect("a linked skills directory");
+    world.git(&checkout, &["add", "-A"]);
+    world.git(&checkout, &["commit", "-q", "-m", "feat: a skill"]);
+    world.git(&checkout, &["push", "-q", "origin", "main"]);
+    let calls = world.host_calls().len();
+    (world, checkout, calls)
+}
+
+fn head(world: &World, repo: &Path) -> String {
+    world.git(repo, &["rev-parse", "HEAD"])
+}
+
+fn linked(commit: &str, path: &str, url_path: &str) -> FileLink {
+    FileLink::Linked {
+        url: format!("https://github.com/acme-corp/hosted/blob/{commit}/{url_path}"),
+        commit: commit.to_owned(),
+        path: path.to_owned(),
+    }
+}
+
+fn unlinked(reason: UnlinkedReason, path: Option<&str>) -> FileLink {
+    FileLink::Unlinked {
+        reason,
+        path: path.map(str::to_owned),
+    }
+}
+
+/// No case asks a host: the substituted `gh` recorded nothing beyond `before`.
+fn asked_no_host(world: &World, before: usize) {
+    assert_eq!(
+        world.host_calls().len(),
+        before,
+        "file_link made a host call: {:?}",
+        world.host_calls()
+    );
+}
+
+#[test]
+fn a_file_at_a_pushed_head_links_head_and_its_serialized_shape_is_the_contracts() {
+    let (world, checkout, calls) = pushed_skills();
+    let commit = head(&world, &checkout);
+
+    let spaced = file_link(&checkout, Path::new(SPACED));
+    assert_eq!(spaced, linked(&commit, SPACED, "docs/with%20space.md"));
+    assert_eq!(
+        serde_json::to_value(&spaced).expect("serializable"),
+        serde_json::json!({
+            "state": "linked",
+            "url": format!("https://github.com/acme-corp/hosted/blob/{commit}/docs/with%20space.md"),
+            "commit": commit,
+            "path": SPACED,
+        })
+    );
+
+    // Reached through `.claude/skills -> ../.agents/skills`, absolute as a caller hands it.
+    let through_link = file_link(&checkout, &checkout.join(".claude/skills/review/SKILL.md"));
+    assert_eq!(
+        through_link,
+        linked(&commit, SKILL, ".agents/skills/review/SKILL.md")
+    );
+    assert_eq!(commit.len(), 40);
+
+    let outside = file_link(&checkout, &world.path(".gitconfig"));
+    assert_eq!(
+        serde_json::to_value(&outside).expect("serializable"),
+        serde_json::json!({ "state": "unlinked", "reason": "outside-repository" }),
+        "a path onevcs never learned is omitted, not null"
+    );
+    let round_trip: FileLink = serde_json::from_value(
+        serde_json::json!({ "state": "unlinked", "reason": "not-on-host", "path": SKILL }),
+    )
+    .expect("the contract's shape reads back");
+    assert_eq!(round_trip, unlinked(UnlinkedReason::NotOnHost, Some(SKILL)));
+    asked_no_host(&world, calls);
+}
+
+#[test]
+fn unpushed_commits_link_the_newest_pushed_ancestor_and_never_an_edit_nobody_pushed() {
+    let (world, checkout, calls) = pushed_skills();
+    let pushed = head(&world, &checkout);
+
+    // Two unpushed commits that leave the skill alone: it still links what was pushed.
+    world.commit_file(&checkout, "notes.md", "one\n", "docs: one");
+    world.commit_file(&checkout, "notes.md", "two\n", "docs: two");
+    assert_eq!(
+        file_link(&checkout, Path::new(SKILL)),
+        linked(&pushed, SKILL, ".agents/skills/review/SKILL.md")
+    );
+    // A file that exists only in an unpushed commit is on no page.
+    assert_eq!(
+        file_link(&checkout, Path::new("notes.md")),
+        unlinked(UnlinkedReason::NotOnHost, Some("notes.md"))
+    );
+
+    // An unpushed commit that changes the skill: no pushed commit holds these bytes.
+    world.commit_file(
+        &checkout,
+        SKILL,
+        "# review\nRead it twice.\n",
+        "feat: stricter",
+    );
+    assert_eq!(
+        file_link(&checkout, Path::new(SKILL)),
+        unlinked(UnlinkedReason::NotOnHost, Some(SKILL))
+    );
+
+    // An uncommitted edit to a file the pushed commit holds.
+    std::fs::write(checkout.join(SPACED), "edited\n").expect("an edit");
+    assert_eq!(
+        file_link(&checkout, Path::new(SPACED)),
+        unlinked(UnlinkedReason::NotOnHost, Some(SPACED))
+    );
+
+    // Once pushed, the changed skill links the new head.
+    world.git(&checkout, &["push", "-q", "origin", "main"]);
+    let now = head(&world, &checkout);
+    assert_eq!(
+        file_link(&checkout, Path::new(SKILL)),
+        linked(&now, SKILL, ".agents/skills/review/SKILL.md")
+    );
+    asked_no_host(&world, calls);
+}
+
+#[test]
+fn a_session_clone_of_the_execution_checkout_links_only_what_the_github_origin_carries() {
+    let (world, checkout, calls) = pushed_skills();
+    let pushed = head(&world, &checkout);
+    // A branch the execution checkout holds and never pushed, changing the skill.
+    world.git(&checkout, &["checkout", "-q", "-b", "skills-edit"]);
+    world.commit_file(&checkout, SKILL, "# review\nLocal only.\n", "feat: local");
+    world.git(&checkout, &["checkout", "-q", "main"]);
+
+    let session = open(&Git, "skills-edit");
+    let worktree = &session.worktree;
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(SKILL)).expect("the continued skill"),
+        "# review\nLocal only.\n"
+    );
+    // The premise: cloning from the execution checkout gave the session a
+    // remote-tracking ref for the branch GitHub has never seen.
+    assert!(
+        world
+            .git_raw(
+                worktree,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "refs/remotes/origin/skills-edit"
+                ]
+            )
+            .status
+            .success(),
+        "the session clone carries origin/skills-edit from its lender"
+    );
+
+    assert_eq!(
+        file_link(worktree, Path::new(SKILL)),
+        unlinked(UnlinkedReason::NotOnHost, Some(SKILL)),
+        "a ref only the local checkout holds is no proof the commit is on GitHub"
+    );
+    // A file the branch left alone links the newest commit GitHub carries, not
+    // `no-web-host`: the clone's own origin is a path, its identity is not.
+    assert_eq!(
+        file_link(worktree, Path::new(SPACED)),
+        linked(&pushed, SPACED, "docs/with%20space.md")
+    );
+    // Work the session commits itself moves nothing for a file it did not touch.
+    world.commit_file(worktree, "session.md", "work\n", "feat: session work");
+    assert_eq!(
+        file_link(worktree, &worktree.join(SPACED)),
+        linked(&pushed, SPACED, "docs/with%20space.md")
+    );
+    asked_no_host(&world, calls);
+}
+
+#[test]
+fn a_local_identity_another_host_and_a_file_outside_the_repository_have_no_link() {
+    let (world, checkout, calls) = pushed_skills();
+
+    // A checkout registered with no `--origin`: its identity is its local origin's path.
+    let local_origin = world.bare_origin("local");
+    let local = world.clone_of(&local_origin, "local");
+    world
+        .onevcs()
+        .args(["register", &local.to_string_lossy()])
+        .assert()
+        .success();
+    assert_eq!(
+        file_link(&local, Path::new("README.md")),
+        unlinked(UnlinkedReason::NoWebHost, Some("README.md"))
+    );
+
+    // A repository nobody registered, with no origin at all.
+    let alone = world.path("alone");
+    std::fs::create_dir_all(&alone).expect("a directory");
+    world.git(&alone, &["init", "-q"]);
+    world.commit_file(&alone, "a.md", "a\n", "chore: a");
+    assert_eq!(
+        file_link(&alone, Path::new("a.md")),
+        unlinked(UnlinkedReason::NoWebHost, Some("a.md"))
+    );
+
+    // A host this build builds no web link for.
+    let elsewhere = world.clone_of(&local_origin, "elsewhere");
+    world.git(
+        &elsewhere,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://gitlab.com/acme-corp/elsewhere.git",
+        ],
+    );
+    assert_eq!(
+        file_link(&elsewhere, Path::new("README.md")),
+        unlinked(UnlinkedReason::NoWebHost, Some("README.md"))
+    );
+
+    // Outside the repository, directly and through a symlink that leaves it.
+    assert_eq!(
+        file_link(&checkout, &world.path(".gitconfig")),
+        unlinked(UnlinkedReason::OutsideRepository, None)
+    );
+    std::os::unix::fs::symlink(world.path(".gitconfig"), checkout.join("escape.md"))
+        .expect("a symlink out");
+    assert_eq!(
+        file_link(&checkout, Path::new("escape.md")),
+        unlinked(UnlinkedReason::OutsideRepository, None)
+    );
+    asked_no_host(&world, calls);
+}
+
+#[test]
+fn a_missing_file_an_unreadable_file_and_a_broken_worktree_are_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let (world, checkout, calls) = pushed_skills();
+
+    assert_eq!(
+        file_link(&checkout, Path::new("docs/absent.md")),
+        unlinked(UnlinkedReason::Unreadable, None)
+    );
+
+    let locked = checkout.join(SPACED);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+        .expect("a file nobody may read");
+    let premise = std::fs::read(&locked);
+    let answer = file_link(&checkout, Path::new(SPACED));
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644))
+        .expect("readable again, so the scratch host can be removed");
+    assert!(
+        premise.is_err(),
+        "this process can read a mode-000 file, so the premise is not built"
+    );
+    assert_eq!(answer, unlinked(UnlinkedReason::Unreadable, Some(SPACED)));
+
+    // A worktree whose `.git` names a git directory that is gone: git's read fails.
+    let broken = world.path("broken");
+    std::fs::create_dir_all(&broken).expect("a directory");
+    std::fs::write(
+        broken.join(".git"),
+        format!("gitdir: {}\n", world.path("gone").display()),
+    )
+    .expect("a dangling .git file");
+    std::fs::write(broken.join("a.md"), "a\n").expect("a file");
+    assert_eq!(
+        file_link(&broken, Path::new("a.md")),
+        unlinked(UnlinkedReason::Unreadable, None)
+    );
+    asked_no_host(&world, calls);
+}
