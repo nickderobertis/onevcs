@@ -1,0 +1,54 @@
+{
+ "mode": "real",
+ "args": [
+  "api",
+  "repos/nickderobertis/onevcs/pulls?head=nickderobertis:main&state=all&per_page=5"
+ ],
+ "pairs": 20,
+ "load1_before": 5.4345703125,
+ "load1_after": 5.83349609375,
+ "records_appended": 20,
+ "direct_ms": {
+  "n": 20,
+  "median": 594.849,
+  "p95": 652.996,
+  "min": 553.865,
+  "max": 690.342
+ },
+ "captured_ms": {
+  "n": 20,
+  "median": 592.302,
+  "p95": 657.194,
+  "min": 551.885,
+  "max": 675.654
+ },
+ "added_ms_per_pair": {
+  "n": 20,
+  "median": -7.381,
+  "p95": 44.493,
+  "min": -67.203,
+  "max": 54.836
+ },
+ "added_ms_median_of_captured_minus_median_of_direct": -2.547,
+ "ghcap_own_ms": {
+  "n": 20,
+  "median": 0.93,
+  "p95": 1.192,
+  "min": 0.674,
+  "max": 1.236
+ },
+ "ghcap_before_spawn_ms": {
+  "n": 20,
+  "median": 0.858,
+  "p95": 1.076,
+  "min": 0.597,
+  "max": 1.162
+ },
+ "ghcap_after_exit_ms": {
+  "n": 20,
+  "median": 0.089,
+  "p95": 0.157,
+  "min": 0.06,
+  "max": 0.232
+ }
+}

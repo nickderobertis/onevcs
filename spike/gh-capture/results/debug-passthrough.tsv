@@ -1,0 +1,22 @@
+setting	case	direct_exit	captured_exit	stderr(masked)	direct_stderr_lines
+GH_DEBUG=1	graphql	0	0	same	3
+GH_DEBUG=1	not-found	1	1	same	4
+GH_DEBUG=1	pr-view-local	0	0	same	5
+GH_DEBUG=true	graphql	0	0	same	3
+GH_DEBUG=true	not-found	1	1	same	4
+GH_DEBUG=true	pr-view-local	0	0	same	5
+GH_DEBUG=api	graphql	0	0	same	50
+GH_DEBUG=api	not-found	1	1	same	36
+GH_DEBUG=api	pr-view-local	0	0	same	60
+GH_DEBUG=0	graphql	0	0	same	0
+GH_DEBUG=0	not-found	1	1	same	1
+GH_DEBUG=0	pr-view-local	0	0	same	0
+DEBUG=1	graphql	0	0	same	3
+DEBUG=1	not-found	1	1	same	4
+DEBUG=1	pr-view-local	0	0	same	5
+DEBUG=api	graphql	0	0	same	50
+DEBUG=api	not-found	1	1	same	36
+DEBUG=api	pr-view-local	0	0	same	60
+DEBUG=1 GH_DEBUG=0	graphql	0	0	same	0
+DEBUG=1 GH_DEBUG=0	not-found	1	1	same	1
+DEBUG=1 GH_DEBUG=0	pr-view-local	0	0	same	0

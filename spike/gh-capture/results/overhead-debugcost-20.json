@@ -1,0 +1,40 @@
+{
+ "mode": "debugcost",
+ "args": [
+  "pr",
+  "checks",
+  "770",
+  "-R",
+  "nickderobertis/onevcs"
+ ],
+ "pairs": 20,
+ "cpu_ms_plain": {
+  "n": 20,
+  "median": 164.716,
+  "p95": 174.172,
+  "min": 157.848,
+  "max": 178.116
+ },
+ "cpu_ms_gh_debug_api": {
+  "n": 20,
+  "median": 168.397,
+  "p95": 173.186,
+  "min": 159.989,
+  "max": 173.188
+ },
+ "wall_ms_plain": {
+  "n": 20,
+  "median": 1088.305,
+  "p95": 1416.429,
+  "min": 993.091,
+  "max": 2591.355
+ },
+ "wall_ms_gh_debug_api": {
+  "n": 20,
+  "median": 1127.896,
+  "p95": 1308.573,
+  "min": 981.916,
+  "max": 1317.338
+ },
+ "added_cpu_ms_median": 3.681
+}

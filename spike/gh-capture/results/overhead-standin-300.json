@@ -1,0 +1,54 @@
+{
+ "mode": "standin",
+ "args": [
+  "api",
+  "rate_limit"
+ ],
+ "pairs": 300,
+ "load1_before": 5.02783203125,
+ "load1_after": 5.02783203125,
+ "records_appended": 300,
+ "direct_ms": {
+  "n": 300,
+  "median": 1.651,
+  "p95": 2.121,
+  "min": 1.08,
+  "max": 2.842
+ },
+ "captured_ms": {
+  "n": 300,
+  "median": 3.851,
+  "p95": 4.619,
+  "min": 2.625,
+  "max": 6.307
+ },
+ "added_ms_per_pair": {
+  "n": 300,
+  "median": 2.172,
+  "p95": 2.853,
+  "min": 0.561,
+  "max": 4.666
+ },
+ "added_ms_median_of_captured_minus_median_of_direct": 2.2,
+ "ghcap_own_ms": {
+  "n": 300,
+  "median": 0.976,
+  "p95": 1.273,
+  "min": 0.609,
+  "max": 2.104
+ },
+ "ghcap_before_spawn_ms": {
+  "n": 300,
+  "median": 0.909,
+  "p95": 1.179,
+  "min": 0.564,
+  "max": 2.034
+ },
+ "ghcap_after_exit_ms": {
+  "n": 300,
+  "median": 0.065,
+  "p95": 0.099,
+  "min": 0.033,
+  "max": 0.251
+ }
+}

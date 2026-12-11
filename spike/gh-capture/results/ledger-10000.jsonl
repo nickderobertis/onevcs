@@ -1,0 +1,3 @@
+{"records": 10000, "ships": 144, "raw_bytes": 4528803, "raw_bytes_per_record": 452.9, "packed_bytes": 887284, "packed_bytes_per_record": 88.7, "idx_bytes": 39180, "compression_ratio": 5.1, "after_gc": "count: 0"}
+{"records": 10000, "ships": 144, "raw_bytes": 4008803, "raw_bytes_per_record": 400.9, "packed_bytes": 617019, "packed_bytes_per_record": 61.7, "idx_bytes": 39180, "compression_ratio": 6.5, "after_gc": "count: 0"}
+{"records": 10000, "ships": 144, "raw_bytes": 3871620, "raw_bytes_per_record": 387.2, "packed_bytes": 560453, "packed_bytes_per_record": 56.0, "idx_bytes": 39180, "compression_ratio": 6.91, "after_gc": "count: 0"}

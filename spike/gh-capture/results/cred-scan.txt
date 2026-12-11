@@ -1,0 +1,9 @@
+files scanned: 389
+files containing the signed-in token: 4
+  name: auth-token.d.out
+  name: auth-token.c.out
+  name: auth-token.d.out
+  name: auth-token.c.out
+files containing a token-shaped string: 4
+Authorization header values seen in debug output, by form:
+  89 x token <only mask characters>

@@ -1,0 +1,6 @@
+case	direct_exit	captured_exit	transcript(ANSI kept)	transcript(ANSI stripped)	looked_for_in_direct	looked_for_in_captured	records(status/resource)
+prompt-set-default	2	2	same	same	True	True	1: 200/graphql
+pr-list-spinner	0	0	same	same	-	-	1: 200/graphql
+pr-view-human	0	0	DIFF	DIFF	-	-	2: 200/graphql,200/graphql
+not-found	1	1	same	same	-	-	1: 404/-
+auth-status	0	0	same	same	-	-	1: 200/core

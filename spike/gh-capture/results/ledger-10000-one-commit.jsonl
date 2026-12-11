@@ -1,0 +1,1 @@
+{"records": 10000, "ships": 1, "raw_bytes": 4528803, "raw_bytes_per_record": 452.9, "packed_bytes": 818825, "packed_bytes_per_record": 81.9, "idx_bytes": 4404, "compression_ratio": 5.53, "after_gc": "count: 0"}
