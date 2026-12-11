@@ -81,7 +81,7 @@ test("the CLI reports the hour's requests through the SDK, and names the produce
     const refused = run();
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /check watch telemetry: /);
-    assert.match(refused.stderr, /next: run 'cargo nextest run -p onevcs --test e2e/);
+    assert.match(refused.stderr, /next: run 'just test-one two_runs_sharing_check_names/);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

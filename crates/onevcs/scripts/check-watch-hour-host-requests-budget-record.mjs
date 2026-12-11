@@ -19,7 +19,7 @@ function schemaValidator() {
 }
 const sha = bytes => createHash("sha256").update(bytes).digest("hex");
 export const journeyCommand =
-  "cargo nextest run -p onevcs --test e2e -E 'test(two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logged_once)'";
+  "just test-one two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logged_once";
 export const recordDirectory = fileURLToPath(new URL("../../../target/budget-records/", import.meta.url));
 export const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url));
 

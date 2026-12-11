@@ -534,7 +534,8 @@ ARGUMENTS=("$@")
 # its body), and a read sending the current one back in `If-None-Match` is answered
 # `304 Not Modified` with no body, which `gh` prints as its status line and headers
 # under `--include` and exits non-zero on, as on every status above 299. A world with
-# no `etags` sends none, as a host that never did. Every answer is listed in
+# no `etags` sends none, as a host that never did, and one whose `etags` reads
+# `oversized` sends one no client should send back. Every answer is listed in
 # `conditional.log` — status, the call's line in `gh-calls.log`, path, the
 # `If-None-Match` sent, the `ETag` answered — because which reads GitHub did not count
 # is readable nowhere else.
@@ -549,7 +550,13 @@ conditional_json() {
     previous="$argument"
   done
   if [ -f "$STATE/etags" ]; then
-    etag="\"$(printf '%s' "$body" | cksum | cut -d' ' -f1)\""
+    etag="$(printf '%s' "$body" | cksum | cut -d' ' -f1)"
+    # A world whose `etags` reads `oversized` sends a tag far longer than any GitHub
+    # sends, which a client must not echo back on its argument vector.
+    if [ "$(cat "$STATE/etags")" = oversized ]; then
+      etag="$(printf '%0400d' "$etag")"
+    fi
+    etag="\"$etag\""
   fi
   if [ -n "$etag" ] && [ "$sent" = "$etag" ]; then
     [ -n "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \

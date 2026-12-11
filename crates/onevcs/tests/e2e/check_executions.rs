@@ -41,8 +41,26 @@ const NAMES: usize = 24;
 const RUNS: usize = 2;
 /// The fewest polls the budget's workload watches for.
 const MIN_POLLS: u64 = 30;
-/// The polls a real hour holds at the default 30-second interval.
-const POLLS_AN_HOUR: u64 = 120;
+/// The polls a real hour holds at the crate's default poll interval, read from where the
+/// crate states it (`DEFAULT_CHECKS_POLL_SECONDS` in `src/gh.rs`, which is private), so
+/// the hour the budget scales to moves with the interval rather than being restated. The
+/// reader's schema carries this figure and is held to this journey's, so a moved
+/// interval fails the schema's check until the schema is regenerated.
+fn polls_an_hour() -> u64 {
+    let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gh.rs"))
+        .expect("the crate's gh source");
+    let seconds: f64 = source
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("pub const DEFAULT_CHECKS_POLL_SECONDS: f64 = ")
+                .and_then(|rest| rest.strip_suffix(';'))
+        })
+        .expect("the crate states its default poll interval")
+        .parse()
+        .expect("a number of seconds");
+    (3600.0 / seconds).round() as u64
+}
 /// The repository every journey here publishes to.
 const SLUG: &str = "acme-corp/hosted";
 /// A policy that opens a change request and holds it for a person, without the draft
@@ -255,6 +273,7 @@ fn assert_logs_asked_by_job(calls: &[String]) {
     );
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] a few seconds of polls at a fast interval, and it reads the publication watch, the host transport's conditional reads and the log route together — the crate's own source through and through — so an edge of its own would be no narrower than this tier's.
 #[test]
 fn two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logged_once() {
     let hosted = Hosted::new(AUTOMATED);
@@ -577,7 +596,7 @@ fn schema() -> Value {
         "runs": RUNS,
         "executions": NAMES * RUNS,
         "min_polls": MIN_POLLS,
-        "polls_an_hour": POLLS_AN_HOUR,
+        "polls_an_hour": polls_an_hour(),
         "source_inputs": SOURCE_INPUTS,
     });
     schema
@@ -613,7 +632,7 @@ fn write_record(
         build: Build {
             source_sha256: source_fingerprint(&root),
         },
-        polls_an_hour: POLLS_AN_HOUR,
+        polls_an_hour: polls_an_hour(),
         polls: watch.polls,
         unchanged_polls: watch.unchanged_polls,
         first_read_requests: watch.first_read_requests,
@@ -640,14 +659,27 @@ fn write_record(
     .expect("the record is written");
 }
 
+/// What `ETag`s the host sends with its REST answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Etags {
+    /// A digest of each body, honouring `If-None-Match` with `304`, as GitHub does.
+    Sent,
+    /// None at all, as a host that never sent one.
+    None,
+    /// One far longer than GitHub's, which this build must not send back.
+    Oversized,
+}
+
 /// A head whose second run's required `gate` turns red at the fourth reading while the
 /// first run's passed, every other job of both runs passed, and the first run's
 /// `check-01` log refused by the host.
-fn red_in_the_second_run(hosted: &Hosted, etags: bool) -> (String, std::process::Output) {
+fn red_in_the_second_run(hosted: &Hosted, etags: Etags) -> (String, std::process::Output) {
     const FEW: usize = 3;
     let world = &hosted.world;
-    if etags {
-        state(world, "etags", "");
+    match etags {
+        Etags::Sent => state(world, "etags", ""),
+        Etags::Oversized => state(world, "etags", "oversized"),
+        Etags::None => {}
     }
     host_logs(world, FEW);
     state(world, &format!("log-refused-{}", row_of(1, 1, FEW)), "");
@@ -670,7 +702,7 @@ fn red_in_the_second_run(hosted: &Hosted, etags: bool) -> (String, std::process:
 #[test]
 fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_host_sends() {
     let mut verdicts = Vec::new();
-    for etags in [true, false] {
+    for etags in [Etags::Sent, Etags::None, Etags::Oversized] {
         let hosted = Hosted::new(AUTOMATED);
         let world = &hosted.world;
         let (token, output) = red_in_the_second_run(&hosted, etags);
@@ -680,7 +712,7 @@ fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_
         let passing = row_of(0, 1, 3);
         assert!(
             stderr.contains("required check \"gate\" concluded failure"),
-            "etags {etags}: {stderr}"
+            "etags {etags:?}: {stderr}"
         );
         assert!(stderr.contains(&job_url(2, failing)), "{stderr}");
         assert!(
@@ -710,19 +742,26 @@ fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_
         assert_eq!(log_requests(&calls, failing), 1);
 
         let answers = answered(world);
-        if etags {
+        if etags == Etags::Sent {
             assert!(
                 answers.iter().any(|answer| answer.status == 304),
                 "{answers:#?}"
             );
         } else {
-            // Read in full on every poll, with nothing to send back.
+            // Read in full on every poll, with nothing to send back: no tag at all, or
+            // one longer than any GitHub sends, which is no tag to put on `gh`'s argv.
             assert!(
                 answers
                     .iter()
                     .all(|answer| answer.status == 200 && answer.sent.is_empty()),
                 "{answers:#?}"
             );
+            if etags == Etags::Oversized {
+                assert!(
+                    answers.iter().all(|answer| answer.etag.len() > 400),
+                    "{answers:#?}"
+                );
+            }
         }
         // The refusal up to the artifact it names, which each world stores under an id
         // of its own.
@@ -734,7 +773,10 @@ fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_
             .to_owned();
         verdicts.push((output.status.code(), verdict));
     }
-    assert_eq!(verdicts[0], verdicts[1], "a 304 changes no verdict");
+    assert!(
+        verdicts.iter().all(|verdict| verdict == &verdicts[0]),
+        "a 304 changes no verdict: {verdicts:#?}"
+    );
 }
 
 #[test]
@@ -791,18 +833,21 @@ fn read_through_the_actions_api_alone_each_execution_keeps_its_own_jobs_log() {
     // second.
     hosted.world.answer_malformed("actions-only");
     host_logs(world, FEW);
+    // The host sends `ETag`s, and the second run's `gate` is still going for the first
+    // readings, so the Actions reads are repeated before it turns red.
+    state(world, "etags", "");
     host_workflow_runs(world, "runs.rows", true);
-    state(
-        world,
-        "checks.rows",
-        &rows(&two_runs(FEW, |index| {
+    let second = |gate: Job| {
+        rows(&two_runs(FEW, |index| {
             if index == 0 {
-                Job::failed(0, 2)
+                gate
             } else {
                 Job::passed(index, 2)
             }
-        })),
-    );
+        }))
+    };
+    state(world, "checks.rows", &second(Job::going(0, 2)));
+    state(world, "timeline/3/checks.rows", &second(Job::failed(0, 2)));
     let token = hosted.change("feature/actions", "feat: land read through actions");
 
     let output = publish(world, &token);
@@ -826,6 +871,31 @@ fn read_through_the_actions_api_alone_each_execution_keeps_its_own_jobs_log() {
         assert!(calls.iter().any(|call| call.contains(&jobs)), "{calls:#?}");
     }
     assert_logs_asked_by_job(&calls);
+    // Each Actions listing asked again carried the `ETag` it was last given, and one that
+    // had not changed was answered `304`.
+    let answers = answered(world);
+    for listing in [
+        "/actions/runs?head_sha=",
+        "/actions/runs/1/jobs?",
+        "/actions/runs/2/jobs?",
+    ] {
+        let reads: Vec<&Answered> = answers
+            .iter()
+            .filter(|answer| answer.path.contains(listing))
+            .collect();
+        assert!(reads.len() > 1, "{listing} is read again: {answers:#?}");
+        for pair in reads.windows(2) {
+            assert_eq!(pair[1].sent, pair[0].etag, "{listing}: {answers:#?}");
+        }
+        if listing != "/actions/runs/2/jobs?" {
+            assert!(
+                reads[1..].iter().all(|read| read.status == 304),
+                "{listing} never changed: {answers:#?}"
+            );
+        } else {
+            assert!(reads.iter().any(|read| read.status == 304), "{answers:#?}");
+        }
+    }
     let by_url = checks_by_url(world, &token);
     assert_eq!(by_url.len(), FEW * RUNS, "{by_url:#?}");
     for run in 1..=RUNS {
@@ -833,8 +903,11 @@ fn read_through_the_actions_api_alone_each_execution_keeps_its_own_jobs_log() {
             let row = row_of(index, run, FEW);
             assert_eq!(log_requests(&calls, row), 1, "job {row}");
             let records = &by_url[&job_url(run, row)];
-            assert_eq!(records.len(), 1, "{records:#?}");
-            let stored = artifacts(&records[0]);
+            // The going `gate` and the red one are two readings of the second run's
+            // execution; every other execution read as it settled throughout.
+            let readings = if (run, index) == (2, 0) { 2 } else { 1 };
+            assert_eq!(records.len(), readings, "{records:#?}");
+            let stored = artifacts(&records[readings - 1]);
             assert_eq!(stored.len(), 1, "{records:#?}");
             assert_eq!(
                 artifact(world, &stored[0]),
@@ -900,60 +973,72 @@ fn a_follow_read_of_two_same_named_executions_records_each_once_however_often_it
     );
 }
 
-/// Append `payload` to `token`'s stream as a `change-check` an earlier build wrote.
-fn earlier_record(world: &World, token: &str, payload: &Value) {
+/// Carry the `change-check` records 0.23.0 wrote — a real session's stream, committed as
+/// `tests/golden/stream-v0.23.0.ndjson`, from before a record carried `url` or
+/// `started_at` — onto the end of `token`'s stream, as they would stand on a host that ran
+/// that build and then this one. Each keeps its payload, phase and stamp byte for byte;
+/// only the stream it names and its place in the series are this session's, because the
+/// reader refuses a line naming another stream. Answers the names they record.
+fn carry_earlier_records(world: &World, token: &str) -> Vec<String> {
+    let golden = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stream-v0.23.0.ndjson"),
+    )
+    .expect("the earlier build's stream");
     let path = world.home().join("streams").join(format!("{token}.ndjson"));
-    let text = std::fs::read_to_string(&path).expect("the session's stream");
-    let seq = text
+    let mut text = std::fs::read_to_string(&path).expect("the session's stream");
+    let mut seq = text
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|line| line["seq"].as_u64())
         .max()
-        .unwrap_or(0)
-        + 1;
-    let line = json!({
-        "v": 1,
-        "ts": "2026-09-30T12:05:00.000Z",
-        "stream": token,
-        "seq": seq,
-        "source": "vcs",
-        "kind": "change-check",
-        "labels": {"session": token, "identity": format!("github.com/{SLUG}")},
-        "payload": payload,
-        "artifacts": [],
-    });
-    std::fs::write(&path, format!("{text}{line}\n")).expect("the stream is writable");
+        .unwrap_or(0);
+    let mut names = Vec::new();
+    for line in golden.lines() {
+        let mut record: Value = serde_json::from_str(line).expect("a record");
+        if record["kind"] != "change-check" {
+            continue;
+        }
+        assert!(
+            record["payload"].get("url").is_none(),
+            "0.23.0 recorded no address: {record}"
+        );
+        seq += 1;
+        record["stream"] = json!(token);
+        record["seq"] = json!(seq);
+        record["labels"]["session"] = json!(token);
+        names.push(
+            record["payload"]["name"]
+                .as_str()
+                .expect("a name")
+                .to_owned(),
+        );
+        text.push_str(&format!("{record}\n"));
+    }
+    // llmlint: ignore[tests_mirror_real_usage] the records are the input under test: what an earlier build left under this host's state root, in a shape no interface of this build writes, taken from the committed stream that build wrote. Every read of them goes through the real binary.
+    std::fs::write(&path, text).expect("the stream is writable");
+    names
 }
 
 #[test]
 fn records_an_earlier_build_wrote_with_and_without_an_address_still_read_and_hold_their_readings() {
     let hosted = Hosted::new(HELD);
     let _reviews = hosted.world.serve_reviews(SLUG);
-    // `gate` ran twice and `check-01` once, each one passed.
-    let jobs = [Job::passed(0, 1), Job::passed(1, 1), Job::passed(0, 2)];
-    let (token, change, head) = followed(&hosted, &jobs);
-    let names = 2;
-    // The rows the host renders are ordered by run, so the first run's `check-01` is
-    // row 2 and the second run's `gate` row 3.
-    let (gate_one, gate_two) = (job_url(1, 1), job_url(2, 3));
-    assert_eq!(row_of(0, 2, names), 3);
-    // An earlier build recorded the first run's `gate` with its address, and
-    // `check-01` without one; both as they still read.
-    earlier_record(
-        &hosted.world,
-        &token,
-        &json!({"name": "gate", "required": true, "status": "completed", "from_status": null,
-                "conclusion": "success", "started_at": "2026-09-30T12:00:00Z", "url": gate_one}),
-    );
-    earlier_record(
-        &hosted.world,
-        &token,
-        &json!({"name": "check-01", "required": false, "status": "completed", "from_status": null,
-                "conclusion": "success", "started_at": "2026-09-30T12:00:00Z"}),
-    );
+    // The first run's `gate` passed; a follow read records it with its address, in the
+    // shape every build since `url` was added writes (`tests/golden/change-check-times.json`).
+    let (token, change, head) = followed(&hosted, &[Job::passed(0, 1)]);
+    assert_eq!(follow(&hosted.world, &change, &head), 1);
+    // Then the records 0.23.0 wrote, without one — of `gate` and of `coverage-comment`.
+    let carried = carry_earlier_records(&hosted.world, &token);
+    assert_eq!(carried, ["gate", "coverage-comment"]);
 
-    // Only the second run's `gate`, which no record names, is a transition; the next
-    // read records nothing.
+    // A second run of `gate` appears. The stream reads without error; the first run's
+    // `gate`, read as its own record says, is no transition, and the second's — which no
+    // record with its address names, and whose start 0.23.0 did not record — is one.
+    state(
+        &hosted.world,
+        "checks.rows",
+        &rows(&[Job::passed(0, 1), Job::passed(0, 2)]),
+    );
     assert_eq!(follow(&hosted.world, &change, &head), 1);
     let appended = hosted
         .world
@@ -961,6 +1046,12 @@ fn records_an_earlier_build_wrote_with_and_without_an_address_still_read_and_hol
         .last()
         .cloned()
         .expect("a record");
-    assert_eq!(appended["payload"]["url"], gate_two, "{appended}");
+    assert_eq!(
+        appended["payload"]["url"],
+        job_url(2, row_of(0, 2, 1)),
+        "{appended}"
+    );
+    // Nothing changed since, so the next read records nothing.
+    assert_eq!(follow(&hosted.world, &change, &head), 0);
     assert_eq!(follow(&hosted.world, &change, &head), 0);
 }

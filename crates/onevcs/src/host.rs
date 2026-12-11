@@ -859,7 +859,7 @@ pub struct Check {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Execution {
     /// The run at this address on the host, and the name it ran under.
-    At { url: String, name: String },
+    At { url: Url, name: String },
     /// A check the host reported no address for, by its name.
     Named(String),
 }
@@ -869,7 +869,7 @@ impl Check {
     pub(crate) fn execution(&self) -> Execution {
         match &self.url {
             Some(url) => Execution::At {
-                url: url.as_str().to_owned(),
+                url: url.clone(),
                 name: self.name.clone(),
             },
             None => Execution::Named(self.name.clone()),
