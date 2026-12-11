@@ -9,6 +9,7 @@
   "targets": {
     "test": {
       "command": "just _check-watch-test",
+      // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The record this journey writes carries a fingerprint of every file under crates/onevcs/src, and the budget reader refuses a record whose fingerprint differs from the tree; keying the cache on fewer sources would replay a record the budget then refuses as stale. The journey itself is one publication of about four seconds.
       "inputs": [
         "{projectRoot}/project.json",
         "sharedGlobals",
@@ -34,6 +35,7 @@
     },
     "test-quick": {
       "command": "just _check-watch-test-quick",
+      // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The record this journey writes carries a fingerprint of every file under crates/onevcs/src, and the budget reader refuses a record whose fingerprint differs from the tree; keying the cache on fewer sources would replay a record the budget then refuses as stale. The journey itself is one publication of about four seconds.
       "inputs": [
         "{projectRoot}/project.json",
         "sharedGlobals",

@@ -89,7 +89,8 @@ test("the CLI reports the hour's requests through the SDK, and names the produce
 });
 
 test("the budget and its producer are wired where the onevcs project's budgets target reads them", () => {
-  const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
+  // Nx reads project files as JSONC; the producer's carries line comments.
+  const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8").replace(/^\s*\/\/.*$/gm, ""));
   const crate = read("../project.json");
   const producer = read("../tests/check-watch/project.json");
   assert.ok(crate.targets.budgets.inputs.includes("{projectRoot}/scripts/check-watch-hour-host-requests-budget*"));
