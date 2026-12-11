@@ -320,7 +320,14 @@ fn a_missing_file_an_unreadable_file_and_a_broken_worktree_are_unreadable() {
         unlinked(UnlinkedReason::Unreadable, None)
     );
     let undecodable = checkout.join(std::ffi::OsStr::from_bytes(b"docs/\xff.md"));
-    std::fs::write(&undecodable, "bytes\n").expect("a name that is not UTF-8");
+    match std::fs::write(&undecodable, "bytes\n") {
+        Ok(()) => {}
+        // APFS refuses a name that is not UTF-8 outright, so on macOS no such file can
+        // exist; asking for the name a user might still hold answers the same.
+        Err(refused)
+            if cfg!(target_os = "macos") && refused.raw_os_error() == Some(libc::EILSEQ) => {}
+        Err(other) => panic!("a name that is not UTF-8: {other}"),
+    }
     assert_eq!(
         file_link(&checkout, &undecodable),
         unlinked(UnlinkedReason::Unreadable, None)
