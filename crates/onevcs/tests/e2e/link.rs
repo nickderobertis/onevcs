@@ -279,6 +279,7 @@ fn a_local_identity_another_host_and_a_file_outside_the_repository_have_no_link(
 
 #[test]
 fn a_missing_file_an_unreadable_file_and_a_broken_worktree_are_unreadable() {
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     let (world, checkout, calls) = pushed_skills();
 
@@ -299,6 +300,19 @@ fn a_missing_file_an_unreadable_file_and_a_broken_worktree_are_unreadable() {
         "this process can read a mode-000 file, so the premise is not built"
     );
     assert_eq!(answer, unlinked(UnlinkedReason::Unreadable, Some(SPACED)));
+
+    // The repository's root is no file, and a name that is not UTF-8 is no path this
+    // answer can carry.
+    assert_eq!(
+        file_link(&checkout, Path::new(".")),
+        unlinked(UnlinkedReason::Unreadable, None)
+    );
+    let undecodable = checkout.join(std::ffi::OsStr::from_bytes(b"docs/\xff.md"));
+    std::fs::write(&undecodable, "bytes\n").expect("a name that is not UTF-8");
+    assert_eq!(
+        file_link(&checkout, &undecodable),
+        unlinked(UnlinkedReason::Unreadable, None)
+    );
 
     // A worktree whose `.git` names a git directory that is gone: git's read fails.
     let broken = world.path("broken");
@@ -412,6 +426,42 @@ fn a_name_is_matched_exactly_and_encoded_whole_and_only_a_regular_file_links() {
         file_link(&checkout, Path::new("docs/pointer.md")),
         unlinked(UnlinkedReason::NotOnHost, Some("docs/pointer.md"))
     );
+    // A clean filter that changes what is stored: the comparison is of the bytes on
+    // disk, never of what git would store for them.
+    world.git(&checkout, &["config", "filter.upper.clean", "tr a-z A-Z"]);
+    std::fs::write(
+        checkout.join(".gitattributes"),
+        "docs/filtered.md filter=upper\n",
+    )
+    .expect("attributes");
+    std::fs::write(checkout.join("docs/filtered.md"), "lower\n").expect("a filtered file");
+    world.git(&checkout, &["add", ".gitattributes", "docs/filtered.md"]);
+    world.git(&checkout, &["commit", "-q", "-m", "docs: filtered"]);
+    world.git(&checkout, &["push", "-q", "origin", "main"]);
+    assert_eq!(
+        world.git(&checkout, &["cat-file", "-p", "HEAD:docs/filtered.md"]),
+        "LOWER",
+        "the premise: git stored other bytes than the file holds"
+    );
+    assert_eq!(
+        file_link(&checkout, Path::new("docs/filtered.md")),
+        unlinked(UnlinkedReason::NotOnHost, Some("docs/filtered.md"))
+    );
+
+    // A replacement ref that makes the pushed head read as a commit holding the bytes
+    // on disk: GitHub shows the commit itself, so the replacement is not read.
+    let pushed = head(&world, &checkout);
+    world.git(&checkout, &["checkout", "-q", "-b", "stand-in", "HEAD~1"]);
+    world.commit_file(&checkout, SKILL, "# review\nReplaced.\n", "feat: stand-in");
+    let stand_in = head(&world, &checkout);
+    world.git(&checkout, &["checkout", "-q", "main"]);
+    world.git(&checkout, &["replace", &pushed, &stand_in]);
+    std::fs::write(checkout.join(SKILL), "# review\nReplaced.\n").expect("an edit");
+    assert_eq!(
+        file_link(&checkout, Path::new(SKILL)),
+        unlinked(UnlinkedReason::NotOnHost, Some(SKILL))
+    );
+
     // A file in a directory no pushed commit has.
     std::fs::create_dir_all(checkout.join("fresh")).expect("a new directory");
     std::fs::write(checkout.join("fresh/new.md"), "new\n").expect("a new file");
@@ -444,11 +494,38 @@ fn a_repository_reached_through_its_origins_links_and_one_whose_refs_prove_nothi
     );
     assert_eq!(file_link(&by_url, Path::new(SKILL)), skill);
 
+    // The checkout then fetches a commit this plain clone never received: that tip is
+    // unreadable here, so it reaches nothing and proves nothing — never a link to bytes
+    // no readable proof shows are there.
+    world.commit_file(&checkout, "later.md", "later\n", "docs: later");
+    world.git(&checkout, &["push", "-q", "origin", "main"]);
+    assert_eq!(
+        file_link(&by_path, Path::new(SKILL)),
+        unlinked(UnlinkedReason::NotOnHost, Some(SKILL))
+    );
+    world.git(&by_path, &["pull", "-q", "--ff-only"]);
+    assert_eq!(
+        file_link(&by_path, Path::new(SKILL)),
+        linked(
+            &head(&world, &checkout),
+            SKILL,
+            ".agents/skills/review/SKILL.md"
+        ),
+        "once the clone holds the tip it proves the line again"
+    );
+
     // A clone whose own origin is the GitHub URL: its remote-tracking refs are the proof.
     let direct = world.clone_of(&world.path("hosted.git"), "direct");
     let github = "https://github.com/acme-corp/hosted.git";
     world.git(&direct, &["remote", "set-url", "origin", github]);
-    assert_eq!(file_link(&direct, Path::new(SKILL)), skill);
+    assert_eq!(
+        file_link(&direct, Path::new(SKILL)),
+        linked(
+            &head(&world, &direct),
+            SKILL,
+            ".agents/skills/review/SKILL.md"
+        )
+    );
     // …and a history that shares nothing with what it fetched has nothing carried.
     world.git(&direct, &["checkout", "-q", "--orphan", "unrelated"]);
     world.git(&direct, &["commit", "-q", "-m", "chore: unrelated"]);

@@ -33,7 +33,7 @@ use crate::store;
 /// there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
-// llmlint: ignore[invalid_states_unrepresentable] the shape is the one agreed with the
+// llmlint: ignore-block[invalid_states_unrepresentable] the shape is the one agreed with the
 // engine, which journals it and restates it (`docs/contract.md`'s file-link amendment):
 // plain strings on the wire, constructed by `file_link` alone and read back from a
 // journal this crate does not validate. Domain types here would be a shared-interface
@@ -58,6 +58,7 @@ pub enum FileLink {
         path: Option<String>,
     },
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// Why [`file_link`] answered no link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
