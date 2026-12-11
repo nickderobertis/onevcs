@@ -8114,6 +8114,8 @@ pub enum UnlinkedReason {
 {"state": "linked", "url": "https://github.com/acme-corp/hosted/blob/<commit>/docs/with%20space.md", "commit": "<commit>", "path": "docs/with space.md"}
 {"state": "unlinked", "reason": "not-on-host", "path": ".agents/skills/review/SKILL.md"}
 {"state": "unlinked", "reason": "outside-repository"}
+{"state": "unlinked", "reason": "no-web-host", "path": "README.md"}
+{"state": "unlinked", "reason": "unreadable"}
 ```
 
 The rule, which is all of what decides an answer:

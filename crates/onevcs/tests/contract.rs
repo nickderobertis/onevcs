@@ -883,8 +883,11 @@ fn the_file_link_amendment_declares_the_function_and_spells_the_wire_the_types_w
         reasons,
         [
             onevcs::UnlinkedReason::NotOnHost,
-            onevcs::UnlinkedReason::OutsideRepository
-        ]
+            onevcs::UnlinkedReason::OutsideRepository,
+            onevcs::UnlinkedReason::NoWebHost,
+            onevcs::UnlinkedReason::Unreadable,
+        ],
+        "the amendment spells every reason word the type writes"
     );
 }
 

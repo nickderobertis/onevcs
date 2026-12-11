@@ -33,6 +33,11 @@ use crate::store;
 /// there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
+// llmlint: ignore[invalid_states_unrepresentable] the shape is the one agreed with the
+// engine, which journals it and restates it (`docs/contract.md`'s file-link amendment):
+// plain strings on the wire, constructed by `file_link` alone and read back from a
+// journal this crate does not validate. Domain types here would be a shared-interface
+// change neither consumer asked for.
 pub enum FileLink {
     /// A web page that shows exactly the bytes `file` held when it was asked.
     Linked {
@@ -147,7 +152,7 @@ fn git_ok(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Option<Plain> {
         .filter(|output| output.status == 0)
 }
 
-/// One line of git's output as text, trimmed.
+/// git's output as one trimmed line, `None` for output that is empty or not UTF-8.
 fn line(output: &Plain) -> Option<String> {
     let text = std::str::from_utf8(&output.stdout).ok()?.trim();
     (!text.is_empty()).then(|| text.to_owned())
@@ -191,9 +196,12 @@ fn web_origin(toplevel: &Path) -> Result<Option<WebOrigin>, ()> {
     following_origins(toplevel)
 }
 
-/// The session record whose worktree is `toplevel`: an open one where several name it,
-/// since a pool slot outlives the sessions that closed on it. A record this build cannot
-/// read names no worktree here, so one damaged record leaves every other link standing.
+/// The session record whose worktree is `toplevel`. Any one serves where several name
+/// it — a pool slot outlives the sessions that closed on it — because a slot is bound to
+/// one identity and one lender, and a reused worktree to its identity. A record this
+/// build cannot read is passed over, so one damaged record leaves every other link
+/// standing; a directory it cannot list is a failed read, since the worktree may be a
+/// session's whose own refs prove nothing.
 fn session_at(toplevel: &Path) -> Result<Option<crate::workspace::Record>, ()> {
     let directory = crate::home::sessions_dir().map_err(|_| ())?;
     let entries = match std::fs::read_dir(&directory) {
@@ -201,24 +209,12 @@ fn session_at(toplevel: &Path) -> Result<Option<crate::workspace::Record>, ()> {
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
-    let mut found = None;
-    for entry in entries.flatten() {
+    Ok(entries.flatten().find_map(|entry| {
         let name = entry.file_name();
-        let Some(token) = name.to_str().and_then(|name| name.strip_suffix(".json")) else {
-            continue;
-        };
-        let Ok(Some(record)) = crate::workspace::existing(token) else {
-            continue;
-        };
-        if std::fs::canonicalize(&record.worktree).ok().as_deref() != Some(toplevel) {
-            continue;
-        }
-        if record.state == crate::Lifecycle::Open {
-            return Ok(Some(record));
-        }
-        found = Some(record);
-    }
-    Ok(found)
+        let token = name.to_str()?.strip_suffix(".json")?;
+        let record = crate::workspace::existing(token).ok()??;
+        (std::fs::canonicalize(&record.worktree).ok()?.as_path() == toplevel).then_some(record)
+    }))
 }
 
 /// The identity of a repository no session record names, found the way a registered
@@ -245,7 +241,8 @@ fn following_origins(toplevel: &Path) -> Result<Option<WebOrigin>, ()> {
     Err(())
 }
 
-/// What `repo`'s `origin` remote is configured to, where it has one.
+/// `repo`'s `origin` URL: `Ok(None)` where none is configured, `Err` where git could
+/// not say.
 fn origin_url(repo: &Path) -> Result<Option<String>, ()> {
     let output = git::plain(
         &["config", "--get", "remote.origin.url"],
