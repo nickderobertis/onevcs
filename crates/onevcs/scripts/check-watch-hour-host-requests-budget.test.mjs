@@ -91,9 +91,11 @@ test("the CLI reports the hour's requests through the SDK, and names the produce
 test("the budget and its producer are wired where the onevcs project's budgets target reads them", () => {
   const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
   const crate = read("../project.json");
-  const producer = read("../tests/e2e/project.json");
+  const producer = read("../tests/check-watch/project.json");
   assert.ok(crate.targets.budgets.inputs.includes("{projectRoot}/scripts/check-watch-hour-host-requests-budget*"));
-  assert.ok(crate.targets.budgets.dependsOn.some(entry => entry.projects?.includes("onevcs-e2e")));
+  assert.ok(crate.targets.budgets.dependsOn.some(entry => entry.projects?.includes(producer.name)));
+  assert.ok(!crate.targets.budgets.dependsOn.some(entry => entry.projects?.includes("onevcs-e2e")));
+  assert.ok(crate.targets.coverage.dependsOn.some(entry => entry.projects?.includes(producer.name)));
   assert.ok(producer.targets.test.outputs.includes("{workspaceRoot}/target/budget-records/check-watch.json"));
   const budgets = readFileSync(new URL("../budgets.yaml", import.meta.url), "utf8");
   assert.match(budgets, /id: check-watch-hour-host-requests/);

@@ -1,0 +1,37 @@
+{
+  "name": "onevcs-check-watch",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "targets": {
+    "test": {
+      "command": "just _check-watch-test",
+      "inputs": [
+        "{projectRoot}/project.json",
+        "e2eInputs",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-check-watch.profdata",
+        "{workspaceRoot}/target/budget-records/check-watch.json"
+      ]
+    },
+    "test-quick": {
+      "command": "just _check-watch-test-quick",
+      "inputs": [
+        "{projectRoot}/project.json",
+        "e2eInputs",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

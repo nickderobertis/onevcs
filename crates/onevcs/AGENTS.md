@@ -653,6 +653,8 @@ What is easy to undo is how `publish.rs` holds the lifecycle's rules.
   nothing. Kept per operation like `Listed`; an answer without an `ETag` is read in full.
   The stand-in sends `ETag`s only in a world with `gh-state/etags` and lists every REST
   answer in `conditional.log`; the budget `check-watch-hour-host-requests` is read off it.
+  The journey that writes that record runs as its own tier, `onevcs-check-watch`
+  (`check-watch-tier`), so `onevcs:budgets` waits on it and never on all of `onevcs-e2e`.
 - **The landing command a `pushed-unverified` reason names is `onevcs status`'s**
   (`status::next_without_the_host`), decided again after the branch is handed back
   (`publish::relanded`): a `recover` that pushed has attested the copy it hands back, so

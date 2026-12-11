@@ -46,7 +46,8 @@
             "onevcs-contract",
             "onevcs-recovery",
             "onevcs-export-cancellation",
-            "onevcs-recovery-cost"
+            "onevcs-recovery-cost",
+            "onevcs-check-watch"
           ]
         }
       ],
@@ -83,7 +84,7 @@
           "projects": [
             "onevcs-recovery",
             "onevcs-export-workload",
-            "onevcs-e2e"
+            "onevcs-check-watch"
           ]
         }
       ],

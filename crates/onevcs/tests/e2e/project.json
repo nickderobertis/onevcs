@@ -8,10 +8,7 @@
     "test": {
       "command": "just _e2e-test",
       "inputs": ["e2eInputs"],
-      "outputs": [
-        "{workspaceRoot}/target/coverage/onevcs-e2e.profdata",
-        "{workspaceRoot}/target/budget-records/check-watch.json"
-      ]
+      "outputs": ["{workspaceRoot}/target/coverage/onevcs-e2e.profdata"]
     },
     "test-quick": { "command": "just _e2e-test-quick", "inputs": ["e2eInputs"] },
     "check": { "executor": "nx:noop", "dependsOn": ["test"] }

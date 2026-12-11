@@ -233,7 +233,7 @@ test("Nx budgets follow the single owning producer and restore its complete prov
   const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
   const crate = read("../crates/onevcs/project.json");
   const producer = read("../crates/onevcs/tests/recovery-workload/project.json");
-  assert.deepEqual(crate.targets.budgets.dependsOn, [{target:"test",projects:[producer.name,"onevcs-export-workload"]}]);
+  assert.deepEqual(crate.targets.budgets.dependsOn, [{target:"test",projects:[producer.name,"onevcs-export-workload","onevcs-check-watch"]}]);
   assert.ok(crate.targets.check.dependsOn.includes("budgets"));
   assert.equal(producer.targets.test.command,"just _recovery-test");
   assert.ok(producer.targets.test.outputs.includes("{workspaceRoot}/target/budget-records/recoverable.json"));
