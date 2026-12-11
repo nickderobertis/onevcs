@@ -37,9 +37,10 @@ use crate::world::World;
 
 /// The check names each run carries, as a matrix-sized workflow carries them.
 const NAMES: usize = 24;
-/// The runs of the one workflow on the pushed commit.
+/// Two, because the defect needs a second run of every name on one commit and no more.
 const RUNS: usize = 2;
-/// The fewest polls the budget's workload watches for.
+/// The budget's workload watches at least this many, so the unchanged polls it averages
+/// are a sample rather than one or two.
 const MIN_POLLS: u64 = 30;
 /// The polls a real hour holds at the crate's default poll interval, read from where the
 /// crate states it (`DEFAULT_CHECKS_POLL_SECONDS` in `src/gh.rs`, which is private), so
@@ -61,14 +62,12 @@ fn polls_an_hour() -> u64 {
         .expect("a number of seconds");
     (3600.0 / seconds).round() as u64
 }
-/// The repository every journey here publishes to.
 const SLUG: &str = "acme-corp/hosted";
 /// A policy that opens a change request and holds it for a person, without the draft
 /// lifecycle's watch — so the session's stream holds no check reading of its own and
 /// what a follow read records is its own.
 const HELD: &str = "{publication: change-open, approvals: required, drafts: {disabled: true}}";
 
-/// One job of one run: where it is and how it ended.
 #[derive(Debug, Clone, Copy)]
 struct Job {
     /// Which of the run's names, `0` being the required `gate`.
@@ -122,12 +121,12 @@ fn row_of(index: usize, run: usize, names: usize) -> usize {
     (run - 1) * names + index + 1
 }
 
-/// Where the host says the job in `row` of `run` ran: its details URL.
+/// The shape the stand-in renders a details URL in, so an expected `url` can be named
+/// without reading it back off the host.
 fn job_url(run: usize, row: usize) -> String {
     format!("https://github.com/{SLUG}/actions/runs/{run}/job/{row}")
 }
 
-/// What the job in `row` printed: each execution's log is its own.
 fn log_of(row: usize) -> String {
     format!("the log of job {row}, and of no other run\n")
 }
@@ -225,7 +224,6 @@ fn answered(world: &World) -> Vec<Answered> {
         .collect()
 }
 
-/// The `change-check` records on `token`'s stream, by the execution's `url`.
 fn checks_by_url(world: &World, token: &str) -> BTreeMap<String, Vec<Value>> {
     let mut by_url: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for event in world.events_of(token, "change-check") {
@@ -238,7 +236,8 @@ fn checks_by_url(world: &World, token: &str) -> BTreeMap<String, Vec<Value>> {
     by_url
 }
 
-/// What the artifact `id` holds, through `onevcs artifact cat`.
+/// Read through the binary rather than off the state root, so a stored log is what a
+/// person reading the refusal's artifact would be shown.
 fn artifact(world: &World, id: &str) -> String {
     let output = world
         .onevcs()

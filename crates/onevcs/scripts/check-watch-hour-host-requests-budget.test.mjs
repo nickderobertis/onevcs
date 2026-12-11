@@ -47,6 +47,9 @@ const refusals = {
   "another hour": f => { f.record.polls_an_hour = 60; f.save(); },
   "parts that do not add up": f => { f.record.requests = 66; f.save(); },
   "an unknown field": f => { f.record.extra = 3; f.save(); },
+  "requests on no unchanged poll": f => {
+    f.record.unchanged_polls = 0; f.record.unchanged_poll_requests = 2; f.record.first_read_requests -= 2; f.save();
+  },
 };
 for (const [name, mutate] of Object.entries(refusals)) test(`reader refuses ${name}`, () => {
   const f = fixture();

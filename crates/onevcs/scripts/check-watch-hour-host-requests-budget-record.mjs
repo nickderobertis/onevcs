@@ -62,6 +62,11 @@ export function readCheckWatchRecord(directory = recordDirectory, sourceRoot = r
   if (record.polls < workload.min_polls || record.unchanged_polls > record.polls) {
     throw new Error(`foreign workload: ${record.polls} polls, ${record.unchanged_polls} of them unchanged`);
   }
+  // Requests spent on unchanged polls when there were none: `hourRequests` could not scale
+  // them, so the figure would drop them rather than report them.
+  if (record.unchanged_polls === 0 && record.unchanged_poll_requests > 0) {
+    throw new Error(`incomplete telemetry: ${record.unchanged_poll_requests} requests on no unchanged poll`);
+  }
   const parts = record.first_read_requests + record.changed_poll_requests + record.unchanged_poll_requests + record.log_download_requests;
   if (parts !== record.requests || record.log_downloads > record.executions || record.change_check_events < record.executions) {
     throw new Error("incomplete telemetry: its parts do not add up to the watch it describes");
