@@ -99,3 +99,4 @@ unset GITHUB_TOKEN
   done
   echo "left on $repo: $(git ls-remote "$url" | grep -c -E "$base|release-plz-" || true) refs from this probe"
 } | tee "$out/cleanup.txt"
+spike/gh-capture/release-plz-count.sh "$out"

@@ -1,0 +1,3 @@
+run	exit	stdout_lines	stderr_lines	requests_sent	responses_received	connections	hosts	lines_naming_a_url	lines_naming_a_status
+release-pr	0	1	1046	5	5	1	api.github.com	1	0
+release	0	1	753	5	5	1	api.github.com	0	1

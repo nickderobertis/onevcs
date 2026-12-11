@@ -1,0 +1,8 @@
+created: base branch spike-release-plz-probe-20261211124053, tag spike-release-plz-probe-20261211124053-v0.1.0 (pushed by this script)
+created by release-pr: pull request #1 (head release-plz-2026-12-11T12-40-59Z)
+created by release: release spike-release-plz-probe-20261211124053-v0.1.1
+removed: closed #1, deleted release-plz-2026-12-11T12-40-59Z
+removed: release and tag spike-release-plz-probe-20261211124053-v0.1.1
+removed: tag spike-release-plz-probe-20261211124053-v0.1.0
+removed: branch spike-release-plz-probe-20261211124053
+left on nickderobertis/temp-test7: 0 refs from this probe
