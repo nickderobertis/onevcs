@@ -58,20 +58,7 @@ const AUTOMATED: &str = "{publication: change-auto, approvals: required}";
 /// the host, and a journey that wants two backends compared states it once.
 const AUTHOR: &str = "tester";
 
-/// Point this process's `onevcs` at one world.
-///
-/// Safe as a process-wide write because `cargo nextest` runs each test in its own
-/// process, and the two runs a comparison makes are sequential within it.
-pub fn inhabit(world: &World) {
-    std::env::set_var("HOME", world.path(""));
-    std::env::set_var("ONEVCS_HOME", world.home());
-    std::env::set_var("ONEVCS_DECISION_RECORD", "off");
-    std::env::set_var("ONEVCS_LOCK_TIMEOUT_SECONDS", "60");
-    std::env::set_var("ONEVCS_CHECKS_POLL_SECONDS", "0.02");
-    std::env::set_var("ONEVCS_CHECKS_TIMEOUT_SECONDS", "20");
-    std::env::set_var("ONEVCS_GH", world.path("bin/gh"));
-    std::env::set_var("ONEVCS_FAKE_GH_STATE", world.path("gh-state"));
-}
+pub use crate::world::inhabit;
 
 /// One command line, run against these implementations.
 pub fn run(args: &[&str], providers: Providers<'_>) -> u8 {

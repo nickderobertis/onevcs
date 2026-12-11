@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use predicates::prelude::*;
 use serde_json::Value;
 
-use crate::lifecycle::Fixture;
+use crate::world::Fixture;
 
 fn open(fixture: &Fixture, root: &Path, extra: &[&str]) -> (String, PathBuf) {
     fixture.open(
@@ -80,7 +80,7 @@ fn objects(fixture: &Fixture, at: &Path) -> String {
 // ownership; a separate edge would add graph maintenance without material savings.
 #[test]
 fn sealed_close_bundles_dirty_work_and_resume_continues_without_shared_placement() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("confidential");
     let (token, worktree) = open(&fixture, &root, &["--pool", "2"]);
     let run = worktree.parent().expect("run root").to_owned();
@@ -395,7 +395,7 @@ fn sealed_release_carries_only_the_screened_tree_and_public_message() {
 
 #[test]
 fn sealed_candidate_changes_refuse_without_export_and_close_bundles_the_latest_work() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("confidential");
     let (token, worktree) = open(&fixture, &root, &[]);
     std::fs::write(worktree.join("new.txt"), "screened\n").expect("new file");
@@ -444,7 +444,7 @@ fn sealed_candidate_changes_refuse_without_export_and_close_bundles_the_latest_w
 
 #[test]
 fn sealed_operations_refuse_shared_sessions_and_invalid_placement() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     fixture
         .world
         .onevcs()
@@ -485,7 +485,7 @@ fn sealed_operations_refuse_shared_sessions_and_invalid_placement() {
 
 #[test]
 fn sealed_record_version_leaves_shared_session_format_unchanged() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let (token, _) = fixture.open(&["--branch", "feature/stateful"]);
     let path = fixture.world.sessions_dir().join(format!("{token}.json"));
     let previous: Value =
@@ -537,7 +537,7 @@ fn refuse_open(fixture: &Fixture, root: &Path, extra: &[&str], reason: &str) {
 
 #[test]
 fn sealed_open_validates_bundle_arguments_and_cleans_failed_runs() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("sealed");
     let (shared, _) = fixture.open(&[]);
     refuse_open(&fixture, &root, &["--worktree-of", &shared], "reuse");
@@ -642,7 +642,7 @@ fn sealed_open_validates_bundle_arguments_and_cleans_failed_runs() {
 
 #[test]
 fn sealed_open_names_new_branches_and_continues_an_execution_branch() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("sealed");
     for extra in [vec![], vec!["--branch-name", "sealed proposal"]] {
         let opened = json(
@@ -695,7 +695,7 @@ fn sealed_open_names_new_branches_and_continues_an_execution_branch() {
 
 #[test]
 fn sealed_prepare_and_close_refuse_unfinished_merges_wrong_branches_and_occupants() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("sealed");
     let (token, worktree) = open(&fixture, &root, &[]);
     let base = fixture.world.git(&worktree, &["rev-parse", "HEAD"]);
@@ -749,19 +749,52 @@ fn sealed_prepare_and_close_refuse_unfinished_merges_wrong_branches_and_occupant
     fixture
         .world
         .git(&worktree, &["checkout", "feature/sealed"]);
-    let mut occupant = crate::lifecycle::working_in(&worktree);
+    // The occupant works in a directory below the worktree, so what is held is that
+    // anywhere inside the tree counts, and the refusal names it by the pid this journey
+    // was handed for it — on every platform, Windows included.
+    let inside = worktree.join("nested");
+    std::fs::create_dir_all(&inside).expect("a directory inside the session's tree");
+    let mut occupant = crate::world::working_in(&inside);
+    let named = format!("pid {} in ", occupant.id());
     let refused = fixture
         .world
         .onevcs()
         .args(["session", "close", &token])
         .assert();
+    let intact = worktree.join(".git").exists() && inside.is_dir();
     occupant.kill().expect("stop this test's child");
     occupant.wait().expect("reap this test's child");
-    refused
+    // Named with what this host could establish about it: the journey that started it
+    // as its parent and how long it has run, on every platform. Windows has no state
+    // to answer for a process — only its threads have one — so there it reads as
+    // unanswered rather than as a word nobody reported.
+    let refused = refused
         .failure()
-        .stderr(predicate::str::contains("working"));
-    assert!(worktree.is_dir());
+        .stderr(predicate::str::contains(
+            "still working inside its run root",
+        ))
+        .stderr(predicate::str::contains(named))
+        .stderr(predicate::str::contains(format!(
+            "parent pid {}",
+            std::process::id()
+        )))
+        .stderr(predicate::str::contains("running for "));
+    if cfg!(windows) {
+        refused.stderr(predicate::str::contains("state unanswered"));
+    }
+    assert!(
+        intact,
+        "a refused close leaves the session's tree where it was"
+    );
+    assert!(
+        !root.join("onevcs/bundles").exists(),
+        "nothing was bundled for a close that refused"
+    );
     let closed = json(&fixture, &["session", "close", &token]);
+    assert!(
+        !worktree.exists(),
+        "once the occupant exits, the close removes the tree"
+    );
     assert_eq!(json(&fixture, &["session", "close", &token]), closed);
     for args in [
         vec!["session", "prepare-release", &token],
@@ -787,7 +820,7 @@ fn sealed_prepare_and_close_refuse_unfinished_merges_wrong_branches_and_occupant
 
 #[test]
 fn sealed_release_messages_and_dirty_released_close_keep_shared_behavior() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("sealed");
     for body in [None, Some("")] {
         let (token, worktree) = open(&fixture, &root, &[]);
@@ -890,8 +923,8 @@ fn sealed_release_messages_and_dirty_released_close_keep_shared_behavior() {
 #[test]
 fn sealed_library_boundaries_refuse_shared_resume_nul_messages_and_default_providers() {
     use onevcs::{ReleaseMessage, SessionToken, Vcs};
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
-    crate::honesty::inhabit(&fixture.world);
+    let fixture = Fixture::local(&crate::world::local_direct());
+    crate::world::inhabit(&fixture.world);
     let mut request: onevcs::SessionRequest = serde_json::from_value(
         serde_json::json!({"repo":"project", "resume_bundle":"unused.bundle"}),
     )
@@ -960,7 +993,7 @@ fn sealed_library_boundaries_refuse_shared_resume_nul_messages_and_default_provi
 // is necessary to exercise the real CLI reader before it touches the paths it names.
 #[test]
 fn sealed_record_reader_rejects_inconsistent_metadata_and_paths_before_touching_them() {
-    let fixture = Fixture::local(&crate::lifecycle::local_direct());
+    let fixture = Fixture::local(&crate::world::local_direct());
     let root = fixture.world.home().join("sealed");
     let (token, worktree) = open(&fixture, &root, &[]);
     let path = fixture.world.sessions_dir().join(format!("{token}.json"));

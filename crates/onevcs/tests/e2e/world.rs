@@ -7,8 +7,11 @@
 //! change requests exist and what their checks say — and when it merges one, it
 //! does so with real git against the real bare origin.
 //!
-//! Unix only. The substituted host and the hooks the gate journeys install are
-//! POSIX shell, which is what the repositories this tool drives actually carry.
+//! The substituted host and the hooks the gate journeys install are POSIX shell,
+//! which is what the repositories this tool drives actually carry. On Windows the host
+//! is the same script run by the `bash` Git for Windows ships, through a launcher
+//! compiled at journey time, so `sealed.rs` proves its journeys there too; every other
+//! journey built on this world is Unix-only for reasons of its own.
 
 // llmlint: ignore-file[e2e_not_mocked] the one boundary an offline gate cannot drive
 // is the remote host's own decisioning — which change requests exist, what their
@@ -19,10 +22,7 @@
 // against the same bare origin. A journey asserting that a change reached its base
 // is therefore asserting about git, not about this fixture.
 
-#![cfg(unix)]
-
 use std::collections::BTreeSet;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -45,7 +45,11 @@ impl World {
         // reached through a symlink — macOS's `/var` is one — a journey built on the
         // uncanonical name would write a rule that silently matches nothing, which
         // is the fixture disagreeing with the tool rather than a finding.
-        let root = std::fs::canonicalize(directory.path()).expect("a canonical scratch root");
+        // Plain rather than verbatim on Windows, where `canonicalize` answers in the
+        // `\\?\` namespace: a path an operator types is the plain one.
+        let root = crate::support::plain_path(
+            std::fs::canonicalize(directory.path()).expect("a canonical scratch root"),
+        );
         let world = Self {
             _directory: directory,
             root,
@@ -55,11 +59,24 @@ impl World {
         // orphan working in the checkout — and a `session close` that follows sees a
         // process inside its run root and rightly refuses. Whether it is still there
         // is a race the journey did not set out to run.
+        //
+        // On Windows `core.autocrlf` is off too: Git for Windows' own system
+        // configuration turns it on, so a file checked out of a commit would read back
+        // with line endings it was never written with, and a journey comparing what a
+        // session continued against what it wrote would be comparing that conversion.
+        let line_endings = if cfg!(windows) {
+            "[core]\n\tautocrlf = false\n"
+        } else {
+            ""
+        };
         std::fs::write(
             world.path(".gitconfig"),
-            "[user]\n\tname = Journey\n\temail = journey@example.invalid\n\
-             [init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n\
-             [advice]\n\tdetachedHead = false\n[maintenance]\n\tauto = false\n",
+            format!(
+                "[user]\n\tname = Journey\n\temail = journey@example.invalid\n\
+                 [init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n\
+                 [advice]\n\tdetachedHead = false\n[maintenance]\n\tauto = false\n\
+                 {line_endings}"
+            ),
         )
         .expect("a git configuration");
         world
@@ -111,6 +128,7 @@ impl World {
     // directory this host will not list is a fact about the host, reachable by no
     // verb of this crate, and `sweep.rs` already arranges several the same way. What
     // is driven over it is the real CLI.
+    #[cfg(unix)]
     pub fn with_unreadable_records<T>(&self, act: impl FnOnce() -> T) -> T {
         use std::os::unix::fs::PermissionsExt;
 
@@ -165,6 +183,7 @@ impl World {
             .env("ONEVCS_GH", self.path("bin/gh"))
             .env("ONEVCS_FAKE_GH_STATE", self.path("gh-state"))
             .current_dir(&self.root);
+        keep_what_windows_runs_on(&mut command);
         // The one inherited variable: a coverage run tells the instrumented binary
         // where to write its profile. Cleared, it falls back to the working
         // directory — which for the commands that run inside a checkout is a stray
@@ -180,6 +199,7 @@ impl World {
     /// The refusals this tool writes end in an invocation an operator pastes, and
     /// pasting it means a shell reads the quoting. Handing the words to the binary
     /// directly would prove the arguments and skip the thing under test.
+    #[cfg(unix)]
     pub fn shell(&self, command: &str) -> assert_cmd::Command {
         let mut path = std::ffi::OsString::from(crate::support::binary_dir());
         path.push(":");
@@ -356,6 +376,7 @@ impl World {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("PATH", std::env::var("PATH").unwrap_or_default())
             .env("HOME", &self.root);
+        keep_what_windows_runs_on(&mut command);
         for (name, value) in env {
             command.env(name, value);
         }
@@ -495,6 +516,9 @@ impl World {
         )
         .expect("the host must know which origin it merges into");
         write_script(&bin.join("gh"), FAKE_GH);
+        #[cfg(windows)]
+        std::fs::copy(gh_launcher(), bin.join("gh.exe"))
+            .expect("the launcher that runs the substituted host on Windows");
     }
 
     /// Install the program that answers as `gh` for one of several repositories this
@@ -1402,6 +1426,14 @@ impl World {
 
 fn write_script(path: &Path, contents: &str) {
     std::fs::write(path, contents).expect("a script");
+    #[cfg(unix)]
+    make_executable(path);
+}
+
+#[cfg(unix)]
+fn make_executable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
     let mut permissions = std::fs::metadata(path)
         .expect("a written script")
         .permissions();
@@ -1514,6 +1546,57 @@ pub fn worktree_of(stdout: &[u8]) -> PathBuf {
 /// from the one the journeys are written against. One file, both callers.
 const FAKE_GH: &str = include_str!("../fixtures/gh");
 
+/// The variables a Windows process cannot start without, kept through the `env_clear`
+/// every command here begins with: the system directory DLLs and sockets are found
+/// through, and the temporary directory. Unix needs none of them, so nothing there
+/// changes.
+fn keep_what_windows_runs_on(command: &mut Command) {
+    if cfg!(windows) {
+        for name in [
+            "SystemRoot",
+            "SystemDrive",
+            "windir",
+            "TEMP",
+            "TMP",
+            "PATHEXT",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
+}
+
+/// The program `bin/gh.exe` is on Windows, compiled once for this test binary.
+///
+/// Windows runs no script by its path, so `ONEVCS_GH` naming `bin/gh` finds this
+/// launcher beside it instead — `Command` tries the `.exe` of a path that has no
+/// extension — and it runs that same script under `bash`. `rustc` rather than a cargo
+/// target for the reason `inherited_pipes.rs` gives for its own helper.
+#[cfg(windows)]
+fn gh_launcher() -> PathBuf {
+    static BUILT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let directory = tempfile::tempdir().expect("a scratch directory for the launcher");
+        let source = directory.path().join("gh_launcher.rs");
+        std::fs::write(&source, include_str!("programs/gh_launcher.rs"))
+            .expect("the launcher's source is written out");
+        let compiled = Command::new("rustc")
+            .args(["--edition", "2021", "-C", "debuginfo=0", "-o"])
+            .arg(directory.path().join("gh.exe"))
+            .arg(&source)
+            .output()
+            .expect("rustc must be on PATH — the suite runs under the toolchain that provides it");
+        assert!(
+            compiled.status.success(),
+            "the substituted host's launcher must compile:\n{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        directory
+    });
+    built.path().join("gh.exe")
+}
+
 /// One of a world's lock files, opened the way every taker of it opens one.
 fn open_lock(lock: &Path) -> std::fs::File {
     std::fs::OpenOptions::new()
@@ -1540,4 +1623,164 @@ pub fn newest_evidence(home: &Path) -> serde_json::Value {
         .unwrap_or_else(|| panic!("no evidence file in {}", directory.display()));
     serde_json::from_str(&std::fs::read_to_string(&newest).expect("the evidence"))
         .expect("the evidence is JSON")
+}
+
+/// A registered repository: its origin, its checkout, and the policy it publishes
+/// under.
+pub struct Fixture {
+    pub world: World,
+    pub origin: PathBuf,
+    pub checkout: PathBuf,
+}
+
+impl Fixture {
+    /// A registered local repository whose rules file is `default_policy`.
+    ///
+    /// Version 1, which is what every rules file written before the trailer prefix
+    /// existed declares — so the whole suite below is also the assertion that those
+    /// files still work.
+    pub fn local(default_policy: &str) -> Self {
+        Self::with_rules(&format!(
+            "version: 1\nrules: []\ndefault: {default_policy}\n"
+        ))
+    }
+
+    /// The same at the version that configures a provenance trailer prefix.
+    pub fn with_trailer_prefix(default_policy: &str, prefix: &str) -> Self {
+        Self::with_rules(&format!(
+            "version: 2\ntrailer_prefix: {prefix}\nrules: []\ndefault: {default_policy}\n"
+        ))
+    }
+
+    /// A registered repository whose origin GitHub hosts as `slug`, ruled
+    /// `default_policy` — so a bare `#N` in its commits names one of `slug`'s issues — on
+    /// the substituted host, which answers the visibility every publication asks.
+    pub fn on_github(default_policy: &str, slug: &str) -> Self {
+        let world = World::new();
+        let origin = world.bare_origin("project");
+        let checkout = world.clone_of(&origin, "project");
+        world
+            .onevcs()
+            .args([
+                "register",
+                &checkout.to_string_lossy(),
+                "--origin",
+                &format!("https://github.com/{slug}.git"),
+            ])
+            .assert()
+            .success();
+        world.install_fake_host(&origin);
+        world.host_visibility(slug, "private");
+        configure_rules(
+            &world,
+            format!("version: 1\nrules: []\ndefault: {default_policy}\n"),
+        );
+        Self {
+            world,
+            origin,
+            checkout,
+        }
+    }
+
+    fn with_rules(rules: &str) -> Self {
+        let world = World::new();
+        let origin = world.bare_origin("project");
+        let checkout = world.clone_of(&origin, "project");
+        world
+            .onevcs()
+            .args(["register", &checkout.to_string_lossy()])
+            .assert()
+            .success();
+        configure_rules(&world, rules);
+        Self {
+            world,
+            origin,
+            checkout,
+        }
+    }
+
+    /// Open a session and return its token and worktree.
+    pub fn open(&self, extra: &[&str]) -> (String, PathBuf) {
+        let mut command = self.world.onevcs();
+        command.args(["session", "open", "project"]).args(extra);
+        let assert = command.assert().success();
+        let stdout = assert.get_output().stdout.clone();
+        (token_of(&stdout), worktree_of(&stdout))
+    }
+
+    /// Give the repository its own verifier: a `pre-push` hook running `body`.
+    ///
+    /// The merge path is what verifies a local-first publication — git runs this
+    /// hook at the publishing push, in the tree that push is publishing — so a
+    /// journey that needs a verifier which *refuses*, or one that writes something
+    /// the run then has to account for, says so here. Installed on the execution
+    /// checkout, which is where an operator's hooks live; `git::carry_hooks` is what
+    /// gets them into the clone a session publishes from.
+    pub fn verified_by(&self, body: &str) -> PathBuf {
+        self.world.install_pre_push(&self.checkout, body)
+    }
+
+    /// What the origin's `main` branch now holds.
+    pub fn origin_log(&self) -> Vec<String> {
+        self.world
+            .git(&self.origin, &["log", "--format=%s", "main"])
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// A rules default that publishes locally, which is verified by the repository's
+/// own `pre-push` hook at the publishing push and by nothing else.
+pub fn local_direct() -> String {
+    "{publication: local-direct, approvals: none}".to_owned()
+}
+
+/// A real process whose working directory is `where`, which is the whole of what
+/// makes one a holder of a session.
+///
+/// Started by the journey so that the journey owns its pid: everything below stops
+/// exactly the process it started, by the number the OS handed back, and signals
+/// nothing it merely recognises. On Windows it is `ping` counting out the same five
+/// minutes, because that host ships no native `sleep` and the one Git for Windows
+/// carries is an MSYS program, whose Windows working directory is its runtime's to
+/// keep rather than the directory it was started in.
+pub fn working_in(directory: &std::path::Path) -> std::process::Child {
+    let mut command = if cfg!(windows) {
+        let mut ping = std::process::Command::new("ping");
+        ping.args(["-n", "301", "127.0.0.1"]);
+        ping
+    } else {
+        let mut sleep = std::process::Command::new("sleep");
+        sleep.arg("300");
+        sleep
+    };
+    command
+        .current_dir(directory)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("a process that works inside a directory")
+}
+
+/// Point this process's `onevcs` at one world.
+///
+/// Safe as a process-wide write because `cargo nextest` runs each test in its own
+/// process, and the two runs a comparison makes are sequential within it.
+pub fn inhabit(world: &World) {
+    std::env::set_var("HOME", world.path(""));
+    std::env::set_var("ONEVCS_HOME", world.home());
+    std::env::set_var("ONEVCS_DECISION_RECORD", "off");
+    std::env::set_var("ONEVCS_LOCK_TIMEOUT_SECONDS", "60");
+    std::env::set_var("ONEVCS_CHECKS_POLL_SECONDS", "0.02");
+    std::env::set_var("ONEVCS_CHECKS_TIMEOUT_SECONDS", "20");
+    std::env::set_var("ONEVCS_GH", world.path("bin/gh"));
+    std::env::set_var("ONEVCS_FAKE_GH_STATE", world.path("gh-state"));
+}
+
+/// Configure this host's rules the way an operator does: the conventional file
+/// under the state root, which needs no edit to the document `onevcs` maintains
+/// for itself.
+pub fn configure_rules(world: &World, body: impl AsRef<str>) {
+    std::fs::create_dir_all(world.home()).expect("a state root");
+    std::fs::write(world.home().join("rules.yml"), body.as_ref()).expect("a rules file");
 }

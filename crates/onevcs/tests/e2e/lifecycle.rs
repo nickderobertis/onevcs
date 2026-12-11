@@ -26,116 +26,7 @@ use crate::registry::configure_rules;
 use crate::support::{documented_closing_landing, documented_default_prefix, documented_trailer};
 use crate::world::{token_of, worktree_of, World};
 
-/// A registered repository: its origin, its checkout, and the policy it publishes
-/// under.
-pub struct Fixture {
-    pub world: World,
-    pub origin: PathBuf,
-    pub checkout: PathBuf,
-}
-
-impl Fixture {
-    /// A registered local repository whose rules file is `default_policy`.
-    ///
-    /// Version 1, which is what every rules file written before the trailer prefix
-    /// existed declares — so the whole suite below is also the assertion that those
-    /// files still work.
-    pub fn local(default_policy: &str) -> Self {
-        Self::with_rules(&format!(
-            "version: 1\nrules: []\ndefault: {default_policy}\n"
-        ))
-    }
-
-    /// The same at the version that configures a provenance trailer prefix.
-    pub fn with_trailer_prefix(default_policy: &str, prefix: &str) -> Self {
-        Self::with_rules(&format!(
-            "version: 2\ntrailer_prefix: {prefix}\nrules: []\ndefault: {default_policy}\n"
-        ))
-    }
-
-    /// A registered repository whose origin GitHub hosts as `slug`, ruled
-    /// `default_policy` — so a bare `#N` in its commits names one of `slug`'s issues — on
-    /// the substituted host, which answers the visibility every publication asks.
-    pub fn on_github(default_policy: &str, slug: &str) -> Self {
-        let world = World::new();
-        let origin = world.bare_origin("project");
-        let checkout = world.clone_of(&origin, "project");
-        world
-            .onevcs()
-            .args([
-                "register",
-                &checkout.to_string_lossy(),
-                "--origin",
-                &format!("https://github.com/{slug}.git"),
-            ])
-            .assert()
-            .success();
-        world.install_fake_host(&origin);
-        world.host_visibility(slug, "private");
-        configure_rules(
-            &world,
-            format!("version: 1\nrules: []\ndefault: {default_policy}\n"),
-        );
-        Self {
-            world,
-            origin,
-            checkout,
-        }
-    }
-
-    fn with_rules(rules: &str) -> Self {
-        let world = World::new();
-        let origin = world.bare_origin("project");
-        let checkout = world.clone_of(&origin, "project");
-        world
-            .onevcs()
-            .args(["register", &checkout.to_string_lossy()])
-            .assert()
-            .success();
-        configure_rules(&world, rules);
-        Self {
-            world,
-            origin,
-            checkout,
-        }
-    }
-
-    /// Open a session and return its token and worktree.
-    pub fn open(&self, extra: &[&str]) -> (String, PathBuf) {
-        let mut command = self.world.onevcs();
-        command.args(["session", "open", "project"]).args(extra);
-        let assert = command.assert().success();
-        let stdout = assert.get_output().stdout.clone();
-        (token_of(&stdout), worktree_of(&stdout))
-    }
-
-    /// Give the repository its own verifier: a `pre-push` hook running `body`.
-    ///
-    /// The merge path is what verifies a local-first publication — git runs this
-    /// hook at the publishing push, in the tree that push is publishing — so a
-    /// journey that needs a verifier which *refuses*, or one that writes something
-    /// the run then has to account for, says so here. Installed on the execution
-    /// checkout, which is where an operator's hooks live; `git::carry_hooks` is what
-    /// gets them into the clone a session publishes from.
-    pub fn verified_by(&self, body: &str) -> PathBuf {
-        self.world.install_pre_push(&self.checkout, body)
-    }
-
-    /// What the origin's `main` branch now holds.
-    pub fn origin_log(&self) -> Vec<String> {
-        self.world
-            .git(&self.origin, &["log", "--format=%s", "main"])
-            .lines()
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-/// A rules default that publishes locally, which is verified by the repository's
-/// own `pre-push` hook at the publishing push and by nothing else.
-pub fn local_direct() -> String {
-    "{publication: local-direct, approvals: none}".to_owned()
-}
+pub use crate::world::{local_direct, working_in, Fixture};
 
 fn commit_and_push_tracked_hook(fixture: &Fixture, directory: &str, name: &str, body: &str) {
     let hooks = fixture.checkout.join(directory);
@@ -1689,20 +1580,6 @@ fn a_session_holding_nothing_but_its_own_branch_closes_exactly_as_it_did_before(
     let closed = fixture.world.events_of(&token, "session-closed");
     assert_eq!(closed.len(), 1);
     assert_eq!(closed[0]["payload"]["branch"], "feature/ordinary");
-}
-
-/// A real process whose working directory is `where`, which is the whole of what
-/// makes one a holder of a session.
-///
-/// Started by the journey so that the journey owns its pid: everything below stops
-/// exactly the process it started, by the number the OS handed back, and signals
-/// nothing it merely recognises.
-pub fn working_in(directory: &std::path::Path) -> std::process::Child {
-    std::process::Command::new("sleep")
-        .arg("300")
-        .current_dir(directory)
-        .spawn()
-        .expect("a process that works inside a directory")
 }
 
 /// A process working inside a directory whose own parent has already gone.

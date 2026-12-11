@@ -30,10 +30,12 @@
 //! working directory is read again immediately before each signal, so a pid that
 //! exited between the search and the act cannot be signalled as whatever reused it.
 //!
-//! Windows answers nothing here: it exposes no supported way to ask which process
-//! holds a directory. It does not need one to be safe — a removal there fails while a
-//! process holds the tree, which the sweep reports as the failure it is — and this
-//! crate's own journeys run on Unix, where both answers below are real.
+//! All three hosts answer the same question the same way — the working directory a
+//! process resolves relative paths against — each out of its own process table:
+//! `/proc` on Linux, `proc_pidinfo` on macOS, and on Windows the process's own
+//! parameters block, which is where every Windows tool that names a process's
+//! directory reads it. A process that merely holds a file open inside the tree is not
+//! a holder on any of them.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -84,7 +86,7 @@ struct ParentPid(u32);
 /// Made only where a host answers a parent at all — which is every host with a process
 /// table, and any test build, where the fixtures below drive one host's reading from
 /// another.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 impl ParentPid {
     fn new(raw: u32) -> Option<Self> {
         (raw > 0).then_some(ParentPid(raw))
@@ -212,9 +214,11 @@ impl fmt::Display for Holder {
         // them are unbuildable as a journey on either platform this suite runs on: a
         // holder is by construction a process whose working directory `holding` read a
         // moment earlier, and a host that answered that answers the rest of the same
-        // process table entry. What reaches them is the Windows build, which reads no
-        // process table at all and whose journeys `tests/e2e/world.rs` does not exist
-        // for, and a host that declined between the two reads. The unit test below
+        // process table entry. What reaches them is a host that declined between the
+        // two reads, and on Windows the state, which that host has no answer for —
+        // `sealed_prepare_and_close_refuse_unfinished_merges_wrong_branches_and_occupants`
+        // holds the Windows refusal to `state unanswered` on the `cross` job. The unit
+        // test below
         // holds them for that reason, and it holds the thing that matters: that an
         // absent parent does not read as `parent pid 0` and an absent start does not
         // read as a process that began this second.
@@ -266,6 +270,7 @@ impl Look {
 
     /// Whether [`holding`] would name anybody inside `run_root`, as of this look.
     pub(crate) fn anybody_in(&self, run_root: &Path) -> bool {
+        let run_root = comparable(run_root);
         self.0
             .get_or_init(|| {
                 let ours = ancestry();
@@ -277,7 +282,7 @@ impl Look {
                     .collect()
             })
             .iter()
-            .any(|cwd| cwd.starts_with(run_root))
+            .any(|cwd| cwd.starts_with(&run_root))
     }
 }
 
@@ -286,13 +291,14 @@ impl Look {
 /// The answer is what it can *show*: a process this user may not ask about is not
 /// one it could signal either, and it is left out rather than guessed at.
 pub fn holding(run_root: &Path) -> Vec<Holder> {
+    let run_root = comparable(run_root);
     let ours = ancestry();
     let mut found: Vec<Holder> = live_pids()
         .into_iter()
         .filter(|pid| !ours.contains(pid))
         .filter_map(Pid::new)
         .filter_map(|pid| working_dir(pid).map(|cwd| (pid, cwd)))
-        .filter(|(_, cwd)| cwd.starts_with(run_root))
+        .filter(|(_, cwd)| cwd.starts_with(&run_root))
         // Asked of the holders alone, rather than of every process on the host: this
         // is a second read per process, and the answer is only ever reported about
         // one that turned out to be working inside the run root.
@@ -374,7 +380,7 @@ pub fn stop(holders: &[Holder], run_root: &Path) -> Vec<Outcome> {
 /// directory has moved out of the run root is no longer holding it — either way
 /// there is nothing here left to stop.
 fn still_holding(holder: &Holder, run_root: &Path) -> bool {
-    working_dir(holder.pid).is_some_and(|cwd| cwd.starts_with(run_root))
+    working_dir(holder.pid).is_some_and(|cwd| cwd.starts_with(comparable(run_root)))
 }
 
 /// This process and everything it descends from.
@@ -712,7 +718,7 @@ fn macos_vitals(parent: u32, status: u32, started: u64) -> Vitals {
 /// A start later than now is unanswered rather than nothing-at-all: a clock that has
 /// been set backwards since the process began is the ordinary way that happens, and
 /// "running for 0 second(s)" would name a process that had just started.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 fn running_since_epoch(started: u64) -> Option<Duration> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -738,43 +744,402 @@ fn signal_to(pid: Pid, signal: Signal) {
     }
 }
 
+/// Every process this host is running right now, each beside the parent it names.
+///
+/// One snapshot of the process table, which is the one way Windows lists processes.
+/// The parent it names is the pid that created the process *as it was then*: Windows
+/// neither reparents an orphan nor keeps a pid from being reused, so a parent read
+/// here is a number to be checked before it is believed — which [`parent_of`] does.
+#[cfg(windows)]
+fn process_table() -> Vec<(u32, u32)> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    // SAFETY: a snapshot of every process on the system, borrowing nothing; the handle
+    // is owned and closed by `Owned`.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    // llmlint: ignore-block[changed_behavior_has_e2e] a process table Windows would not
+    // snapshot is the kernel refusing, not an input any interface here takes. It answers
+    // what a Linux `/proc` that cannot be listed answers: nothing is named.
+    if snapshot == INVALID_HANDLE_VALUE {
+        return Vec::new();
+    }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+    let snapshot = windows::Owned(snapshot);
+    // SAFETY: zeroed is a valid value of this plain-integer structure, and `dwSize` is
+    // set to its size as the walk requires.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut table = Vec::new();
+    // SAFETY: the live snapshot, and an entry sized for it.
+    let mut more = unsafe { Process32FirstW(snapshot.0, &raw mut entry) } != 0;
+    while more {
+        table.push((entry.th32ProcessID, entry.th32ParentProcessID));
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.0, &raw mut entry) } != 0;
+    }
+    table
+}
+
+#[cfg(windows)]
+fn live_pids() -> Vec<u32> {
+    process_table().into_iter().map(|(pid, _)| pid).collect()
+}
+
+/// Where one process is working, read out of its own memory.
+///
+/// Windows offers no call that answers this, and what every tool that does answer it
+/// reads is the process's own parameters block: its `CurrentDirectory` is the
+/// directory the process resolves relative paths against, which is exactly what
+/// `/proc/<pid>/cwd` and macOS's `pvi_cdir` are. A process this user may not open for
+/// reading is not answered — the same answer Linux gives about a process it may not
+/// ask about — and neither is one that exits while it is read.
+///
+/// The answer is spelled the way [`comparable`] spells a run root, because the block
+/// holds the spelling the process was handed — a short `RUNNER~1` name, a trailing
+/// separator, any case — and a holder must not go unnamed for being spelled differently
+/// from the record that names its run root.
+#[cfg(windows)]
+fn working_dir(pid: Pid) -> Option<PathBuf> {
+    let raw = windows::current_directory(pid.number())?;
+    Some(comparable(&raw))
+}
+
+/// The process that started this one, where that process is still the one that did.
+///
+/// A parent pid Windows reports may since have been reused by an unrelated process, so
+/// it is believed only for a process that was created no later than its child. One
+/// whose creation either process will not answer is not believed: [`ancestry`] then
+/// stops where it is, which protects fewer processes, never more, and a refusal reads
+/// the parent as unanswered rather than naming somebody else.
+#[cfg(windows)]
+fn parent_of(pid: u32) -> Option<u32> {
+    let (_, parent) = process_table()
+        .into_iter()
+        .find(|(listed, _)| *listed == pid)?;
+    let born = windows::created(pid)?;
+    (windows::created(parent)? <= born).then_some(parent)
+}
+
+/// Windows names a parent and a start, and no state this crate has a word for — its
+/// processes are not in one, only their threads are — so the state is unanswered.
+#[cfg(windows)]
+fn vitals(pid: Pid) -> Vitals {
+    Vitals {
+        parent: parent_of(pid.number()).and_then(ParentPid::new),
+        state: None,
+        running_for: windows::created(pid.number())
+            .and_then(windows::unix_seconds)
+            .and_then(running_since_epoch),
+    }
+}
+
+/// A run root as this host's process table spells a working directory.
+///
+/// Both sides of every comparison go through it on Windows, where one directory has
+/// several spellings — the verbatim `\\?\` namespace `canonicalize` answers in, a
+/// short 8.3 name, a case the filesystem does not distinguish — and `starts_with`
+/// compares spellings. A path that cannot be resolved is compared as it stands.
+#[cfg(windows)]
+fn comparable(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Linux and macOS answer a working directory already resolved, which is the spelling a
+/// run root is recorded in, so the comparison is the one it always was.
+#[cfg(not(windows))]
+fn comparable(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// What only Windows needs in order to read another process: owned handles, and the
+/// layout of the memory a working directory is read out of.
+#[cfg(windows)]
+mod windows {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
+    use std::path::PathBuf;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_QUERY_INFORMATION,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+    };
+
+    /// A handle this module opened, closed exactly once.
+    pub(super) struct Owned(pub(super) HANDLE);
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: a handle this value owns, closed once.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
+    fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> Option<Owned> {
+        // SAFETY: asks for a handle to a numeric pid and borrows nothing.
+        let handle = unsafe { OpenProcess(access, 0, pid) };
+        (!handle.is_null()).then_some(Owned(handle))
+    }
+
+    /// When the process was created, in Windows' own 100ns ticks since 1601.
+    pub(super) fn created(pid: u32) -> Option<u64> {
+        let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
+        let mut created = FILETIME::default();
+        let mut exited = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: an open handle, and four writable values that outlive the call.
+        let answered = unsafe {
+            GetProcessTimes(
+                process.0,
+                &raw mut created,
+                &raw mut exited,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        } != 0;
+        let ticks = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+        (answered && ticks > 0).then_some(ticks)
+    }
+
+    /// Windows' ticks as seconds since the Unix epoch, which is what the refusal's
+    /// running time is measured from on every host. A moment before 1970 is not one a
+    /// running process was created at, so it is unanswered.
+    pub(super) fn unix_seconds(ticks: u64) -> Option<u64> {
+        const TICKS_PER_SECOND: u64 = 10_000_000;
+        const SECONDS_FROM_1601_TO_1970: u64 = 11_644_473_600;
+        (ticks / TICKS_PER_SECOND).checked_sub(SECONDS_FROM_1601_TO_1970)
+    }
+
+    /// `PROCESS_BASIC_INFORMATION`, of which only the environment block's address is
+    /// read. Spelled here rather than taken from `windows-sys`, whose declaration of it
+    /// and of the block it points at needs a feature for nothing but this.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct BasicInformation {
+        exit_status: i32,
+        environment_block: usize,
+        affinity_mask: usize,
+        base_priority: i32,
+        unique_process_id: usize,
+        inherited_from_unique_process_id: usize,
+    }
+
+    /// The head of `RTL_USER_PROCESS_PARAMETERS`, up to and including the
+    /// `CurrentDirectory.DosPath` string, at this build's own pointer width.
+    ///
+    /// Microsoft documents the structure only as reserved fields around
+    /// `ImagePathName`, so the layout is the one every reader of another process's
+    /// directory takes — `CurrentDirectory` at `0x38` on a 64-bit host and `0x24` on a
+    /// 32-bit one — and what holds it to that is the arithmetic below, checked by the
+    /// compiler, and the occupancy journey in `tests/e2e/sealed.rs`, which reads a real
+    /// process's directory through it on the `cross` job's Windows runner.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct ParametersHead {
+        maximum_length: u32,
+        length: u32,
+        flags: u32,
+        debug_flags: u32,
+        console_handle: usize,
+        console_flags: u32,
+        standard_input: usize,
+        standard_output: usize,
+        standard_error: usize,
+        current_directory: Text<usize>,
+    }
+
+    const _: () = assert!(
+        std::mem::offset_of!(ParametersHead, current_directory)
+            == if cfg!(target_pointer_width = "64") {
+                0x38
+            } else {
+                0x24
+            }
+    );
+
+    /// A `UNICODE_STRING`: a length in bytes and where the UTF-16 is, at the pointer
+    /// width of the process it was read out of.
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Text<Pointer> {
+        length: u16,
+        maximum_length: u16,
+        buffer: Pointer,
+    }
+
+    /// The environment block's `ProcessParameters` pointer sits after two bytes, a
+    /// flag, a byte, two pointers and the loader's pointer — the fifth pointer-sized
+    /// slot on either width.
+    const PARAMETERS_IN_BLOCK: usize = 4 * std::mem::size_of::<usize>();
+
+    /// The same two offsets in a 32-bit process, read by a 64-bit build.
+    #[cfg(target_pointer_width = "64")]
+    const PARAMETERS_IN_BLOCK_32: usize = 0x10;
+    #[cfg(target_pointer_width = "64")]
+    const DIRECTORY_IN_PARAMETERS_32: usize = 0x24;
+
+    /// The longest path Windows can name, in UTF-16 units — a bound on what is read
+    /// out of another process's memory on the strength of a length it wrote there.
+    const LONGEST_PATH: usize = 32_767;
+
+    /// Read one value of plain integers out of the process's memory, whole or not at all.
+    fn read<T: Copy>(process: &Owned, at: usize) -> Option<T> {
+        use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+
+        let mut value = std::mem::MaybeUninit::<T>::zeroed();
+        let mut read = 0usize;
+        // SAFETY: `value` is writable for exactly `size_of::<T>()` bytes and outlives
+        // the call; the address is the other process's and is only ever read there.
+        let answered = unsafe {
+            ReadProcessMemory(
+                process.0,
+                at as *const c_void,
+                value.as_mut_ptr().cast(),
+                std::mem::size_of::<T>(),
+                &raw mut read,
+            )
+        } != 0;
+        // SAFETY: every `T` read here is made of integers alone, and the call above
+        // filled every byte of it — which is what the length it answered says.
+        (answered && read == std::mem::size_of::<T>()).then(|| unsafe { value.assume_init() })
+    }
+
+    /// The UTF-16 a `UNICODE_STRING` names, as a path.
+    fn text(process: &Owned, length: u16, at: usize) -> Option<PathBuf> {
+        let units = usize::from(length) / 2;
+        if units == 0 || units > LONGEST_PATH || at == 0 {
+            return None;
+        }
+        let mut buffer = vec![0u16; units];
+        let mut read = 0usize;
+        // SAFETY: `buffer` is writable for exactly `units * 2` bytes and outlives the
+        // call; a short read is refused below rather than read.
+        let answered = unsafe {
+            windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory(
+                process.0,
+                at as *const c_void,
+                buffer.as_mut_ptr().cast(),
+                units * 2,
+                &raw mut read,
+            )
+        } != 0;
+        (answered && read == units * 2)
+            .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buffer)))
+    }
+
+    /// Ask the process for one class of its information, sized as `T`.
+    fn query<T: Copy>(process: &Owned, class: i32) -> Option<T> {
+        use windows_sys::Wdk::System::Threading::NtQueryInformationProcess;
+
+        let size = u32::try_from(std::mem::size_of::<T>()).ok()?;
+        let mut value = std::mem::MaybeUninit::<T>::zeroed();
+        let mut written = 0u32;
+        // SAFETY: `value` is writable for exactly `size` bytes and outlives the call.
+        let status = unsafe {
+            NtQueryInformationProcess(
+                process.0,
+                class,
+                value.as_mut_ptr().cast(),
+                size,
+                &raw mut written,
+            )
+        };
+        // SAFETY: an `NTSTATUS` of zero or above is success, and the call filled the
+        // whole of the integers-only `T` it was handed — the length it wrote says so.
+        (status >= 0 && written == size).then(|| unsafe { value.assume_init() })
+    }
+
+    /// The directory a process is working in, as it holds it.
+    pub(super) fn current_directory(pid: u32) -> Option<PathBuf> {
+        use windows_sys::Wdk::System::Threading::ProcessBasicInformation;
+
+        let process = open(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+        #[cfg(target_pointer_width = "64")]
+        if let Some(block) = wow64_block(&process) {
+            let parameters: u32 = read(&process, block + PARAMETERS_IN_BLOCK_32)?;
+            let directory: Text<u32> = read(
+                &process,
+                usize::try_from(parameters).ok()? + DIRECTORY_IN_PARAMETERS_32,
+            )?;
+            return text(
+                &process,
+                directory.length,
+                usize::try_from(directory.buffer).ok()?,
+            );
+        }
+        let basic: BasicInformation = query(&process, ProcessBasicInformation)?;
+        let parameters: usize = read(&process, basic.environment_block + PARAMETERS_IN_BLOCK)?;
+        let head: ParametersHead = read(&process, parameters)?;
+        text(
+            &process,
+            head.current_directory.length,
+            head.current_directory.buffer,
+        )
+    }
+
+    /// Where a 32-bit process keeps its own environment block, if this is one.
+    ///
+    /// A 32-bit process on a 64-bit host keeps the directory it works in in its own
+    /// 32-bit block, and the native block beside it is not kept current — so reading the
+    /// native one would name the directory it started in.
+    // llmlint: ignore-block[changed_behavior_has_e2e] a 32-bit process is not one this
+    // suite can start on the hosted runner without shipping a 32-bit toolchain to build
+    // it, which would cost more than the reading it proves; the layout is held by the
+    // compile-time offsets above and is the same arithmetic as the native read a
+    // journey does drive.
+    #[cfg(target_pointer_width = "64")]
+    fn wow64_block(process: &Owned) -> Option<usize> {
+        use windows_sys::Wdk::System::Threading::ProcessWow64Information;
+
+        query::<usize>(process, ProcessWow64Information).filter(|block| *block != 0)
+    }
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+}
+
 /// What this crate answers on a host it has no supported way to ask: nothing, and it
 /// signals nothing. Claiming a process holds a run root, or ending one, on the
 /// strength of a question this host never answered is the one thing worse than
 /// leaving the directory where it is.
-// llmlint: ignore-block[changed_behavior_has_e2e] `x86_64-pc-windows-msvc` is the one
-// released target that compiles these four, and no journey can reach them there.
-// Nothing outside the crate can: `processes` is private and `docs/contract.md` fixes
-// the public surface, so publishing it in order to reach it is the change the contract
-// forbids. Nothing inside it can either: their only caller is `sweep`, and every
-// fixture that builds a run root for it hangs off `tests/e2e/world.rs`, which is
-// `#![cfg(unix)]` because the `gh` it substitutes and the hooks it installs are POSIX
-// shell — so on the platform these serve, the suite that would drive them does not
-// exist. What they answer is what Windows is safe with anyway: a directory a live
-// process holds open refuses to be unlinked there, and a run root the sweep could not
-// empty is retained and reported rather than half-emptied, which
-// `what_this_host_may_not_read_or_remove_is_reported_rather_than_failing_the_sweep`
-// covers on the platform it can be built on.
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+// llmlint: ignore-block[changed_behavior_has_e2e] no released target compiles these:
+// Linux and macOS read their process tables above and Windows reads its own, so they
+// are what a build for any other host answers, and no host this suite runs on can
+// reach them.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn live_pids() -> Vec<u32> {
     Vec::new()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn working_dir(_pid: Pid) -> Option<PathBuf> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn parent_of(_pid: u32) -> Option<u32> {
     None
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn vitals(_pid: Pid) -> Vitals {
     Vitals::default()
 }
+// llmlint: ignore-end[changed_behavior_has_e2e]
 
+/// Windows offers no signal to send, and stopping a process this crate did not start
+/// is the sweep's to answer there; until it does, a holder is reported rather than
+/// ended, and its run root is retained rather than half-emptied.
+// llmlint: ignore-block[changed_behavior_has_e2e] what a Windows sweep does with a
+// holder it cannot signal is that it keeps the run root and names the holder, the same
+// answer `stop` gives any holder that will not go; no Windows journey drives a sweep,
+// because the sweep's fixtures hang off journeys that are Unix-only for reasons of
+// their own.
 #[cfg(not(unix))]
 fn signal_to(_pid: Pid, _signal: Signal) {}
 // llmlint: ignore-end[changed_behavior_has_e2e]
@@ -815,7 +1180,7 @@ mod tests {
     /// answers a live process's parent, state and start, and a holder is by
     /// construction a process whose working directory one of them answered a moment
     /// ago. What it holds is the fallback — on a host that declines one of the three,
-    /// or on the Windows build that answers none of them, an absent parent must not
+    /// as Windows declines a state, an absent parent must not
     /// read as `parent pid 0` and an absent start must not read as a process that
     /// began this second. Those are the two readings an operator would act on, and
     /// both are the opposite of what happened.

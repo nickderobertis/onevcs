@@ -1428,13 +1428,7 @@ pub fn write_registry(world: &World, value: &serde_json::Value) {
     .expect("a registry");
 }
 
-/// Configure this host's rules the way an operator does: the conventional file
-/// under the state root, which needs no edit to the document `onevcs` maintains
-/// for itself.
-pub fn configure_rules(world: &World, body: impl AsRef<str>) {
-    std::fs::create_dir_all(world.home()).expect("a state root");
-    std::fs::write(world.home().join("rules.yml"), body.as_ref()).expect("a rules file");
-}
+pub use crate::world::configure_rules;
 
 /// Point the registry at a rules file somewhere else, which is the other way a
 /// host names one.

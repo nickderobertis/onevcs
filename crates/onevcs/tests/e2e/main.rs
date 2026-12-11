@@ -466,16 +466,25 @@ mod valueless_config;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod verdicts;
-#[cfg(unix)]
+// Every platform, for `sealed`'s sake: its journeys run on Windows over the same
+// world as everywhere else. Everything else built on it is Unix-only, so on Windows
+// most of it has no caller.
+#[cfg_attr(
+    windows,
+    allow(
+        dead_code,
+        reason = "only `sealed` reaches this fixture on Windows; its other callers are Unix-only"
+    )
+)]
 mod world;
 
 // Linux loader interposition observes the real lock open without timing.
 #[cfg(target_os = "linux")]
 mod checkout_reads;
 
-// Unix fixture uses real git and a bare origin; only the remote host API is a
-// subprocess double, since gate is offline and credential-free.
-#[cfg(unix)]
+// Every platform, so the Windows `cross` job proves sealed release, close, occupancy
+// and record validation there too. Real git and a bare origin; only the remote host API
+// is a subprocess double, since gate is offline and credential-free.
 mod sealed;
 // Unix only: retirement passes through the same substituted `gh` as `host.rs`, over
 // real origins, sessions, registry and streams. Its own header carries the reason in
