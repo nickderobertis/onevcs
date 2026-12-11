@@ -158,6 +158,9 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             BoundaryCommand::Schema(args) => boundary_schema(args),
         },
         Command::Export(args) => export(args, providers),
+        Command::Usage { command } => match command {
+            crate::cli::UsageCommand::Report(args) => crate::usage_mock::report(args.by.as_deref()),
+        },
         Command::Host { command } => match command {
             HostCommand::ReleaseChanges(args) => host_release_changes(args),
             HostCommand::ChangeChecks(args) => host_change_checks(args),

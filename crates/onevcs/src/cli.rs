@@ -128,6 +128,29 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// SPIKE (github-usage-profiling-2026-12-11/spike-visual): a hard-coded mock of the
+    /// proposed GitHub usage report, over fixture data, for screenshots only.
+    #[command(hide = true)]
+    Usage {
+        /// Which usage question.
+        #[command(subcommand)]
+        command: UsageCommand,
+    },
+}
+
+/// SPIKE: the mock `onevcs usage` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum UsageCommand {
+    /// Where the account's quota went in one window (mock output over fixture data).
+    Report(UsageReportArgs),
+}
+
+/// SPIKE: arguments for the mock `onevcs usage report`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct UsageReportArgs {
+    /// Group the window's calls by one record key, such as `label:onepipeline.run_id`.
+    #[arg(long, value_name = "KEY")]
+    pub by: Option<String>,
 }
 
 /// The `onevcs host` subcommands.
