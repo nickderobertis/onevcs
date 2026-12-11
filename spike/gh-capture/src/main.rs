@@ -71,22 +71,24 @@ struct Req {
     unanswered: bool,
 }
 
-#[derive(PartialEq)]
-enum ReqPhase {
-    Headers,
-    Body,
-}
-
-/// gh (through httpretty) writes each request part — `* Request at`, `* Request to`, the
-/// `> ` headers, a blank line, and the body with a closing blank line when there is one —
-/// and each response part — `< HTTP/…`, the `< ` headers, the body, `* Request took …` —
-/// as single units, but concurrent requests interleave those units, and nothing in a
-/// response part names its request.
+/// gh (through httpretty) logs each request as `* Request at`, `* Request to`, `> ` request
+/// line and headers, a blank line, the request body if any, then `< HTTP/…`, the `< `
+/// headers, the response body, and `* Request took …` — even when the request fails in
+/// transport (a `* <error>` line comes before `took`). Concurrent requests (`gh pr checks`
+/// sends three at once) interleave those lines one by one, and nothing in a response line
+/// names its request. So:
+///
+/// - **Separation** counts requests in flight (`Request at` minus `Request took`): every line
+///   while one is in flight is gh's debug output, every other line is gh's own stderr.
+/// - **Attribution** is exact while one request is in flight at a time; for a burst of
+///   overlapping requests the count and the multiset of statuses and rate-limit readings are
+///   exact, but which response belongs to which request is a guess, flagged `ambiguous`.
 struct Parser {
     mode: CallerDebug,
-    req: Option<(Req, ReqPhase)>,
-    resp: Option<Req>,
-    outstanding: Vec<Req>,
+    /// Indices into `records` of requests in flight, oldest first.
+    open: Vec<usize>,
+    /// The record the latest `< HTTP/` line was given to.
+    resp: Option<usize>,
     records: Vec<Req>,
     debug_lines: u64,
 }
@@ -168,53 +170,21 @@ impl Parser {
         }
     }
 
-    fn in_part(&self) -> bool {
-        self.req.is_some() || self.resp.is_some()
+    fn in_flight(&self) -> bool {
+        !self.open.is_empty()
     }
 
-    fn end_req_part(&mut self) {
-        if let Some((req, _)) = self.req.take() {
-            self.outstanding.push(req);
-        }
+    fn first_open(&self, f: impl Fn(&Req) -> bool) -> Option<usize> {
+        self.open.iter().copied().find(|&i| f(&self.records[i]))
     }
 
-    fn finish_response(&mut self) {
-        let Some(resp) = self.resp.take() else { return };
-        let graphql = resp.resource.as_deref() == Some("graphql");
-        let ambiguous = self.outstanding.len() > 1;
-        let idx = self
-            .outstanding
-            .iter()
-            .position(|r| (r.path == "/graphql") == graphql)
-            .unwrap_or(0);
-        let mut req = if self.outstanding.is_empty() {
-            Req { note: Some("response with no request part".into()), ..Req::default() }
-        } else {
-            self.outstanding.remove(idx)
-        };
-        req.status = resp.status;
-        req.resource = resp.resource;
-        req.limit = resp.limit;
-        req.remaining = resp.remaining;
-        req.used = resp.used;
-        req.reset = resp.reset;
-        req.request_id = resp.request_id;
-        req.took_ms = resp.took_ms;
-        req.ambiguous = ambiguous;
-        if resp.note.is_some() {
-            req.note = resp.note;
-        }
-        self.records.push(req);
+    fn last_open(&self, f: impl Fn(&Req) -> bool) -> Option<usize> {
+        self.open.iter().rev().copied().find(|&i| f(&self.records[i]))
     }
 
     fn finish(&mut self) {
-        self.end_req_part();
-        if self.resp.is_some() {
-            self.finish_response();
-        }
-        for mut r in self.outstanding.drain(..) {
-            r.unanswered = true;
-            self.records.push(r);
+        for i in self.open.drain(..) {
+            self.records[i].unanswered = true;
         }
     }
 
@@ -223,91 +193,83 @@ impl Parser {
         let text = String::from_utf8_lossy(raw);
         let line = text.trim_end_matches(['\n', '\r']);
 
-        if let Some(resp) = self.resp.as_mut() {
+        if raw.starts_with(START) {
             self.debug_lines += 1;
-            if let Some(rest) = line.strip_prefix("* Request took ") {
-                resp.took_ms = go_duration_ms(rest);
-                self.finish_response();
-            } else if let Some(rest) = line.strip_prefix("< ") {
-                if let Some((k, v)) = rest.split_once(": ") {
+            let ambiguous = self.in_flight();
+            if ambiguous {
+                for &i in &self.open {
+                    self.records[i].ambiguous = true;
+                }
+            }
+            self.records.push(Req { at: line[START.len()..].to_string(), ambiguous, ..Req::default() });
+            self.open.push(self.records.len() - 1);
+            return self.relay_debug(raw);
+        }
+        if !self.in_flight() {
+            return true;
+        }
+        self.debug_lines += 1;
+
+        if let Some(rest) = line.strip_prefix("* Request to ") {
+            if let Some(i) = self.last_open(|r| r.url.is_empty()) {
+                self.records[i].url = rest.to_string();
+            }
+        } else if let Some(rest) = line.strip_prefix("* Request took ") {
+            let i = self
+                .resp
+                .filter(|i| self.open.contains(i))
+                .or_else(|| self.first_open(|_| true))
+                .unwrap();
+            self.records[i].took_ms = go_duration_ms(rest);
+            self.open.retain(|&j| j != i);
+            self.resp = None;
+        } else if let Some(rest) = line.strip_prefix("* ") {
+            if let Some(i) = self.first_open(|r| r.status.is_none() && r.note.is_none()) {
+                self.records[i].note = Some(rest.chars().take(120).collect());
+            }
+        } else if let Some(rest) = line.strip_prefix("> ") {
+            let mut words = rest.split(' ');
+            let first = words.next().unwrap_or("");
+            if rest.ends_with(" HTTP/1.1") || rest.ends_with(" HTTP/2.0") {
+                if let Some(i) = self.first_open(|r| r.method.is_empty()) {
+                    self.records[i].method = first.to_string();
+                    self.records[i].path = words.next().unwrap_or("").to_string();
+                }
+            } else if let Some((k, v)) = rest.split_once(": ") {
+                if let Some(i) = self.last_open(|r| !r.method.is_empty() && r.status.is_none()) {
+                    let r = &mut self.records[i];
                     match k.to_ascii_lowercase().as_str() {
-                        "x-ratelimit-resource" => resp.resource = Some(v.to_string()),
-                        "x-ratelimit-limit" => resp.limit = v.parse().ok(),
-                        "x-ratelimit-remaining" => resp.remaining = v.parse().ok(),
-                        "x-ratelimit-used" => resp.used = v.parse().ok(),
-                        "x-ratelimit-reset" => resp.reset = v.parse().ok(),
-                        "x-github-request-id" => resp.request_id = Some(v.to_string()),
+                        "content-length" => r.content_length = v.trim().parse().unwrap_or(0),
+                        "x-gh-cache-ttl" => r.cache_ttl = true,
                         _ => {}
                     }
                 }
-            } else if line.starts_with("* ") && resp.note.is_none() {
-                resp.note = Some(line[2..].chars().take(120).collect());
             }
-            return self.relay_debug(raw);
-        }
-
-        if raw.starts_with(START) {
-            self.end_req_part();
-            let req = Req { at: line[START.len()..].to_string(), ..Req::default() };
-            self.req = Some((req, ReqPhase::Headers));
-            self.debug_lines += 1;
-            return self.relay_debug(raw);
-        }
-        if line.starts_with("< HTTP/") && (self.req.is_some() || !self.outstanding.is_empty()) {
-            self.end_req_part();
-            self.debug_lines += 1;
-            let status = line.split(' ').nth(2).and_then(|s| s.parse().ok());
-            self.resp = Some(Req { status, ..Req::default() });
-            return self.relay_debug(raw);
-        }
-
-        let Some((req, phase)) = self.req.as_mut() else {
-            // Outside every part. A `* ` line while a request awaits its response is
-            // gh's transport error for it; anything else is gh's own stderr.
-            if line.starts_with("* ") && !self.outstanding.is_empty() {
-                self.debug_lines += 1;
-                let r = self.outstanding.last_mut().unwrap();
-                r.note.get_or_insert_with(|| line[2..].chars().take(120).collect());
-                return self.relay_debug(raw);
-            }
-            return true;
-        };
-        self.debug_lines += 1;
-        match phase {
-            ReqPhase::Headers => {
-                if let Some(rest) = line.strip_prefix("* Request to ") {
-                    req.url = rest.to_string();
-                } else if let Some(rest) = line.strip_prefix("> ") {
-                    if req.method.is_empty() {
-                        let mut it = rest.split(' ');
-                        req.method = it.next().unwrap_or("").to_string();
-                        req.path = it.next().unwrap_or("").to_string();
-                    } else if let Some((k, v)) = rest.split_once(": ") {
-                        match k.to_ascii_lowercase().as_str() {
-                            "content-length" => req.content_length = v.trim().parse().unwrap_or(0),
-                            "x-gh-cache-ttl" => req.cache_ttl = true,
-                            _ => {}
-                        }
-                    }
-                } else if line.is_empty() {
-                    if req.content_length > 0 {
-                        *phase = ReqPhase::Body;
-                    } else {
-                        let relay = self.relay_debug(raw);
-                        self.end_req_part();
-                        return relay;
-                    }
+        } else if let Some(rest) = line.strip_prefix("< ") {
+            if rest.starts_with("HTTP/") {
+                if let Some(i) = self.first_open(|r| r.status.is_none()) {
+                    self.records[i].status = rest.split(' ').nth(1).and_then(|s| s.parse().ok());
+                    self.resp = Some(i);
+                }
+            } else if let (Some(i), Some((k, v))) = (self.resp, rest.split_once(": ")) {
+                let r = &mut self.records[i];
+                match k.to_ascii_lowercase().as_str() {
+                    "x-ratelimit-resource" => r.resource = Some(v.to_string()),
+                    "x-ratelimit-limit" => r.limit = v.parse().ok(),
+                    "x-ratelimit-remaining" => r.remaining = v.parse().ok(),
+                    "x-ratelimit-used" => r.used = v.parse().ok(),
+                    "x-ratelimit-reset" => r.reset = v.parse().ok(),
+                    "x-github-request-id" => r.request_id = Some(v.to_string()),
+                    _ => {}
                 }
             }
-            ReqPhase::Body => {
-                if line.is_empty() {
-                    let relay = self.relay_debug(raw);
-                    self.end_req_part();
-                    return relay;
-                }
-                if req.op.is_none() {
-                    req.op = op_name(line);
-                }
+        } else if !line.is_empty() {
+            // A body line. Only a request body (before its response began) can name the
+            // GraphQL operation; a response body could quote any text.
+            if let Some(i) =
+                self.last_open(|r| r.path == "/graphql" && r.op.is_none() && r.status.is_none())
+            {
+                self.records[i].op = op_name(line);
             }
         }
         self.relay_debug(raw)
@@ -420,14 +382,7 @@ fn main() {
     // the caller past gh's own exit by more than the drain grace below.
     let (tx, rx) = mpsc::channel::<Parser>();
     std::thread::spawn(move || {
-        let mut p = Parser {
-            mode,
-            req: None,
-            resp: None,
-            outstanding: Vec::new(),
-            records: Vec::new(),
-            debug_lines: 0,
-        };
+        let mut p = Parser { mode, open: Vec::new(), resp: None, records: Vec::new(), debug_lines: 0 };
         let mut out = std::io::stderr().lock();
         let mut buf = vec![0u8; 64 * 1024];
         let mut pending: Vec<u8> = Vec::new();
@@ -452,12 +407,7 @@ fn main() {
             // A partial line outside a debug block that cannot become one (a prompt) is
             // relayed at once rather than held for a newline that may never come.
             let could_open = |pre: &[u8]| pre.starts_with(&pending[..pending.len().min(pre.len())]);
-            if !p.in_part()
-                && !pending.is_empty()
-                && !could_open(START)
-                && !could_open(b"< HTTP/")
-                && !(pending.starts_with(b"* ") && !p.outstanding.is_empty())
-            {
+            if !p.in_flight() && !pending.is_empty() && !could_open(START) {
                 let _ = out.write_all(&pending);
                 pending.clear();
             }
