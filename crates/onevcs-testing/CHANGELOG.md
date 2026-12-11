@@ -7,6 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.4](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.3...onevcs-testing-v0.23.4) - 2026-12-11
+
+### Added
+
+- *(session)* [**breaking**] open sealed sessions under a caller's root and hand their branch back only on release ([#753](https://github.com/nickderobertis/onevcs/pull/753))
+- *(session)* [**breaking**] reopen a session where an earlier one worked, and close a change request deleting its branch ([#728](https://github.com/nickderobertis/onevcs/pull/728))
+- [**breaking**] answer host-wide recovery reads in under a second, never overflowing git's argument list ([#652](https://github.com/nickderobertis/onevcs/pull/652))
+- *(change)* upsert keyed standing comments without a session ([#620](https://github.com/nickderobertis/onevcs/pull/620))
+- *(export)* [**breaking**] carry every file across an export, binary and Git LFS included ([#608](https://github.com/nickderobertis/onevcs/pull/608))
+- record failing optional checks as attention, follow late checks and read release holdups ([#598](https://github.com/nickderobertis/onevcs/pull/598))
+- [**breaking**] expose invocation-scoped landing events and significance ([#403](https://github.com/nickderobertis/onevcs/pull/403))
+- *(publish)* keep watching a draft while work on its head still runs, before and after an early lift ([#374](https://github.com/nickderobertis/onevcs/pull/374))
+- *(session)* [**breaking**] merge a moved base on conflict and arm timed-out changes ([#372](https://github.com/nickderobertis/onevcs/pull/372))
+- *(change)* read where change requests stand and retarget one to another base ([#364](https://github.com/nickderobertis/onevcs/pull/364))
+- *(change)* read a change request's review comments and reply in their threads ([#360](https://github.com/nickderobertis/onevcs/pull/360))
+- implement visibility, neutral exports and publication checks ([#347](https://github.com/nickderobertis/onevcs/pull/347))
+- *(recoverable)* answer decision reads cheaply and retain preserved session labels ([#332](https://github.com/nickderobertis/onevcs/pull/332))
+- *(events)* record each gate run and each landing time a publication makes ([#313](https://github.com/nickderobertis/onevcs/pull/313))
+- *(publish-branch)* [**breaking**] hold a branch for the whole of its out-of-band publication ([#292](https://github.com/nickderobertis/onevcs/pull/292))
+- *(publish)* [**breaking**] end the merge watch on a known conflict or a cancel ([#284](https://github.com/nickderobertis/onevcs/pull/284))
+- *(session)* [**breaking**] leave a continued branch's conflicting merge for the worker to resolve ([#269](https://github.com/nickderobertis/onevcs/pull/269))
+- *(publish)* [**breaking**] open every change request as a draft and lift or keep it by policy once its checks settle ([#259](https://github.com/nickderobertis/onevcs/pull/259))
+- *(branches)* retire branches that provably hold no work, and reclaim superseded ones ([#241](https://github.com/nickderobertis/onevcs/pull/241))
+- *(session)* take a caller's branch name to cut, and a configured prefix for every branch ([#226](https://github.com/nickderobertis/onevcs/pull/226))
+- *(event)* [**breaking**] own the event vocabulary and Phase, off the bus agent crate ([#205](https://github.com/nickderobertis/onevcs/pull/205))
+- *(session)* label session records and filter listings by label or token, and make recoverable cheap ([#190](https://github.com/nickderobertis/onevcs/pull/190))
+- *(preserve)* push an unpublished branch to its origin without publishing it ([#186](https://github.com/nickderobertis/onevcs/pull/186))
+- *(session)* pool warm worktree slots per identity, lazily, returned rather than removed ([#167](https://github.com/nickderobertis/onevcs/pull/167))
+- *(publish)* let a session open its change request as a draft, describe it, and mark it ready ([#138](https://github.com/nickderobertis/onevcs/pull/138))
+- *(identity)* gate and report on the publication policy that is configured ([#136](https://github.com/nickderobertis/onevcs/pull/136))
+- publish a change request as a draft carrying the reason it is not ready ([#119](https://github.com/nickderobertis/onevcs/pull/119))
+- *(events)* correlate release phases and retried sessions ([#80](https://github.com/nickderobertis/onevcs/pull/80))
+- *(rules)* [**breaking**] make the repository's own merge path the only verifier ([#65](https://github.com/nickderobertis/onevcs/pull/65))
+- *(publish)* evidence every publication failure, and watch an auto-merge to its end ([#63](https://github.com/nickderobertis/onevcs/pull/63))
+- *(status)* [**breaking**] decide landing from history, and never resume a landed branch ([#61](https://github.com/nickderobertis/onevcs/pull/61))
+- *(session)* continue a pinned branch that already exists ([#57](https://github.com/nickderobertis/onevcs/pull/57))
+- *(publish)* replay a stacked branch, and lease the push it rewrote ([#43](https://github.com/nickderobertis/onevcs/pull/43))
+- open a change request with the caller's own body ([#40](https://github.com/nickderobertis/onevcs/pull/40))
+- report which live sessions hold a repository identity ([#16](https://github.com/nickderobertis/onevcs/pull/16))
+- serve publish, close, and events through the provider seam ([#11](https://github.com/nickderobertis/onevcs/pull/11))
+- [**breaking**] version the file-backed state and check its bytes in ([#9](https://github.com/nickderobertis/onevcs/pull/9))
+
+### Changed
+
+- *(event)* take the wire envelope, the filter grammar, the stream emitter and redaction from onemessagebus ([#148](https://github.com/nickderobertis/onevcs/pull/148))
+
+### Fixed
+
+- answer a warm host-wide recovery read without re-deriving unchanged branches ([#667](https://github.com/nickderobertis/onevcs/pull/667))
+- *(status)* report a draft held for review as held for review ([#641](https://github.com/nickderobertis/onevcs/pull/641))
+- *(publish)* settle required checks before taking the merge turn ([#592](https://github.com/nickderobertis/onevcs/pull/592))
+- *(progress)* relay a remote landing only once the host reports it ([#454](https://github.com/nickderobertis/onevcs/pull/454))
+- *(boundary)* narrow conventional test and tooling package names ([#407](https://github.com/nickderobertis/onevcs/pull/407))
+- *(retire)* [**breaking**] retire a branch as merged only on its own repository's change request merged at its head ([#381](https://github.com/nickderobertis/onevcs/pull/381))
+- *(publish)* count a required context with no run as pending before calling checks settled ([#339](https://github.com/nickderobertis/onevcs/pull/339))
+- *(retire)* retire landed branches on Windows and name an unknown read ([#290](https://github.com/nickderobertis/onevcs/pull/290))
+- *(publish)* keep closing lines in a squash, backfill a late landing, and name a host-prerequisite refusal ([#163](https://github.com/nickderobertis/onevcs/pull/163))
+- bind a merge-path verdict to the commit the publication just pushed ([#84](https://github.com/nickderobertis/onevcs/pull/84))
+- find preserved work and refuse a pin you cannot honour ([#38](https://github.com/nickderobertis/onevcs/pull/38))
+- *(publish)* refuse an empty-diff PR; raise the title limit to 120 ([#30](https://github.com/nickderobertis/onevcs/pull/30))
+- read check state through an API a fine-grained token can reach ([#15](https://github.com/nickderobertis/onevcs/pull/15))
+
+### Performance
+
+- *(session)* answer a repository holder read from one shared proof pass ([#707](https://github.com/nickderobertis/onevcs/pull/707))
+- answer a warm host-wide recovery read in under a second ([#680](https://github.com/nickderobertis/onevcs/pull/680))
+- *(host)* skip host reads a caller already answered when opening sessions, replying and republishing ([#434](https://github.com/nickderobertis/onevcs/pull/434))
+
 ## [0.23.0](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.22.3...onevcs-testing-v0.23.0) - 2026-12-08
 
 ### Added
