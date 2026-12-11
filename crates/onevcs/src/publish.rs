@@ -4881,10 +4881,7 @@ fn await_the_merge(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<Wat
 /// check is on the host, so a person can open it, and the artifact this watch
 /// already stored the whole log as, with the command that prints it. A retry handed
 /// the word `checks-failed` and nothing else has to rediscover both.
-fn checks_failed(
-    check: &Check,
-    logs: &BTreeMap<Execution, crate::event::ArtifactId>,
-) -> Error {
+fn checks_failed(check: &Check, logs: &BTreeMap<Execution, crate::event::ArtifactId>) -> Error {
     // The red execution's own log, never a namesake's: a passing run of the same check
     // on the same commit is another execution with a log of its own.
     let stored = logs.get(&check.execution());

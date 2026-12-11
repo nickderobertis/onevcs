@@ -685,7 +685,9 @@ impl Response {
     pub(crate) fn etag(&self) -> Option<&str> {
         self.header("ETag").filter(|value| {
             (1..=ETAG_LIMIT).contains(&value.len())
-                && value.bytes().all(|byte| byte.is_ascii_graphic() || byte == b' ')
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() || byte == b' ')
         })
     }
 

@@ -265,8 +265,13 @@ fn two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logge
     // The first run's checks have all completed when the watch starts; the second run's
     // complete partway through it, a few at a time, its required `gate` last — so the
     // watch waits on the second run's `gate` while the first run's has long passed.
-    let finishing: [(usize, std::ops::RangeInclusive<usize>); 5] =
-        [(4, 1..=6), (10, 7..=12), (16, 13..=18), (22, 19..=23), (30, 0..=0)];
+    let finishing: [(usize, std::ops::RangeInclusive<usize>); 5] = [
+        (4, 1..=6),
+        (10, 7..=12),
+        (16, 13..=18),
+        (22, 19..=23),
+        (30, 0..=0),
+    ];
     state(
         world,
         "checks.rows",
@@ -283,7 +288,11 @@ fn two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logge
                 Job::going(index, 2)
             }
         });
-        state(world, &format!("timeline/{after}/checks.rows"), &rows(&jobs));
+        state(
+            world,
+            &format!("timeline/{after}/checks.rows"),
+            &rows(&jobs),
+        );
         host_workflow_runs(
             world,
             &format!("timeline/{after}/runs.rows"),
@@ -303,7 +312,11 @@ fn two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logge
     let calls = world.host_calls();
     assert_logs_asked_by_job(&calls);
     let by_url = checks_by_url(world, &token);
-    assert_eq!(by_url.len(), NAMES * RUNS, "one execution per job: {by_url:#?}");
+    assert_eq!(
+        by_url.len(),
+        NAMES * RUNS,
+        "one execution per job: {by_url:#?}"
+    );
     for run in 1..=RUNS {
         for index in 0..NAMES {
             let row = row_of(index, run, NAMES);
@@ -328,10 +341,17 @@ fn two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logge
             let settled = records.last().expect("a settled record");
             let stored = artifacts(settled);
             assert_eq!(stored.len(), 1, "job {row} carries its log: {settled}");
-            assert_eq!(artifact(world, &stored[0]), log_of(row), "job {row}'s own log");
+            assert_eq!(
+                artifact(world, &stored[0]),
+                log_of(row),
+                "job {row}'s own log"
+            );
             if run == 2 {
                 assert_eq!(settled["payload"]["from_status"], "in_progress");
-                assert!(artifacts(&records[0]).is_empty(), "nothing to log while it runs");
+                assert!(
+                    artifacts(&records[0]).is_empty(),
+                    "nothing to log while it runs"
+                );
             }
         }
     }
@@ -342,11 +362,21 @@ fn two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logge
     let mut last: BTreeMap<&str, &Answered> = BTreeMap::new();
     for answer in &answers {
         match last.get(answer.path.as_str()) {
-            None => assert!(answer.sent.is_empty(), "a first read is unconditional: {answer:?}"),
+            None => assert!(
+                answer.sent.is_empty(),
+                "a first read is unconditional: {answer:?}"
+            ),
             Some(before) => {
-                assert_eq!(answer.sent, before.etag, "the last ETag goes back: {answer:?}");
+                assert_eq!(
+                    answer.sent, before.etag,
+                    "the last ETag goes back: {answer:?}"
+                );
                 let unchanged = answer.etag == before.etag;
-                assert_eq!(answer.status == 304, unchanged, "{answer:?} after {before:?}");
+                assert_eq!(
+                    answer.status == 304,
+                    unchanged,
+                    "{answer:?} after {before:?}"
+                );
             }
         }
         last.insert(&answer.path, answer);
@@ -381,8 +411,10 @@ impl Watch {
     /// nothing changed is one whose every call is a REST read answering as that path
     /// last answered; a log download is counted on its own and never as a poll's.
     fn read(calls: &[String], answers: &[Answered]) -> Self {
-        let by_call: BTreeMap<usize, &Answered> =
-            answers.iter().map(|answer| (answer.call - 1, answer)).collect();
+        let by_call: BTreeMap<usize, &Answered> = answers
+            .iter()
+            .map(|answer| (answer.call - 1, answer))
+            .collect();
         let readings: Vec<usize> = calls
             .iter()
             .enumerate()
@@ -399,7 +431,8 @@ impl Watch {
                 }
             })
             .collect();
-        let counted = |at: usize| u64::from(by_call.get(&at).is_none_or(|answer| answer.status != 304));
+        let counted =
+            |at: usize| u64::from(by_call.get(&at).is_none_or(|answer| answer.status != 304));
         let is_log = |at: usize| calls[at].contains("/actions/jobs/");
         let mut watch = Watch {
             polls: readings.len() as u64,
@@ -512,7 +545,11 @@ fn source_fingerprint(root: &Path) -> String {
         if path.is_dir() {
             for entry in std::fs::read_dir(&path).expect("an input directory") {
                 let name = entry.expect("an entry").file_name();
-                walk(root, &format!("{relative}/{}", name.to_string_lossy()), files);
+                walk(
+                    root,
+                    &format!("{relative}/{}", name.to_string_lossy()),
+                    files,
+                );
             }
         } else {
             files.push(relative.to_owned());
@@ -646,8 +683,14 @@ fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_
             "etags {etags}: {stderr}"
         );
         assert!(stderr.contains(&job_url(2, failing)), "{stderr}");
-        assert!(stderr.contains(log_of(failing).trim()), "the failing run's log: {stderr}");
-        assert!(!stderr.contains(log_of(passing).trim()), "never the passing one's: {stderr}");
+        assert!(
+            stderr.contains(log_of(failing).trim()),
+            "the failing run's log: {stderr}"
+        );
+        assert!(
+            !stderr.contains(log_of(passing).trim()),
+            "never the passing one's: {stderr}"
+        );
         assert_eq!(hosted.origin_log().len(), 1, "nothing landed");
 
         let calls = world.host_calls();
@@ -668,7 +711,10 @@ fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_
 
         let answers = answered(world);
         if etags {
-            assert!(answers.iter().any(|answer| answer.status == 304), "{answers:#?}");
+            assert!(
+                answers.iter().any(|answer| answer.status == 304),
+                "{answers:#?}"
+            );
         } else {
             // Read in full on every poll, with nothing to send back.
             assert!(
@@ -763,9 +809,15 @@ fn read_through_the_actions_api_alone_each_execution_keeps_its_own_jobs_log() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{output:?}");
     let failing = row_of(0, 2, FEW);
-    assert!(stderr.contains("required check \"gate\" concluded failure"), "{stderr}");
+    assert!(
+        stderr.contains("required check \"gate\" concluded failure"),
+        "{stderr}"
+    );
     assert!(stderr.contains(log_of(failing).trim()), "{stderr}");
-    assert!(!stderr.contains(log_of(row_of(0, 1, FEW)).trim()), "{stderr}");
+    assert!(
+        !stderr.contains(log_of(row_of(0, 1, FEW)).trim()),
+        "{stderr}"
+    );
 
     // The check runs were refused, so both runs' jobs were read off the Actions API.
     let calls = world.host_calls();
@@ -784,7 +836,11 @@ fn read_through_the_actions_api_alone_each_execution_keeps_its_own_jobs_log() {
             assert_eq!(records.len(), 1, "{records:#?}");
             let stored = artifacts(&records[0]);
             assert_eq!(stored.len(), 1, "{records:#?}");
-            assert_eq!(artifact(world, &stored[0]), log_of(row), "job {row}'s own log");
+            assert_eq!(
+                artifact(world, &stored[0]),
+                log_of(row),
+                "job {row}'s own log"
+            );
         }
     }
 }
@@ -830,14 +886,18 @@ fn a_follow_read_of_two_same_named_executions_records_each_once_however_often_it
     const FEW: usize = 3;
     let hosted = Hosted::new(HELD);
     let _reviews = hosted.world.serve_reviews(SLUG);
-    let (token, change, head) =
-        followed(&hosted, &two_runs(FEW, |index| Job::passed(index, 2)));
+    let (token, change, head) = followed(&hosted, &two_runs(FEW, |index| Job::passed(index, 2)));
 
-    let recorded: Vec<u64> = (0..3).map(|_| follow(&hosted.world, &change, &head)).collect();
+    let recorded: Vec<u64> = (0..3)
+        .map(|_| follow(&hosted.world, &change, &head))
+        .collect();
     assert_eq!(recorded, [(FEW * RUNS) as u64, 0, 0], "the first read only");
     let by_url = checks_by_url(&hosted.world, &token);
     assert_eq!(by_url.len(), FEW * RUNS, "{by_url:#?}");
-    assert!(by_url.values().all(|records| records.len() == 1), "{by_url:#?}");
+    assert!(
+        by_url.values().all(|records| records.len() == 1),
+        "{by_url:#?}"
+    );
 }
 
 /// Append `payload` to `token`'s stream as a `change-check` an earlier build wrote.

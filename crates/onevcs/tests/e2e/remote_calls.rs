@@ -128,7 +128,10 @@ fn a_publication_reports_every_call_it_made_a_failed_one_and_its_retry_among_the
         .iter()
         .filter(|call| call.contains("/actions/jobs/"))
         .count();
-    assert_eq!(lookups, 2, "the failed log request and its retry are both calls");
+    assert_eq!(
+        lookups, 2,
+        "the failed log request and its retry are both calls"
+    );
     // One event, the last the publication wrote on its session's stream…
     let events = world.events(&token);
     let last = events.last().expect("the publication recorded events");
