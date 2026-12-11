@@ -1556,7 +1556,10 @@ case "$subcommand" in
           row=$((row + 1))
           [ "$kind" = "status" ] || continue
           if [ "$status" = "completed" ]; then state="$conclusion"; else state=pending; fi
-          statuses="$statuses$separator{\"context\":\"$name\",\"state\":\"$state\",\"target_url\":\"https://ci.example.com/$slug/$row\",\"created_at\":\"$STARTED\",\"updated_at\":\"$STARTED\"}"
+          target="https://ci.example.com/$slug/$row"
+          # An integration that links every context it posts to one dashboard.
+          [ ! -f "$STATE/statuses-share-url" ] || target="https://ci.example.com/$slug/dashboard"
+          statuses="$statuses$separator{\"context\":\"$name\",\"state\":\"$state\",\"target_url\":\"$target\",\"created_at\":\"$STARTED\",\"updated_at\":\"$STARTED\"}"
           separator=","
           total=$((total + 1))
         done <"$rows" 2>/dev/null || true

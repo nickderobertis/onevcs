@@ -1103,3 +1103,52 @@ fn a_recorded_address_that_is_not_one_is_warned_about_and_records_nothing() {
     assert_eq!(read["changes"][0]["recorded"], 0, "{read}");
     assert_eq!(hosted.world.events_of(&token, "change-check").len(), 1);
 }
+
+#[test]
+fn an_address_0_23_0_did_not_record_stands_for_its_name_when_the_reading_is_the_same() {
+    // A host reporting no start, so the reading a record of 0.23.0's carries — which
+    // recorded neither an address nor a start — is the reading the host gives now.
+    let hosted = Hosted::new(HELD);
+    hosted.world.answer_malformed("zero-start");
+    let _reviews = hosted.world.serve_reviews(SLUG);
+    let (token, change, head) = followed(&hosted, &[Job::passed(0, 1)]);
+    let carried = carry_earlier_records(&hosted.world, &token);
+    assert_eq!(carried, ["gate", "coverage-comment"]);
+
+    // `gate` now carries its address, which no record names; the record 0.23.0 wrote of
+    // that name says what it reads now, so it is no transition.
+    assert_eq!(follow(&hosted.world, &change, &head), 0);
+    assert_eq!(
+        hosted.world.events_of(&token, "change-check").len(),
+        carried.len()
+    );
+}
+
+#[test]
+fn two_checks_an_integration_links_to_one_page_are_two_executions() {
+    // Two commit statuses an integration posted under one dashboard URL: one address,
+    // two checks, so the address alone is not which execution a reading is about.
+    let hosted = Hosted::new(HELD);
+    let _reviews = hosted.world.serve_reviews(SLUG);
+    let (token, change, head) = followed(&hosted, &[Job::passed(0, 1)]);
+    state(&hosted.world, "statuses-share-url", "");
+    state(
+        &hosted.world,
+        "checks.rows",
+        "lint|completed|success|false|status|1\nfmt|completed|success|false|status|1\n",
+    );
+
+    assert_eq!(follow(&hosted.world, &change, &head), 2);
+    let recorded = hosted.world.events_of(&token, "change-check");
+    let dashboard = format!("https://ci.example.com/{SLUG}/dashboard");
+    let mut named: Vec<&str> = recorded
+        .iter()
+        .map(|event| {
+            assert_eq!(event["payload"]["url"], dashboard.as_str(), "{event}");
+            event["payload"]["name"].as_str().expect("a name")
+        })
+        .collect();
+    named.sort_unstable();
+    assert_eq!(named, ["fmt", "lint"]);
+    assert_eq!(follow(&hosted.world, &change, &head), 0);
+}

@@ -139,6 +139,8 @@ struct Row {
     conclusion: String,
     required: bool,
     run: String,
+    /// A commit status an integration posted, rather than a check run.
+    posted_status: bool,
 }
 
 fn rows_in(path: &Path) -> Vec<Row> {
@@ -150,7 +152,7 @@ fn rows_in(path: &Path) -> Vec<Row> {
             let mut fields = line.split('|');
             let mut next = || fields.next().unwrap_or_default().to_owned();
             let (name, status, conclusion, required) = (next(), next(), next(), next());
-            let _kind = next();
+            let posted_status = next() == "status";
             let run = Some(next()).filter(|run| !run.is_empty());
             Row {
                 name,
@@ -158,6 +160,7 @@ fn rows_in(path: &Path) -> Vec<Row> {
                 conclusion,
                 required: required == "true",
                 run: run.unwrap_or_else(|| "1".to_owned()),
+                posted_status,
             }
         })
         .collect()
@@ -587,12 +590,34 @@ impl Model {
         // The pull request's own last commit is its head whether or not its head branch
         // is still there, so its rollup is served either way.
         let last_commit = {
+            let zero_start = std::fs::read_to_string(self.state.join("malformed"))
+                .is_ok_and(|shape| shape.trim().ends_with("zero-start"));
             let contexts: Vec<Value> = self
                 .rows_for(&head)
                 .iter()
                 .enumerate()
                 .map(|(index, row)| {
                     let completed = row.status == "completed";
+                    // A commit status, at the address `fixtures/gh` reports it at — one
+                    // dashboard for every context, where the integration links them so.
+                    if row.posted_status {
+                        return json!({
+                            "__typename": "StatusContext",
+                            "context": row.name,
+                            "state": if completed {
+                                row.conclusion.to_ascii_uppercase()
+                            } else {
+                                "PENDING".to_owned()
+                            },
+                            "targetUrl": if self.flag("statuses-share-url") {
+                                format!("https://ci.example.com/{}/dashboard", self.slug)
+                            } else {
+                                format!("https://ci.example.com/{}/{}", self.slug, index + 1)
+                            },
+                            "createdAt": "2026-09-30T12:00:00Z",
+                            "isRequired": required.contains(&row.name),
+                        });
+                    }
                     json!({
                         "__typename": "CheckRun",
                         "name": row.name,
@@ -604,7 +629,11 @@ impl Model {
                         },
                         // Each run at its own start, and its own address: a second run of
                         // one workflow on one head is another execution of every check.
-                        "startedAt": if row.run == "1" {
+                        // GitHub's zero time where the host reports no start, as
+                        // `fixtures/gh` does in a world answering `zero-start`.
+                        "startedAt": if zero_start {
+                            "0001-01-01T00:00:00Z".to_owned()
+                        } else if row.run == "1" {
                             "2026-09-30T12:00:00Z".to_owned()
                         } else {
                             format!("2026-09-30T12:00:{:0>2}Z", row.run)
