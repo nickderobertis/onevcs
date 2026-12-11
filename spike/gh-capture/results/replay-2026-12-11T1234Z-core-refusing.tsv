@@ -1,4 +1,4 @@
-case	filtered_stderr_vs_direct	debug_requests	records	ambiguous	cached	status/resource/op per record
+case	replayed_filter_vs_live_captured_stderr	debug_requests	records	ambiguous	cached	status/resource/op per record
 auth-status	same	1	1	0	0	GET:403/core/-
 auth-token	same	0	0	0	0	
 graphql-paginate	same	4	4	0	0	POST:200/graphql/Tags POST:200/graphql/Tags POST:200/graphql/Tags POST:200/graphql/Tags
@@ -17,12 +17,12 @@ rate-limit	same	1	1	0	0	GET:200/core/-
 raw-content	same	1	1	0	0	GET:200/core/-
 release-list	same	2	2	0	1	POST:200/graphql/Release_fields POST:200/graphql/RepositoryReleaseList
 repo-view	same	1	1	0	0	POST:200/graphql/RepositoryInfo
-rest-include	DIFF	1	1	0	0	GET:403/core/-
-rest-jq	DIFF	1	1	0	0	GET:403/core/-
+rest-include	same	1	1	0	0	GET:403/core/-
+rest-jq	same	1	1	0	0	GET:403/core/-
 rest-paginate	same	2	2	0	0	GET:200/core/- GET:200/core/-
 rest-post	same	1	1	0	0	POST:200/core/-
-rest-query	DIFF	1	1	0	0	GET:403/core/-
-run-list	DIFF	1	1	0	0	GET:403/core/-
+rest-query	same	1	1	0	0	GET:403/core/-
+run-list	same	1	1	0	0	GET:403/core/-
 search	same	2	2	0	0	POST:200/graphql/SearchType_enumValues GET:200/search/-
 usage-error	same	0	0	0	0	
 version	same	0	0	0	0	
