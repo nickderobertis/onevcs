@@ -151,7 +151,6 @@ fn rows(jobs: &[Job]) -> String {
         .collect()
 }
 
-/// Write `text` at `relative` under the host's state.
 fn state(world: &World, relative: &str, text: &str) {
     let path = world.path(format!("gh-state/{relative}"));
     std::fs::create_dir_all(path.parent().expect("a parent")).expect("host state");
@@ -167,7 +166,8 @@ fn two_runs(names: usize, second: impl Fn(usize) -> Job) -> Vec<Job> {
         .collect()
 }
 
-/// Give every job of `names` checks in `RUNS` runs its own log.
+/// Every job its own text, so an artifact holding another execution's log is told from
+/// its own by content alone.
 fn host_logs(world: &World, names: usize) {
     for row in 1..=names * RUNS {
         state(world, &format!("log-job-{row}.txt"), &log_of(row));
@@ -184,7 +184,9 @@ fn host_workflow_runs(world: &World, at: &str, second_done: bool) {
     state(world, at, &format!("ci|completed|success\n{second}"));
 }
 
-/// Publish `token`, polling fast, and hand back what it wrote.
+/// The watch's bound is raised well past any journey here, so every watch ends on a
+/// verdict or a merge and never on the bound, which would end it with no verdict to
+/// compare.
 fn publish(world: &World, token: &str) -> std::process::Output {
     world
         .onevcs()
@@ -247,7 +249,6 @@ fn artifact(world: &World, id: &str) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// The ids of the artifacts one record carries.
 fn artifacts(event: &Value) -> Vec<String> {
     event["artifacts"]
         .as_array()
@@ -257,7 +258,7 @@ fn artifacts(event: &Value) -> Vec<String> {
         .collect()
 }
 
-/// How many calls asked for the log of job `row`.
+/// Matched with the space after the path, so job 1's count is not job 10's and 11's too.
 fn log_requests(calls: &[String], row: usize) -> usize {
     let wanted = format!("repos/{SLUG}/actions/jobs/{row}/logs ");
     calls.iter().filter(|call| call.contains(&wanted)).count()
@@ -668,6 +669,8 @@ enum Etags {
     None,
     /// One far longer than GitHub's, which this build must not send back.
     Oversized,
+    /// One carrying a control character, which no `ETag` may and `gh`'s argv must not.
+    Control,
 }
 
 /// A head whose second run's required `gate` turns red at the fourth reading while the
@@ -679,6 +682,7 @@ fn red_in_the_second_run(hosted: &Hosted, etags: Etags) -> (String, std::process
     match etags {
         Etags::Sent => state(world, "etags", ""),
         Etags::Oversized => state(world, "etags", "oversized"),
+        Etags::Control => state(world, "etags", "control"),
         Etags::None => {}
     }
     host_logs(world, FEW);
@@ -702,7 +706,7 @@ fn red_in_the_second_run(hosted: &Hosted, etags: Etags) -> (String, std::process
 #[test]
 fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_host_sends() {
     let mut verdicts = Vec::new();
-    for etags in [Etags::Sent, Etags::None, Etags::Oversized] {
+    for etags in [Etags::Sent, Etags::None, Etags::Oversized, Etags::Control] {
         let hosted = Hosted::new(AUTOMATED);
         let world = &hosted.world;
         let (token, output) = red_in_the_second_run(&hosted, etags);
@@ -749,19 +753,20 @@ fn a_required_check_red_in_the_second_run_refuses_with_its_own_log_whatever_the_
             );
         } else {
             // Read in full on every poll, with nothing to send back: no tag at all, or
-            // one longer than any GitHub sends, which is no tag to put on `gh`'s argv.
+            // one no `ETag` could be — too long, or carrying a control character — which
+            // is no tag to put on `gh`'s argv.
             assert!(
                 answers
                     .iter()
                     .all(|answer| answer.status == 200 && answer.sent.is_empty()),
                 "{answers:#?}"
             );
-            if etags == Etags::Oversized {
-                assert!(
-                    answers.iter().all(|answer| answer.etag.len() > 400),
-                    "{answers:#?}"
-                );
-            }
+            let sent_one = |answer: &Answered| match etags {
+                Etags::Oversized => answer.etag.len() > 400,
+                Etags::Control => answer.etag.contains('\u{1}'),
+                _ => answer.etag.is_empty(),
+            };
+            assert!(answers.iter().all(sent_one), "{answers:#?}");
         }
         // The refusal up to the artifact it names, which each world stores under an id
         // of its own.
