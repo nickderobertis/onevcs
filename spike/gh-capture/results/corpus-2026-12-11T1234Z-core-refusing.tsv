@@ -1,0 +1,28 @@
+case	direct_exit	captured_exit	stdout	stderr	debug_requests	records	statuses	note
+rest-query	1	1	per-run values only	per-run values only	1	1	403	
+rest-paginate	0	0	same	same	2	2	200,200	
+graphql	0	0	same	same	1	1	200	
+graphql-paginate	0	0	same	same	4	4	200,200,200,200	
+pr-view-json	0	0	same	same	1	1	200	
+pr-view-human	0	0	same	same	2	2	200,200	
+pr-view-missing	1	1	same	same	1	1	200	
+pr-list	0	0	same	same	1	1	200	
+pr-list-json	0	0	same	same	1	1	200	
+pr-checks-done	0	0	same	same	4	4	200,200,200,200	
+pr-checks-pending	8	8	same	same	4	4	200,200,200,200	
+pr-diff	0	0	same	same	2	2	200,200	
+not-found	1	1	same	same	1	1	404	
+auth-status	1	1	same	same	1	1	403	
+auth-token	0	0	same	same	0	0	-	stdout compared by cmp only; never printed
+version	0	0	same	same	0	0	-	
+usage-error	1	1	same	same	0	0	-	
+rest-jq	1	1	per-run values only	per-run values only	1	1	403	
+rest-include	1	1	per-run values only	per-run values only	1	1	403	
+raw-content	0	0	same	same	1	1	200	
+rest-post	0	0	same	same	1	1	200	
+run-list	1	1	same	per-run values only	1	1	403	
+repo-view	0	0	same	same	1	1	200	
+release-list	0	0	same	same	2	2	200,200	
+issue-list	0	0	same	same	1	1	200	
+search	0	0	same	same	2	2	200,200	
+rate-limit	0	0	same	same	1	1	200	

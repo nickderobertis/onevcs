@@ -1,0 +1,28 @@
+case	filtered_stderr_vs_direct	debug_requests	records	ambiguous	cached	status/resource/op per record
+auth-status	same	1	1	0	0	GET:403/core/-
+auth-token	same	0	0	0	0	
+graphql-paginate	same	4	4	0	0	POST:200/graphql/Tags POST:200/graphql/Tags POST:200/graphql/Tags POST:200/graphql/Tags
+graphql	same	1	1	0	0	POST:200/graphql/ViewerLogin
+issue-list	same	1	1	0	0	POST:200/graphql/IssueList
+not-found	same	1	1	0	0	GET:404/-/-
+pr-checks-done	same	4	4	2	2	POST:200/graphql/PullRequestByNumber POST:200/-/PullRequest_fields2 POST:200/graphql/PullRequest_fields POST:200/graphql/PullRequestStatusChecks
+pr-checks-pending	same	4	4	2	2	POST:200/graphql/PullRequestByNumber POST:200/graphql/PullRequest_fields POST:200/graphql/PullRequest_fields2 POST:200/graphql/PullRequestStatusChecks
+pr-diff	same	2	2	0	0	POST:200/graphql/PullRequestByNumber GET:200/core/-
+pr-list-json	same	1	1	0	0	POST:200/graphql/PullRequestList
+pr-list	same	1	1	0	0	POST:200/graphql/PullRequestList
+pr-view-human	same	2	2	0	0	POST:200/graphql/PullRequestByNumber POST:200/graphql/PullRequestProjectItems
+pr-view-json	same	1	1	0	0	POST:200/graphql/PullRequestByNumber
+pr-view-missing	same	1	1	0	0	POST:200/graphql/PullRequestByNumber
+rate-limit	same	1	1	0	0	GET:200/core/-
+raw-content	same	1	1	0	0	GET:200/core/-
+release-list	same	2	2	0	1	POST:200/graphql/Release_fields POST:200/graphql/RepositoryReleaseList
+repo-view	same	1	1	0	0	POST:200/graphql/RepositoryInfo
+rest-include	DIFF	1	1	0	0	GET:403/core/-
+rest-jq	DIFF	1	1	0	0	GET:403/core/-
+rest-paginate	same	2	2	0	0	GET:200/core/- GET:200/core/-
+rest-post	same	1	1	0	0	POST:200/core/-
+rest-query	DIFF	1	1	0	0	GET:403/core/-
+run-list	DIFF	1	1	0	0	GET:403/core/-
+search	same	2	2	0	0	POST:200/graphql/SearchType_enumValues GET:200/search/-
+usage-error	same	0	0	0	0	
+version	same	0	0	0	0	
