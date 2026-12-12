@@ -151,6 +151,9 @@ pub struct UsageReportArgs {
     /// Group the window's calls by one record key, such as `label:onepipeline.run_id`.
     #[arg(long, value_name = "KEY")]
     pub by: Option<String>,
+    /// Also fetch CI jobs' usage artifacts: `registered` asks every registered repository.
+    #[arg(long, value_name = "SCOPE")]
+    pub ci: Option<String>,
 }
 
 /// The `onevcs host` subcommands.
