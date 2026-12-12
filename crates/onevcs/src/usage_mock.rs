@@ -1,71 +1,79 @@
 //! SPIKE (github-usage-profiling-2026-12-11/spike-visual): a hard-coded mock of the
 //! proposed `onevcs usage report`, printed over fixed fixture data so its two views can
-//! be screenshotted for the design document. Nothing here reads a ledger, a record or
-//! the host; nothing it produces lands.
+//! be screenshotted for the design document. Records stay where the requests were made
+//! — each machine in its own store, each CI job in its own artifact — so the report
+//! reads this machine's store and, only with `--ci`, the CI jobs' artifacts it fetches.
+//! Nothing here reads a store, an artifact or the host; nothing it produces lands.
 
 use crate::Result;
 
-/// What both views share: which window, and how its account total divides between
-/// what was recorded, what one CI job's bracket estimates, and the remainder.
+/// What both views share: which window, which sources the report read, and how the
+/// account total divides between what was recorded, what one CI job's bracket
+/// estimates, and the spend the report did not read.
 const HEADER: &str = "\
 GitHub usage · core window (REST) · last exhausted
   window        2026-12-11 13:52:07 → 14:52:07 UTC
   exhausted     14:27:31 UTC, 24m36s before its reset at 14:52:07 UTC
 
-  account total     5,000 of 5,000   (GitHub's own count for the window)
-  recorded          4,391   87.8%    charged calls, every machine and CI job
+  sources       this machine: dana-wsl (its own store)
+                CI (--ci registered): 3 repositories asked, 2 job instances found,
+                  fetch spent 9 GitHub requests (recorded as this report's own calls)
+
+  account total     5,000 of 5,000   GitHub's own count for the window
+  recorded          3,265   65.3%    this machine and the 2 CI jobs fetched
   estimated          ~214    4.3%    one CI job's unrecorded spend (estimate, see below)
-  unattributed        395    7.9%    account total less recorded and estimated
-  after exhaustion  1,912            refused, not charged (shown apart below)
+  unattributed      1,521   30.4%    spend this report did not read (see below)
+  after exhaustion  1,548            refused, not charged (shown apart below)
 ";
 
 /// The default view: every grouping of the recorded calls, then the refused ones.
 const DEFAULT_VIEW: &str = "
-Recorded calls before exhaustion: 4,391
+Recorded calls before exhaustion: 3,265
 
   MACHINE                    CALLS  SHARE
-  dana-wsl (this host)       3,102  70.6%
-  dana-mac                   1,126  25.6%
-  github-actions               163   3.7%
+  dana-wsl (this machine)    3,102  95.0%
+  (CI jobs, below)             163   5.0%
 
-  CI JOB                                           RECORDED  ESTIMATED
-  acme-corp/widgets · release.yml / release-plz          41  ~214 (estimate)
-  acme-corp/widgets · release.yml / publish             122  -
+  CI JOB (fetched from its artifact)             RUN      RECORDED  ESTIMATED
+  acme-corp/widgets · release.yml / release-plz  9284113        41  ~214 (estimate)
+  acme-corp/widgets · release.yml / publish      9284113       122  -
 
   TOOL                       CALLS  SHARE
-  onevcs                     1,864  42.5%
-  gh (pass-through)          1,743  39.7%
-  onetaskgraph                 784  17.9%
+  onevcs                     1,580  48.4%
+  gh (pass-through)          1,264  38.7%
+  onetaskgraph                 421  12.9%
 
   CALLER                                 CALLS  SHARE
-  onepipeline launch · branch scan       1,412  32.2%
-  claude agent shell                     1,077  24.5%
-  onepipeline engine · board write-back    896  20.4%
-  onefollowup groom                        538  12.3%
-  just gate                                305   6.9%
-  release.yml jobs                         163   3.7%
+  onepipeline launch · branch scan       1,112  34.1%
+  claude agent shell                       897  27.5%
+  onepipeline engine · board write-back    690  21.1%
+  just gate                                403  12.3%
+  release.yml jobs                         163   5.0%
 
   CALL KIND                  CALLS  SHARE
-  pulls · read               1,288  29.3%
-  branches/refs · read       1,104  25.1%
-  checks/actions · read        832  18.9%
-  issues · read                655  14.9%
-  issues/pulls · write         512  11.7%
+  pulls · read                 958  29.3%
+  branches/refs · read         884  27.1%
+  checks/actions · read        640  19.6%
+  issues · read                431  13.2%
+  issues/pulls · write         352  10.8%
 
-Calls after exhaustion (refused, not charged): 1,912
+Calls after exhaustion (refused, not charged): 1,548
 
-  MACHINE    TOOL           CALLER                                 CALLS
-  dana-wsl   gh             claude agent shell                       744
-  dana-wsl   onevcs         onepipeline launch · branch scan         611
-  dana-mac   onetaskgraph   onefollowup groom                        402
-  dana-wsl   onevcs         onepipeline engine · board write-back    155
+  MACHINE / CI JOB         TOOL     CALLER                                 CALLS
+  dana-wsl                 gh       claude agent shell                       744
+  dana-wsl                 onevcs   onepipeline launch · branch scan         611
+  dana-wsl                 onevcs   onepipeline engine · board write-back    155
+  release.yml / publish    onevcs   release.yml jobs                          38
 
 Estimated (not recorded): ~214
-  acme-corp/widgets · release.yml / release-plz, 14:08:14 → 14:19:52 UTC
+  acme-corp/widgets · release.yml / release-plz, run 9284113, 14:08:14 → 14:19:52 UTC
   start/end rate-limit readings less the 41 calls recorded between them; tools: release-plz
   An estimate, never apportioned between overlapping jobs.
 
-Unattributed: 395 — spent by nothing that records (an uninstrumented machine, job or app).
+Unattributed: 1,521 — spend this report did not read:
+  other machines         their stores stay on them; run the report there
+  CI jobs not fetched    outside the registered repositories, or artifacts expired
+  uninstrumented callers anything on the account that records nothing
 ";
 
 /// The same window grouped by one record label.
@@ -73,20 +81,21 @@ const BY_RUN_VIEW: &str = "
 Recorded calls before exhaustion, by label:onepipeline.run_id
 
   ONEPIPELINE.RUN_ID                    RECORDED  SHARE  AFTER EXHAUSTION
-  r-20261211-0412-usage-profiling          1,240  28.2%               402
-  r-20261211-0337-boundary-export          1,018  23.2%               611
-  r-20261210-2205-camera-alignment           707  16.1%               155
-  (no label)                               1,426  32.5%               744
-  total                                    4,391 100.0%             1,912
+  r-20261211-0412-usage-profiling          1,240  38.0%               611
+  r-20261211-0337-boundary-export          1,018  31.2%               155
+  r-20261210-2205-camera-alignment           344  10.5%                 -
+  (no label)                                 663  20.3%               782
+  total                                    3,265 100.0%             1,548
 
   (no label) is every recorded call made outside a onepipeline run: an agent shell,
   a person at a terminal, or a CI job.
 
-Estimated (not recorded): ~214 · Unattributed: 395 — neither carries a label.
+Estimated (not recorded): ~214 · Unattributed (not read): 1,521 — neither carries a label.
 ";
 
-/// Print the mock report: the default view, or the same window grouped by `by`.
-pub fn report(by: Option<&str>) -> Result<u8> {
+/// Print the mock report: the default view, or the same window grouped by `by`. The
+/// mock prints the `--ci registered` fixture whatever `ci` says.
+pub fn report(by: Option<&str>, _ci: Option<&str>) -> Result<u8> {
     print!("{HEADER}");
     match by {
         Some(_) => print!("{BY_RUN_VIEW}"),

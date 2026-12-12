@@ -381,8 +381,8 @@ scene pool-status onevcs pool status widgets
 scene release-targets onevcs release targets widgets
 # SPIKE (github-usage-profiling-2026-12-11/spike-visual): the mock usage report's two
 # views, hard-coded over fixture data. Not for landing.
-scene usage-report onevcs usage report
-scene usage-report-by-run onevcs usage report --by label:onepipeline.run_id
+scene usage-report onevcs usage report --ci registered
+scene usage-report-by-run onevcs usage report --ci registered --by label:onepipeline.run_id
 
 # `release status` is deliberately NOT a scene. Its whole answer is one line —
 # `released: crate 1.5.0 (automated, probed)` — and a one-line picture says strictly
