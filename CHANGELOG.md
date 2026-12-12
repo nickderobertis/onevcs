@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.5](https://github.com/nickderobertis/onevcs/compare/v0.73.4...v0.73.5) - 2026-12-12
+
+### Fixed
+
+- *(publish)* read each check execution apart from others sharing its name, and download its log once ([#778](https://github.com/nickderobertis/onevcs/pull/778))
+
 ## [0.73.4](https://github.com/nickderobertis/onevcs/compare/v0.73.3...v0.73.4) - 2026-12-11
 
 ### Added
