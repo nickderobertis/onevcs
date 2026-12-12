@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.6](https://github.com/nickderobertis/onevcs/compare/v0.73.5...v0.73.6) - 2026-12-12
+
+### Fixed
+
+- *(publish)* answer no branch without starting git when a session's directory is gone ([#782](https://github.com/nickderobertis/onevcs/pull/782))
+
 ## [0.73.5](https://github.com/nickderobertis/onevcs/compare/v0.73.4...v0.73.5) - 2026-12-12
 
 ### Fixed
