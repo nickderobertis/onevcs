@@ -3162,9 +3162,18 @@ fn advertised_head(cwd: &Path, remote: &str) -> Result<Option<String>> {
 }
 
 /// Whether a fully spelled ref exists.
+///
+/// A directory that is not there holds no ref, and git cannot be asked in it: the
+/// process would die entering it and exec nothing. A preserved session's reclaimed
+/// clone is read this way on every read of that session, so it is answered here
+/// rather than by a start that can only fail.
 pub fn ref_exists(cwd: &Path, reference: &str) -> bool {
     if let Some(tip) = crate::native_refs::tip(cwd, reference) {
         return tip.is_some();
+    }
+    if matches!(std::fs::metadata(cwd), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
     }
     run(&["show-ref", "--verify", "--quiet", reference], Some(cwd))
         .map(|out| out.ok())
