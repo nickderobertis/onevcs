@@ -78,8 +78,9 @@ _ensure-fuse:
       fi
 
 # One recovery-workload journey traces the sanitise call's processes and network calls
-# through `strace`; Linux is where it is gated. Provisioned here for the reason
-# `_ensure-fuse` is, and a host that cannot install it is told what to — that journey
+# through `strace`, and one e2e journey counts the processes a session read starts
+# (`tests/e2e/gone_directories.rs`); Linux is where they are gated. Provisioned here for the reason
+# `_ensure-fuse` is, and a host that cannot install it is told what to — each journey
 # refuses rather than skipping.
 _ensure-strace:
     @[ "$(uname -s)" = "Linux" ] || exit 0; \
@@ -87,7 +88,7 @@ _ensure-strace:
       if command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then \
         sudo apt-get update -qq && sudo apt-get install -y -qq strace; \
       else \
-        echo "strace is missing, and one recovery-workload journey traces the sanitise call through it" >&2; \
+        echo "strace is missing, and a recovery-workload and an e2e journey trace processes through it" >&2; \
         echo "ACTION: install it — Debian/Ubuntu 'sudo apt-get install -y strace', Fedora 'sudo dnf install strace' — then re-run" >&2; \
         exit 1; \
       fi

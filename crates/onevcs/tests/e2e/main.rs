@@ -137,6 +137,11 @@ mod cost;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] the counting `git` execs the real one; see the module's header.
 mod git_starts;
+// Linux only: it counts the processes a read starts through `strace`, which sees a
+// start that dies before `exec` where the counting `git` cannot.
+#[cfg(target_os = "linux")]
+// llmlint: ignore[e2e_not_mocked] nothing is substituted; `strace` observes from outside.
+mod gone_directories;
 // Linux only: coverage is measured on Linux alone, so `cargo llvm-cov` is installed
 // there and nowhere else; it drives `scripts/coverage.sh` over a scratch crate.
 #[cfg(target_os = "linux")]
