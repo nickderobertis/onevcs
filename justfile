@@ -243,8 +243,12 @@ export-cancellation-tier := "binary(e2e) & test(/^export::(actual_pre_squash_lfs
 # Host-scale registry reads own their cache edge; the other cost journeys stay in e2e.
 recovery-cost-tier := "binary(e2e) & test(/^cost::a_registry_the_size_of_a_busy_host_answers_inside_the_bound_a_hook_has$/)"
 
+# The check-watch journey writes the record `onevcs:budgets` reads, so it owns its edge:
+# the budget follows this one journey rather than the whole e2e tier.
+check-watch-tier := "binary(e2e) & test(/^check_executions::two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logged_once$/)"
+
 # `onevcs-e2e:test` — the binary's remaining journeys.
-e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ")"
+e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ")"
 # `onevcs-scripts-e2e:test` — the journeys over the scripts and packaging.
 scripts-tier := "binary(e2e) & " + scripts-suites
 # `onevcs-contract:test` — the contract tests over workflows, manifests and docs.
@@ -274,6 +278,11 @@ _sessionless-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run -p onevcs --test sessionless --locked --status-level fail {{recovery-no-tests}}
 _e2e-test: (_cover "onevcs-e2e" e2e-tier)
 _e2e-test-quick: (_quick e2e-tier)
+_check-watch-test: (_cover "onevcs-check-watch" check-watch-tier)
+    @node --test crates/onevcs/scripts/check-watch-hour-host-requests-budget.test.mjs
+# The journey is Unix-only like `world.rs`, so on Windows the tier selects nothing.
+_check-watch-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(check-watch-tier)}} {{recovery-no-tests}}
 _recovery-cost-test: (_cover "onevcs-recovery-cost" recovery-cost-tier)
 _recovery-cost-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(recovery-cost-tier)}} {{recovery-no-tests}}
@@ -342,7 +351,7 @@ _contract-test-quick: (_quick contract-tier)
 
 # The coverage floor over every instrumented tier's profile, merged into one report.
 _crate-coverage:
-    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-scripts-e2e onevcs-contract onevcs-recovery
+    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-scripts-e2e onevcs-contract onevcs-recovery
 
 # A build of `onevcs` that actually shipped, reading what this one writes. It is a
 # separate cargo project, and `compat/Cargo.toml` says why: two packages named

@@ -2843,13 +2843,13 @@ fn following_51_change_requests_sends_two_standings_queries_and_no_rest_request(
                 )
             })
             .collect();
-        let address = "https://github.com/acme-corp/stacked/actions/runs/1";
+        let address = "https://github.com/acme-corp/stacked/actions/runs/1/job";
         assert_eq!(
             checks,
             [
-                ("ci", true, address),
-                ("lint", false, address),
-                ("late", false, address)
+                ("ci", true, format!("{address}/1").as_str()),
+                ("lint", false, format!("{address}/2").as_str()),
+                ("late", false, format!("{address}/3").as_str())
             ],
             "required as the base declares it"
         );

@@ -371,6 +371,18 @@ malformed="$(cat "$STATE/malformed" 2>/dev/null || printf '')"
 # A run queued and not started, which GitHub reports with the zero time rather than
 # with no start at all.
 case "$malformed" in *zero-start) STARTED="0001-01-01T00:00:00Z" ;; esac
+# A row's sixth field names the workflow run it is a job of, `1` where it names none —
+# so one commit can carry a second run of the same workflow, whose jobs share every
+# name with the first run's (a re-run, or a second trigger). Each run started at its
+# own moment: the first at `STARTED`, a later one that many seconds after it.
+started_of() {
+  local run="${1:-1}"
+  if [ "$run" = "1" ] || [ "$STARTED" = "0001-01-01T00:00:00Z" ]; then
+    printf '%s' "$STARTED"
+  else
+    printf '%s:%02dZ' "${STARTED%:00Z}" "$run"
+  fi
+}
 
 # Which commit this host believes a change request is at, which is not necessarily
 # where the branch is: GitHub records that when it *processes* a push rather than
@@ -462,7 +474,16 @@ job_log() {
     printf 'could not find any jobs with ID %s\n' "$want" >&2
     exit 1
   fi
-  source="$STATE/log-$name.txt"
+  # A log this host will not hand over for one job alone, which it says as GitHub
+  # says a log it no longer has.
+  if [ -f "$STATE/log-refused-$want" ]; then
+    printf 'gh: Not Found (HTTP 404)\n' >&2
+    exit 1
+  fi
+  # Each job's own log, where a journey wrote one; otherwise the log of every job of
+  # that name, and otherwise one this host renders naming the check.
+  source="$STATE/log-job-$want.txt"
+  [ -f "$source" ] || source="$STATE/log-$name.txt"
   if [ ! -f "$source" ]; then
     source="$STATE/rendered-log"
     printf 'the host log for check %s\n' "$name" >"$source"
@@ -507,6 +528,57 @@ review_host() {
 }
 
 ARGUMENTS=("$@")
+
+# One REST answer of JSON, `$1`, as GitHub sends it — and, in a world with `etags`, as
+# GitHub answers a conditional request: every answer carries an `ETag` (a digest of
+# its body), and a read sending the current one back in `If-None-Match` is answered
+# `304 Not Modified` with no body, which `gh` prints as its status line and headers
+# under `--include` and exits non-zero on, as on every status above 299. A world with
+# no `etags` sends none, as a host that never did, and one whose `etags` reads
+# `oversized` or `control` sends one no client should send back. Every answer is listed in
+# `conditional.log` — status, the call's line in `gh-calls.log`, path, the
+# `If-None-Match` sent, the `ETag` answered — because which reads GitHub did not count
+# is readable nowhere else.
+conditional_json() {
+  local body="$1" include=false etag="" sent="" previous="" argument call
+  call="$(wc -l <"$STATE/gh-calls.log" 2>/dev/null | tr -d ' ' || printf 0)"
+  for argument in "${ARGUMENTS[@]}"; do
+    [ "$argument" = "--include" ] && include=true
+    if [ "$previous" = "-H" ]; then
+      case "$argument" in [Ii]f-[Nn]one-[Mm]atch:*) sent="${argument#*:}"; sent="${sent# }" ;; esac
+    fi
+    previous="$argument"
+  done
+  if [ -f "$STATE/etags" ]; then
+    etag="$(printf '%s' "$body" | cksum | cut -d' ' -f1)"
+    # A world whose `etags` reads `oversized` sends a tag far longer than any GitHub
+    # sends, which a client must not echo back on its argument vector.
+    case "$(cat "$STATE/etags")" in
+      oversized) etag="$(printf '%0400d' "$etag")" ;;
+      # One carrying a control character, which no `ETag` may.
+      control) etag="$etag$(printf '\001')x" ;;
+    esac
+    etag="\"$etag\""
+  fi
+  if [ -n "$etag" ] && [ "$sent" = "$etag" ]; then
+    [ -n "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \
+      || printf '304\t%s\t%s\t%s\t%s\n' "$call" "${ARGUMENTS[1]}" "$sent" "$etag" >>"$STATE/conditional.log"
+    [ "$include" = false ] \
+      || printf 'HTTP/2.0 304 Not Modified\nEtag: %s\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 4999\nX-Ratelimit-Resource: core\n\n' "$etag"
+    printf 'gh: HTTP 304\n' >&2
+    exit 1
+  fi
+  [ -n "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \
+    || printf '200\t%s\t%s\t%s\t%s\n' "$call" "${ARGUMENTS[1]}" "$sent" "$etag" >>"$STATE/conditional.log"
+  if [ "$include" = true ]; then
+    printf 'HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\n'
+    [ -z "$etag" ] || printf 'Etag: %s\n' "$etag"
+    printf 'X-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 4999\nX-Ratelimit-Resource: core\n\n'
+  fi
+  printf '%s\n' "$body"
+  exit 0
+}
+
 command="${1:-}"; shift || true
 
 case "$command" in
@@ -751,8 +823,7 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         if [ "$runs" = "0" ]; then
           # No workflow has run on that commit, which is what a commit nothing was
           # opened against reports.
-          printf '{"total_count":0,"workflow_runs":[]}\n'
-          exit 0
+          conditional_json '{"total_count":0,"workflow_runs":[]}'
         fi
         # A run whose own record says it ran against something that is not a commit
         # hash. The commit a job's check is attached to is taken off this field
@@ -778,8 +849,7 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           id=1
           rows="{\"id\":1,\"name\":\"ci\",\"head_branch\":\"feature\",\"head_sha\":\"$head_sha\",\"event\":\"pull_request\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/$slug/actions/runs/1\"}"
         fi
-        printf '{"total_count":%s,"workflow_runs":[%s]}\n' "$id" "$rows"
-        exit 0 ;;
+        conditional_json "$(printf '{"total_count":%s,"workflow_runs":[%s]}' "$id" "$rows")" ;;
       */commits/*/check-suites)
         # GitHub's "List check suites for a Git reference": one suite per app that has
         # posted — or been asked to — about the commit, with where it is and how many
@@ -804,12 +874,9 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         printf '{"total_count":%s,"check_suites":[%s]}\n' "$id" "$rows"
         exit 0 ;;
       */actions/runs/*/jobs)
-        # Every job is the first run's: a world listing several runs lists its jobs once.
-        run="${path%/jobs}"; run="${run##*/}"
-        if [ "$run" != "1" ]; then
-          printf '{"total_count":0,"jobs":[]}\n'
-          exit 0
-        fi
+        # The jobs of the run asked about: the rows naming that run, and a row naming
+        # none is the first run's.
+        asked_run="${path%/jobs}"; asked_run="${asked_run##*/}"
         # The same rows the rollup is rendered from, as the jobs of that one run —
         # so what this host reports through either source and what it acts on when
         # asked to merge cannot disagree. A job's id is its row, which is the id
@@ -817,26 +884,27 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         # the rollup reports that check's `detailsUrl` as: one check, one place on
         # the host, whichever source a credential can read it from.
         slug="${path#repos/}"; slug="${slug%%/actions/*}"
-        rows=""; separator=""; row=0; entry=""
-        while IFS='|' read -r name status conclusion required kind; do
+        rows=""; separator=""; row=0; listed=0; entry=""
+        while IFS='|' read -r name status conclusion required kind run; do
           [ -n "$name" ] || continue
           row=$((row + 1))
           # A commit status is posted by an integration, not run as a job: Actions
           # never lists one.
           [ "$kind" != "status" ] || continue
+          [ "${run:-1}" = "$asked_run" ] || continue
+          listed=$((listed + 1))
           if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
           # A job still running has no completion, which the Actions API says as null.
           if [ "$status" = "completed" ]; then done_at="\"${STARTED%:00Z}:30Z\""; else done_at=null; fi
-          rows="$rows$separator{\"id\":$row,\"name\":\"$name\",\"status\":\"$status\",\"conclusion\":$entry,\"html_url\":\"https://github.com/$slug/actions/runs/1/job/$row\",\"started_at\":\"$STARTED\",\"completed_at\":$done_at}"
+          rows="$rows$separator{\"id\":$row,\"name\":\"$name\",\"status\":\"$status\",\"conclusion\":$entry,\"html_url\":\"https://github.com/$slug/actions/runs/${run:-1}/job/$row\",\"started_at\":\"$(started_of "${run:-1}")\",\"completed_at\":$done_at}"
           separator=","
         done <"$CHECKS" 2>/dev/null || true
-        total="$row"
+        total="$listed"
         # A page that held entries back. The listing says how many there are, and a
         # build that read the short list as the whole answer would wait for a check
         # it was never shown.
-        if [ "$malformed" = "actions-only-truncated" ]; then total=$((row + 1)); fi
-        printf '{"total_count":%s,"jobs":[%s]}\n' "$total" "$rows"
-        exit 0 ;;
+        if [ "$malformed" = "actions-only-truncated" ]; then total=$((listed + 1)); fi
+        conditional_json "$(printf '{"total_count":%s,"jobs":[%s]}' "$total" "$rows")" ;;
       */actions/jobs/*/logs)
         job="${path%/logs}"; job="${job##*/}"
         job_log "$job"
@@ -895,7 +963,7 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
             exit 0 ;;
         esac
         contexts=""; separator=""
-        while IFS='|' read -r name status conclusion required kind; do
+        while IFS='|' read -r name status conclusion required kind run; do
           [ -n "$name" ] || continue
           [ "$required" = "true" ] || continue
           contexts="$contexts$separator{\"context\":\"$name\",\"integration_id\":15368}"
@@ -926,6 +994,16 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         *) shift ;;
       esac
     done
+    # GitHub hands `run view --log` the whole run's log archive, which does not exist
+    # while any job of the run is still going — so it refuses the log of a job that
+    # has finished, for as long as a sibling of it in the same run has not.
+    run_of_job="$(awk -F'|' -v want="$job" 'NF && ++row == want { print ($6 == "" ? 1 : $6) }' "$CHECKS" 2>/dev/null || printf '')"
+    if [ -n "$run_of_job" ] && awk -F'|' -v run="$run_of_job" \
+      'NF && $5 != "status" && ($6 == "" ? 1 : $6) == run && $2 != "completed" { going = 1 } END { exit !going }' \
+      "$CHECKS" 2>/dev/null; then
+      printf 'run %s is still in progress; logs will be available when it is complete\n' "$run_of_job" >&2
+      exit 1
+    fi
     job_log "$job"
     exit 0
     ;;
@@ -1002,8 +1080,8 @@ done
 # `pr checks --required`, below.
 rollup() {
   printf '['
-  local separator="" name status conclusion required kind entry completed state row=0 rows="${1:-$CHECKS}"
-  while IFS='|' read -r name status conclusion required kind; do
+  local separator="" name status conclusion required kind run entry completed state row=0 rows="${1:-$CHECKS}"
+  while IFS='|' read -r name status conclusion required kind run; do
     [ -n "$name" ] || continue
     row=$((row + 1))
     # A row whose fifth field is `status` is a commit status an integration posted,
@@ -1024,8 +1102,8 @@ rollup() {
     # A run that has completed says when, as GitHub's rollup does; one still going
     # carries the zero time, which is how GitHub spells "not yet".
     if [ "$status" = "completed" ]; then completed="${STARTED%:00Z}:30Z"; else completed="0001-01-01T00:00:00Z"; fi
-    printf '%s{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s,"detailsUrl":"https://github.com/%s/actions/runs/1/job/%s","startedAt":"%s","completedAt":"%s"}' \
-      "$separator" "$name" "$status" "$entry" "$repo" "$row" "$STARTED" "$completed"
+    printf '%s{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s,"detailsUrl":"https://github.com/%s/actions/runs/%s/job/%s","startedAt":"%s","completedAt":"%s"}' \
+      "$separator" "$name" "$status" "$entry" "$repo" "${run:-1}" "$row" "$STARTED" "$completed"
     separator=","
   done <"$rows" 2>/dev/null || true
   printf ']'
@@ -1034,7 +1112,7 @@ rollup() {
 verdict() {
   local name status conclusion required total settled red context rows="${1:-$CHECKS}"
   total=0; settled=0; red=0
-  while IFS='|' read -r name status conclusion required kind; do
+  while IFS='|' read -r name status conclusion required kind run; do
     [ -n "$name" ] || continue
     [ "$required" = "true" ] || continue
     total=$((total + 1))
@@ -1230,7 +1308,7 @@ case "$subcommand" in
       exit 1
     fi
     rows=""; separator=""; row=0; unsettled=0
-    while IFS='|' read -r name status conclusion required kind; do
+    while IFS='|' read -r name status conclusion required kind run; do
       [ -n "$name" ] || continue
       # Counted over every row, filtered or not, so the job id a row reports is the
       # one `gh run view --job` answers to.
@@ -1238,7 +1316,7 @@ case "$subcommand" in
       if [ "$only_required" = "1" ] && [ "$required" != "true" ]; then continue; fi
       [ "$status" = "completed" ] || unsettled=1
       # A commit status is where its integration said it is, which names no job.
-      link="https://github.com/$repo/actions/runs/1/job/$row"
+      link="https://github.com/$repo/actions/runs/${run:-1}/job/$row"
       [ "$kind" != "status" ] || link="https://ci.example.com/$repo/$row"
       rows="$rows$separator{\"name\":\"$name\",\"state\":\"$status\",\"link\":\"$link\"}"
       separator=","
@@ -1312,11 +1390,7 @@ case "$subcommand" in
     case "${ARGUMENTS[1]}" in *\?*) rest_query="${ARGUMENTS[1]#*\?}" ;; esac
     slug="${rest_call#repos/}"; slug="$(printf '%s' "$slug" | cut -d/ -f1-2)"
     answered() {
-      if [ "$include" = true ]; then
-        printf 'HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: 4999\nX-Ratelimit-Resource: core\n\n'
-      fi
-      printf '%s\n' "$1"
-      exit 0
+      conditional_json "$1"
     }
     # What GitHub answers a credential the repository does not let read its check runs
     # or commit statuses: a 403, which says nothing about whether there are any.
@@ -1428,18 +1502,6 @@ case "$subcommand" in
         if [ "$malformed" = "checks-uncounted" ]; then answered '{"check_runs":[]}'; fi
         rows="$(rows_for "$sha")"
         only="$(query_value check_name)"
-        # A lookup of one check's job, which is where a host that will not say where a
-        # check ran says so.
-        if [ -n "$only" ]; then
-          case "$malformed" in
-            no-check-list)
-              [ "$include" = false ] || printf 'HTTP/2.0 422 Unprocessable Entity\nContent-Type: application/json; charset=utf-8\n\n'
-              printf 'gh: the host will not list the checks on this commit (HTTP 422)\n' >&2
-              exit 1 ;;
-            non-list)
-              answered '{"total_count":0,"check_runs":{"soon":true}}' ;;
-          esac
-        fi
         # A host whose check runs say they ran against something that is not a commit
         # hash: the commit a check is attached to is read off this field, so this is
         # where that answer arrives malformed on the REST path.
@@ -1448,7 +1510,7 @@ case "$subcommand" in
         # A check run whose record does not say which commit it ran against.
         if [ "$malformed" = "checks-headless" ]; then run_head=null; fi
         runs=""; separator=""; row=0; total=0
-        while IFS='|' read -r name status conclusion required kind; do
+        while IFS='|' read -r name status conclusion required kind run; do
           [ -n "$name" ] || continue
           # Counted over every row, so the job id a row reports is the one `gh run view
           # --job` answers to.
@@ -1457,14 +1519,24 @@ case "$subcommand" in
           [ -z "$only" ] || [ "$name" = "$only" ] || continue
           if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
           if [ "$status" = "completed" ]; then completed="\"${STARTED%:00Z}:30Z\""; else completed=null; fi
-          details=",\"details_url\":\"https://github.com/$slug/actions/runs/1/job/$row\""
-          if [ -n "$only" ]; then
-            case "$malformed" in
-              no-job) details="" ;;
-              jobless-link) details=",\"details_url\":\"https://github.com/$slug/actions/runs/1\"" ;;
-            esac
-          fi
-          runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details,\"html_url\":\"https://github.com/$slug/runs/$row\",\"started_at\":\"$STARTED\",\"completed_at\":$completed}"
+          details=",\"details_url\":\"https://github.com/$slug/actions/runs/${run:-1}/job/$row\""
+          html=",\"html_url\":\"https://github.com/$slug/runs/$row\""
+          # A check run that will not say where it ran — no address at all, or a details
+          # URL that is not a job's — which is where a host that will not name the job
+          # a check's log is asked for by says so.
+          case "$malformed" in
+            no-job) details=""; html="" ;;
+            jobless-link) details=",\"details_url\":\"https://github.com/$slug/actions/runs/${run:-1}\"" ;;
+            # A third-party integration's own job page, whose number is no job of this
+            # repository's Actions.
+            foreign-job) details=",\"details_url\":\"https://ci.example.com/job/$row\"" ;;
+            # Another repository's job on the same host, and job pages whose run or job
+            # is not a number.
+            other-repository-job) details=",\"details_url\":\"https://github.com/acme-corp/elsewhere/actions/runs/${run:-1}/job/$row\"" ;;
+            unnumbered-run) details=",\"details_url\":\"https://github.com/$slug/actions/runs/latest/job/$row\"" ;;
+            unnumbered-job) details=",\"details_url\":\"https://github.com/$slug/actions/runs/${run:-1}/job/first\"" ;;
+          esac
+          runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details$html,\"started_at\":\"$(started_of "${run:-1}")\",\"completed_at\":$completed}"
           separator=","
           total=$((total + 1))
         done <"$rows" 2>/dev/null || true
@@ -1479,12 +1551,15 @@ case "$subcommand" in
         fi
         rows="$(rows_for "$sha")"
         statuses=""; separator=""; row=0; total=0
-        while IFS='|' read -r name status conclusion required kind; do
+        while IFS='|' read -r name status conclusion required kind run; do
           [ -n "$name" ] || continue
           row=$((row + 1))
           [ "$kind" = "status" ] || continue
           if [ "$status" = "completed" ]; then state="$conclusion"; else state=pending; fi
-          statuses="$statuses$separator{\"context\":\"$name\",\"state\":\"$state\",\"target_url\":\"https://ci.example.com/$slug/$row\",\"created_at\":\"$STARTED\",\"updated_at\":\"$STARTED\"}"
+          target="https://ci.example.com/$slug/$row"
+          # An integration that links every context it posts to one dashboard.
+          [ ! -f "$STATE/statuses-share-url" ] || target="https://ci.example.com/$slug/dashboard"
+          statuses="$statuses$separator{\"context\":\"$name\",\"state\":\"$state\",\"target_url\":\"$target\",\"created_at\":\"$STARTED\",\"updated_at\":\"$STARTED\"}"
           separator=","
           total=$((total + 1))
         done <"$rows" 2>/dev/null || true

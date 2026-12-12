@@ -46,7 +46,8 @@
             "onevcs-contract",
             "onevcs-recovery",
             "onevcs-export-cancellation",
-            "onevcs-recovery-cost"
+            "onevcs-recovery-cost",
+            "onevcs-check-watch"
           ]
         }
       ],
@@ -82,7 +83,8 @@
           "target": "test",
           "projects": [
             "onevcs-recovery",
-            "onevcs-export-workload"
+            "onevcs-export-workload",
+            "onevcs-check-watch"
           ]
         }
       ],
@@ -94,6 +96,7 @@
         "{projectRoot}/scripts/draft-early-lift-budget*",
         "{projectRoot}/scripts/retire-hour-host-requests-budget*",
         "{projectRoot}/scripts/boundary-sanitize-budget*",
+        "{projectRoot}/scripts/check-watch-hour-host-requests-budget*",
         "{projectRoot}/scripts/export-*",
         "{projectRoot}/budgets.yaml",
         "{workspaceRoot}/scripts/recoverable-budget.schema.json",

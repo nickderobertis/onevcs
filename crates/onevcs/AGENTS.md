@@ -575,7 +575,12 @@ What is easy to undo is how `publish.rs` holds the lifecycle's rules.
   lift, a ready change's, and `change-auto`'s merge — so one bound covers it, each check
   transition is reported once (keyed on status, conclusion *and* the run's start, since a
   re-run can complete exactly as the skipped run had), and `checks-settled` is recorded
-  once.
+  once. Readings and logs are remembered per **execution** (`host::Execution`: the
+  details URL with the name, the name alone where the host gave no URL), never per name,
+  and the standings follow reads its history the same way: two runs sharing names on one
+  commit otherwise overwrote each other every poll, re-reporting and re-downloading all
+  of them. A settled execution's log is fetched on its transition only, so once, and a
+  refused fetch is not repeated while its reading stands (`tests/e2e/check_executions.rs`).
 - **`policy::GreenDraft` is the one statement of the table**, asked by the publication
   and by `rules check`; a second `match` on publication and approvals would drift.
 - **Every phase reads what is required from the host's declaration** (`Watcher::declared`,
@@ -642,6 +647,14 @@ What is easy to undo is how `publish.rs` holds the lifecycle's rules.
   `mergedAt` and `autoMergeAllowed` stay GraphQL, and their rate limits are waited out
   the same way. In the stand-in, a *reading* of the checks is a `check-runs?per_page`
   call, and everything that moves "after the n-th reading" counts those.
+- **A repeated REST read inside one operation is conditional** (`GitHub::rest`): it sends
+  the last answer's `ETag` as `If-None-Match`, and a `304` — which GitHub does not count
+  against the allowance — is answered with the kept answer, so an unchanged poll costs
+  nothing. Kept per operation like `Listed`; an answer without an `ETag` is read in full.
+  The stand-in sends `ETag`s only in a world with `gh-state/etags` and lists every REST
+  answer in `conditional.log`; the budget `check-watch-hour-host-requests` is read off it.
+  The journey that writes that record runs as its own tier, `onevcs-check-watch`
+  (`check-watch-tier`), so `onevcs:budgets` waits on it and never on all of `onevcs-e2e`.
 - **The landing command a `pushed-unverified` reason names is `onevcs status`'s**
   (`status::next_without_the_host`), decided again after the branch is handed back
   (`publish::relanded`): a `recover` that pushed has attested the copy it hands back, so
@@ -1236,15 +1249,16 @@ script written beside them that answered to what they asked.
   reads as what the check printed. `publish` says so on stderr and records the check
   without its log rather than failing, because the log is evidence and `conclusion`
   is what decided the merge.
-- **A check's name is matched against the host's own names, never passed to `gh`.**
-  Both log calls find the job by matching it — against `gh pr checks`'s `name` field,
-  or against the job names the Actions API lists — and then ask for the log by the
-  job's *id*. So `addressable`, which guards values that really do enter the argument
-  vector, is not what a check's name is checked by: it refused whitespace, and every
-  GitHub matrix job is named `check (macos-latest)`, so every matrix check on every
-  change request was recorded with no log while the warning blamed the host. Which is
-  the second half: this build refusing a name and the host declining to produce a log
-  are two answers and read as two, because the next move differs.
+- **A log is asked of the execution's own job, never found by the check's name.** The
+  job id is read off the details URL the reading itself carries, and the log comes from
+  the per-job request (`repos/<repo>/actions/jobs/<id>/logs`) on either check source. A
+  name is not one execution: a re-run or a second trigger puts a second run of every
+  check on one commit, and a name search picked either — and `gh run view --log`, which
+  it used, is refused while any job of the run is going (onevcs#632). A check's name
+  never enters the argument vector, so `addressable` is not what it is checked by: it
+  refused whitespace, and every matrix job is named `check (macos-latest)`. This build
+  refusing a name and the host declining to produce a log are two answers and read as
+  two, because the next move differs.
 
 ## Releases are what follows a landing, and two distinctions carry the whole thing
 

@@ -848,7 +848,34 @@ pub struct Check {
     pub completed_at: Option<String>,
 }
 
+/// Which run of a check one reading is about, so that two runs sharing a name — a
+/// re-run, or a second trigger of one workflow on one commit — are remembered apart.
+///
+/// The host's own address for that run is its identity: a GitHub check run's details
+/// URL names its job, which no other run shares. It is taken with the name, because an
+/// integration may link several differently named checks to one page — two commit
+/// statuses sharing a dashboard's URL are still two checks. Only a check the host
+/// reports no address for is known by its name alone, which is all such a check offers.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Execution {
+    /// The run at this address on the host, and the name it ran under.
+    At { url: Url, name: String },
+    /// A check the host reported no address for, by its name.
+    Named(String),
+}
+
 impl Check {
+    /// Which run of its check this reading is about — see [`Execution`].
+    pub(crate) fn execution(&self) -> Execution {
+        match &self.url {
+            Some(url) => Execution::At {
+                url: url.clone(),
+                name: self.name.clone(),
+            },
+            None => Execution::Named(self.name.clone()),
+        }
+    }
+
     /// Whether this check has reached a terminal state.
     pub fn settled(&self) -> bool {
         self.status.eq_ignore_ascii_case("completed")
@@ -997,7 +1024,90 @@ pub struct GitHub {
     /// What blocks a merge into each base, as one operation read it — see
     /// [`GitHub::required_by`].
     required: Required,
+    /// The last answer each REST read gave in this operation, with its `ETag` — see
+    /// [`GitHub::rest`].
+    conditional: Conditional,
 }
+
+/// The last answer each REST path gave inside one operation, with the `ETag` GitHub
+/// sent it with, so the next read of that path asks whether anything changed rather
+/// than for the whole answer again. GitHub answers that question with `304 Not
+/// Modified` when nothing has, and a `304` is not counted against the hourly
+/// allowance — which is what makes a poll on which nothing changed cost nothing.
+///
+/// Kept per operation, as [`Listed`] is: an answer never outlives the operation that
+/// read it, and only the current operation's answers are held. A `304` stands for
+/// exactly the answer it repeats, so reusing it can never change what a read decides.
+///
+/// That last sentence is also why the operation scoping and the reset on `clone` have no
+/// journey of their own: they bound what is held, and decide no answer — a kept answer
+/// from another operation, sent back, would still be answered `304` only where it is
+/// the host's current answer. Every operation this crate runs asks `Hosting::for_repo`
+/// for a fresh `GitHub`, so the only way to carry one instance into a second operation is
+/// a consumer's `Hosting` delegating every `RemoteHost` method to a shared instance —
+/// a hundred lines of double to show memory freed. What is proved instead, by
+/// `tests/e2e/check_executions.rs`, is that the verdict is the same whether the host
+/// answers `304`s, full answers, or tags this build declines to send back.
+#[derive(Debug, Default)]
+struct Conditional(std::sync::Mutex<BTreeMap<String, Kept>>);
+
+/// One REST path's last answer, the `ETag` it came with, and the operation it was
+/// read in.
+#[derive(Debug)]
+struct Kept {
+    operation: u64,
+    etag: String,
+    body: serde_json::Value,
+}
+
+impl Conditional {
+    /// What `path` last answered in the current operation, and its `ETag`.
+    fn kept(&self, path: &str) -> Option<(String, serde_json::Value)> {
+        let operation = OPERATION.with(std::cell::Cell::get)?;
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .filter(|kept| kept.operation == operation)
+            .map(|kept| (kept.etag.clone(), kept.body.clone()))
+    }
+
+    /// Keep `body` as what `path` answers under `etag` for the rest of the current
+    /// operation, dropping whatever an earlier operation left; outside an operation,
+    /// keep nothing.
+    fn keep(&self, path: &str, etag: &str, body: &serde_json::Value) {
+        let Some(operation) = OPERATION.with(std::cell::Cell::get) else {
+            return;
+        };
+        let mut held = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        held.retain(|_, kept| kept.operation == operation);
+        held.insert(
+            path.to_owned(),
+            Kept {
+                operation,
+                etag: etag.to_owned(),
+                body: body.clone(),
+            },
+        );
+    }
+}
+
+impl Clone for Conditional {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Conditional {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Conditional {}
 
 /// The checks each base requires, by base, with the operation that read them: kept
 /// for the rest of that operation and for nobody else, as [`Listed`] keeps what a
@@ -1182,102 +1292,49 @@ impl GitHub {
             repo,
             listed: Listed::default(),
             required: Required::default(),
+            conditional: Conditional::default(),
         })
     }
 
-    /// Two calls, because `gh` addresses a job's log by the job's *id* and a check's
-    /// name is not one. This build once passed the name to `gh run view --job`, which
-    /// has never accepted anything but a number — so the artifact every settled check
-    /// carried held a refusal to produce a log rather than the log, and no offline
-    /// journey could tell, because the program standing in for `gh` answered to the
-    /// name. The id is the last segment of the details URL the check run on the head
-    /// reports, found by GitHub's REST `check_name` filter.
-    fn job_log(&self, cr: &ChangeRequest, check: &Check) -> Result<String> {
-        let name = check.name.as_str();
-        let head = match &check.head {
-            Some(head) => head.clone(),
-            None => pull_head(&self.pull(&cr.id.0)?)?,
-        };
-        let sha = commit(&head)?;
-        let value = self
-            .rest(&format!(
-                "repos/{}/commits/{sha}/check-runs?check_name={}&per_page={PAGE}",
-                self.repo,
-                url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>(),
-            ))
-            .map_err(|error| match gh::Unanswered::of(&error) {
-                Some(_) => error,
-                None => invalid(format!(
-                    "GitHub would not say where check {name:?} on {} ran: {error}",
-                    cr.url
-                )),
-            })?;
-        // Rejected here rather than searched through: a host that answered with
-        // something other than a list of checks has not said this check has no job,
-        // and reporting it as though it had would put the wrong reason in the
-        // artifact an operator reads to find out why there is no log.
-        let entries = value
-            .get("check_runs")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "GitHub returned a non-list of checks on {}, so where check {name:?} ran \
-                     cannot be read from it: {value}",
-                    cr.url
-                ))
-            })?;
-        let link = entries
-            .iter()
-            .find(|entry| entry.get("name").and_then(|value| value.as_str()) == Some(name))
-            .and_then(|entry| entry.get("details_url"))
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| {
-                invalid(format!(
-                    "the host reports no job for check {name:?} on {}",
-                    cr.url
-                ))
-            })?;
-        let job = link
-            .rsplit_once("/job/")
-            .map(|(_, id)| id)
-            .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "the host says check {name:?} ran at {link:?}, which names no job this build \
-                     can ask for a log"
-                ))
-            })?;
-        gh::invoke_content(&["run", "view", "--repo", &self.repo, "--log", "--job", job])
-    }
-
-    /// One check's log, from whichever source this credential can read.
+    /// One check's log: the log of the job its own details URL names, asked of GitHub's
+    /// per-job log request.
     ///
-    /// The same order [`RemoteHost::change_checks`] consults them in, for the same
-    /// reason: the check runs on the head report where *every* check ran, including
-    /// one no workflow produced, and the Actions API answers for the ones it owns when the
-    /// credential may not read the rollup at all.
+    /// Addressed by the execution rather than by the check's name, because a name is
+    /// not one execution: a re-run, or a second trigger of one workflow, puts a second
+    /// run of every check on the same commit, and a search by name finds whichever the
+    /// host lists first — so the refusal for a red check could carry its passing
+    /// namesake's log. The details URL is the host's own address for this run, and its
+    /// last segment is the job's id, which the per-job request answers to. That request
+    /// is GitHub Actions', so it is the same one whichever source the check was read
+    /// from, and a credential that may read only Actions reaches it too. It answers for
+    /// a completed job while other jobs of its run are still going, which `gh run view
+    /// --log` refuses to do — that refusal, repeated on every poll for as long as a run
+    /// was going, is what this replaced.
+    ///
+    /// This build once passed a check's *name* to `gh run view --job`, which has never
+    /// accepted anything but a number, and no offline journey could tell because the
+    /// program standing in for `gh` answered to the name — so the id is read from what
+    /// the host reported, and the stand-in answers to ids alone.
     fn log_of(&self, cr: &ChangeRequest, check: &Check) -> Result<String> {
         let name = check.name.as_str();
-        match consult()? {
-            Consult::StatusChecks => self.job_log(cr, check),
-            Consult::Actions => self.actions_log(cr, name),
-            // As above, and for the same reason: where a check ran is a question
-            // the check runs can answer about every check, and only a credential
-            // that may not ask it at all has cause to ask a narrower source.
-            Consult::Either => self.job_log(cr, check).or_else(|reported| {
-                if !check_rollup_refused_for_pat(&reported) {
-                    return Err(reported);
-                }
-                self.actions_log(cr, name).map_err(|actions| {
-                    invalid(format!(
-                        "neither of GitHub's check sources would produce the log of check \
-                         {name:?} on {}: its check runs answered {reported}, and the Actions API \
-                         answered {actions}",
-                        cr.url
-                    ))
-                })
-            }),
-        }
+        let link = check.url.as_ref().ok_or_else(|| {
+            invalid(format!(
+                "the host reports no job for check {name:?} on {}",
+                cr.url
+            ))
+        })?;
+        let job = actions_job(link, &cr.url, &self.repo).ok_or_else(|| {
+            invalid(format!(
+                "the host says check {name:?} ran at {:?}, which names no job of {}'s GitHub \
+                 Actions this build can ask for a log",
+                link.as_str(),
+                self.repo
+            ))
+        })?;
+        gh::invoke_content(&[
+            "api",
+            &format!("repos/{}/actions/jobs/{job}/logs", self.repo),
+        ])
     }
 
     /// Every check the host's own rollup reports on a change request.
@@ -1374,11 +1431,12 @@ impl GitHub {
     /// processed the push, and a build that kept asking about the head it first saw
     /// would go on asking about a commit this run replaced for as long as it
     /// watched. The rollup source re-reads the same field on every call for the same
-    /// reason; this is that, on the source a fine-grained token is left with.
+    /// reason; this is that, on the source a fine-grained token is left with. Each is a
+    /// [`GitHub::rest`] read, so asked again by one watch it is a conditional request.
     fn actions_jobs(&self, cr: &ChangeRequest) -> Result<Vec<Job>> {
         let current = pull_head(&self.pull(&cr.id.0)?)?;
         let sha = commit(&current)?;
-        let runs = self.api(&format!(
+        let runs = self.rest(&format!(
             "repos/{}/actions/runs?head_sha={sha}&per_page={PAGE}",
             self.repo
         ))?;
@@ -1398,7 +1456,7 @@ impl GitHub {
             // and a build that stamped the question onto the answer could not tell a
             // host that disagreed.
             let head = reported_sha(run, "head_sha")?;
-            let listing = self.api(&format!(
+            let listing = self.rest(&format!(
                 "repos/{}/actions/runs/{id}/jobs?per_page={PAGE}",
                 self.repo
             ))?;
@@ -1592,28 +1650,6 @@ impl GitHub {
             })
     }
 
-    /// The log of the Actions job one check ran in, addressed by the job's id.
-    ///
-    /// The id comes from the same listing the checks did, so the name matched here
-    /// is the name reported there — the two cannot drift apart the way a check's
-    /// name and a details URL parsed out of a second command can.
-    fn actions_log(&self, cr: &ChangeRequest, name: &str) -> Result<String> {
-        let job = self
-            .actions_jobs(cr)?
-            .into_iter()
-            .find(|job| job.name == name)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "GitHub Actions reports no job named {name:?} on the head commit of {}",
-                    cr.url
-                ))
-            })?;
-        gh::invoke_content(&[
-            "api",
-            &format!("repos/{}/actions/jobs/{}/logs", self.repo, job.id),
-        ])
-    }
-
     fn api(&self, path: &str) -> Result<serde_json::Value> {
         gh::json(&gh::invoke(&["api", path])?)
     }
@@ -1667,8 +1703,28 @@ impl GitHub {
     /// One REST read, asked with `--include` so a request the host did not answer —
     /// rate limited, failing on its own side, or never reached — is told from one it
     /// refused, and is a [`gh::Unanswered`] carrying the reset its headers name.
+    ///
+    /// Asked again inside one operation, it is a conditional request: it carries the
+    /// `ETag` of the answer this path last gave, and a `304 Not Modified` is answered
+    /// with that kept answer — GitHub does not count a `304` against the hourly
+    /// allowance, so a watch's poll on which nothing changed costs nothing. An answer
+    /// that came without an `ETag` is read in full every time, as it always was.
     fn rest(&self, path: &str) -> Result<serde_json::Value> {
-        let answer = gh::attempt(&["api", path, "--include"])?;
+        let kept = self.conditional.kept(path);
+        let condition = kept
+            .as_ref()
+            .map(|(etag, _)| format!("If-None-Match: {etag}"));
+        let mut asked = vec!["api", path, "--include"];
+        if let Some(condition) = &condition {
+            asked.extend(["-H", condition.as_str()]);
+        }
+        let answer = gh::attempt(&asked)?;
+        let response = gh::Response::read(&answer.stdout);
+        if response.status == Some(gh::NOT_MODIFIED) {
+            if let Some((_, body)) = kept {
+                return Ok(body);
+            }
+        }
         if answer.code != Some(0) {
             return Err(
                 match gh::Unanswered::read(&gh::what_was_asked(&["api", path]), &answer) {
@@ -1677,7 +1733,11 @@ impl GitHub {
                 },
             );
         }
-        gh::json(&gh::Response::read(&answer.stdout).body)
+        let body = gh::json(&response.body)?;
+        if let Some(etag) = response.etag() {
+            self.conditional.keep(path, etag, &body);
+        }
+        Ok(body)
     }
 
     /// One change request by its number, as GitHub's REST API describes it: its head,
@@ -1883,10 +1943,35 @@ fn is_commit_hash(sha: &str) -> bool {
     !sha.is_empty() && sha.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// The id of the GitHub Actions job `link` is the page of, where it is one of `repo`'s
+/// on the host `change` is on: `<host>/<owner>/<name>/actions/runs/<run>/job/<id>`.
+///
+/// Held to that whole shape rather than to a trailing `/job/<id>`, because a details URL
+/// is whatever the integration that posted the check chose — a third-party CI's
+/// `https://ci.example/job/123`, or another repository's job — and its number asked of
+/// this repository's per-job request would fetch an unrelated job's log as this check's.
+fn actions_job<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'link str> {
+    if link.scheme() != change.scheme() || link.host_str() != change.host_str() {
+        return None;
+    }
+    let (owner, name) = repo.split_once('/')?;
+    let segments: Vec<&str> = link.path_segments()?.filter(|s| !s.is_empty()).collect();
+    let digits = |segment: &str| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit());
+    match segments.as_slice() {
+        [link_owner, link_name, "actions", "runs", run, "job", job]
+            if link_owner.eq_ignore_ascii_case(owner)
+                && link_name.eq_ignore_ascii_case(name)
+                && digits(run)
+                && digits(job) =>
+        {
+            Some(job)
+        }
+        _ => None,
+    }
+}
+
 /// One workflow job, as the Actions API reports it.
 struct Job {
-    /// What `gh api .../actions/jobs/<id>/logs` addresses its log by.
-    id: u64,
     /// The job's name, which is the name GitHub posts its check run under.
     name: String,
     /// Where it is, in the host's own vocabulary.
@@ -1895,7 +1980,8 @@ struct Job {
     conclusion: Option<String>,
     /// The commit its workflow run was reported against, off that run's own record.
     head: Option<Sha>,
-    /// Where a human reads this job on the host.
+    /// Where a human reads this job on the host, which names the job's id — what its
+    /// log is asked for by.
     url: Option<Url>,
     /// When the host says this job started.
     started_at: Option<String>,
@@ -1922,16 +2008,6 @@ fn job(entry: &serde_json::Value, cr: &ChangeRequest, head: Option<&Sha>) -> Res
             })
     };
     Ok(Job {
-        id: entry
-            .get("id")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| {
-                invalid(format!(
-                    "the Actions API returned a job on {} with no id, so its log cannot be asked \
-                     for: {entry}",
-                    cr.url
-                ))
-            })?,
         name: field("name")?.to_owned(),
         status: field("status")?.to_ascii_lowercase(),
         // Genuinely absent while a job is still running.

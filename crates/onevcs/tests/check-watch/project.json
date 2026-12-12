@@ -1,0 +1,65 @@
+{
+  "name": "onevcs-check-watch",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "targets": {
+    "test": {
+      "command": "just _check-watch-test",
+      // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The record this journey writes carries a fingerprint of every file under crates/onevcs/src, and the budget reader refuses a record whose fingerprint differs from the tree; keying the cache on fewer sources would replay a record the budget then refuses as stale. The journey itself is one publication of about four seconds.
+      "inputs": [
+        "{projectRoot}/project.json",
+        "sharedGlobals",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/src/**/*",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/check_executions.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/host.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/registry.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/world.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
+        "{workspaceRoot}/crates/onevcs/scripts/check-watch-hour-host-requests-budget*",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-check-watch.profdata",
+        "{workspaceRoot}/target/budget-records/check-watch.json"
+      ]
+    },
+    "test-quick": {
+      "command": "just _check-watch-test-quick",
+      // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The record this journey writes carries a fingerprint of every file under crates/onevcs/src, and the budget reader refuses a record whose fingerprint differs from the tree; keying the cache on fewer sources would replay a record the budget then refuses as stale. The journey itself is one publication of about four seconds.
+      "inputs": [
+        "{projectRoot}/project.json",
+        "sharedGlobals",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/src/**/*",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/check_executions.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/host.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/registry.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/world.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
+        "{workspaceRoot}/crates/onevcs/scripts/check-watch-hour-host-requests-budget*",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

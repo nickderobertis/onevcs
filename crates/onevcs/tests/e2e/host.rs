@@ -3263,19 +3263,20 @@ fn a_check_whose_job_the_host_will_not_name_is_recorded_rather_than_undoing_the_
     // The log of a check is not the check: a host that reports the check and then
     // will not say where it ran leaves the publication standing, and says why there
     // is no log on stderr rather than in an artifact that would read as the log.
-    // Four ways it can decline, because they are four different answers and an
-    // operator has to be told which one — in particular, a host that answered with
-    // something that is not a list of checks has not said this check has no job.
-    //
-    // None of the four is answered from somewhere else instead: a second source is
-    // asked only where the credential may never read the first, and a host that
-    // answered wrongly is not that. Reading these as "ask GitHub Actions" would
-    // report about workflow checks alone whenever the complete answer was garbled.
+    // Two ways it can decline, because they are two different answers and an
+    // operator has to be told which one: the check run names no address at all, or
+    // its details URL is not a job of this repository's Actions — a run's page, a
+    // third-party CI's own job page, another repository's job, or a job page whose run or
+    // job is not a number. The log is asked for by the job its own details URL names, so
+    // none is answered by searching for some other run of that name.
+    let not_a_job = "names no job of acme-corp/hosted's GitHub Actions";
     for (shape, reason) in [
-        ("no-check-list", "would not say where check"),
         ("no-job", "reports no job for check"),
-        ("jobless-link", "names no job this build can ask for a log"),
-        ("non-list", "returned a non-list of checks"),
+        ("jobless-link", not_a_job),
+        ("foreign-job", not_a_job),
+        ("other-repository-job", not_a_job),
+        ("unnumbered-run", not_a_job),
+        ("unnumbered-job", not_a_job),
     ] {
         let hosted = Hosted::new(AUTOMATED);
         hosted.world.host_checks(&[Check {
@@ -3300,6 +3301,14 @@ fn a_check_whose_job_the_host_will_not_name_is_recorded_rather_than_undoing_the_
             .stderr(predicate::str::contains("could not produce a log"))
             .stderr(predicate::str::contains(reason));
 
+        assert!(
+            hosted
+                .world
+                .host_calls()
+                .iter()
+                .all(|call| !call.contains("/actions/jobs/")),
+            "{shape}: no job's log was asked for"
+        );
         let checks = hosted.world.events_of(&token, "change-check");
         assert!(
             checks[0]["artifacts"]

@@ -21,12 +21,12 @@ use crate::event::{EventKind, Phase};
 use crate::gate_run::{self, Gate, Moment};
 use url::Url;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::boundary::TermScope;
 use crate::host::{
-    ChangeRequest, ChangeSpec, Check, CheckState, Hosting, MergeOutcome, Mergeability, RemoteHost,
-    Sha,
+    ChangeRequest, ChangeSpec, Check, CheckState, Execution, Hosting, MergeOutcome, Mergeability,
+    RemoteHost, Sha,
 };
 use crate::releases::TargetName;
 use crate::rules::{MergePolicy, Policy};
@@ -4123,14 +4123,18 @@ struct Watcher<'a> {
     /// when the required checks settle, or when the watch ends on a red check or its
     /// bound — whichever comes first.
     gate_recorded: bool,
-    /// What each check was last reported as, so only a transition is reported. Keyed
-    /// on the status, the conclusion *and* the run's start, because a run the host
-    /// re-attaches after a lift can complete exactly as the skipped one had, and it is
-    /// still a run of its own.
-    reported: Vec<(String, Transition)>,
-    /// What each settled check's log was stored as, so the refusal that names a red
-    /// check can quote it without fetching it from the host a second time.
-    logs: Vec<(String, crate::event::ArtifactId)>,
+    /// What each execution of a check was last reported as, so only a transition is
+    /// reported. Remembered per execution rather than per name, because two runs of one
+    /// workflow on one commit report every check twice under the same names, and read
+    /// by name each one's reading overwrote the other's on every poll — so every poll
+    /// reported both again, and fetched each settled one's log again. Compared on the
+    /// status, the conclusion *and* the run's start, because a run the host re-attaches
+    /// after a lift can complete exactly as the skipped one had, and it is still a run
+    /// of its own.
+    reported: BTreeMap<Execution, Transition>,
+    /// What each settled execution's log was stored as, so the refusal that names a red
+    /// check quotes that execution's own log without fetching it a second time.
+    logs: BTreeMap<Execution, crate::event::ArtifactId>,
     /// Whether `checks-settled` has been recorded, which it is once per watch.
     settled: bool,
     /// The verdict that `checks-settled` recorded — `passed` or `passed-with-skipped`
@@ -4179,8 +4183,8 @@ impl<'a> Watcher<'a> {
             started: std::time::Instant::now(),
             began: Moment::now(),
             gate_recorded: false,
-            reported: Vec::new(),
-            logs: Vec::new(),
+            reported: BTreeMap::new(),
+            logs: BTreeMap::new(),
             settled: false,
             verdict: None,
             declaration: None,
@@ -4262,16 +4266,13 @@ impl<'a> Watcher<'a> {
         // reaches neither the stream nor the verdict.
         let reported = Reported::of(answered.checks, self.pushed);
         for check in reported.checks() {
+            let execution = check.execution();
             let now = (
                 check.status.clone(),
                 check.conclusion.clone(),
                 check.started_at.clone(),
             );
-            let previous = self
-                .reported
-                .iter()
-                .find(|(name, _)| name == &check.name)
-                .map(|(_, was)| was.clone());
+            let previous = self.reported.get(&execution).cloned();
             if previous.as_ref() == Some(&now) {
                 continue;
             }
@@ -4280,11 +4281,13 @@ impl<'a> Watcher<'a> {
                 // The log records what the check printed; `conclusion`, already read,
                 // is what decides whether it blocks. So a host that will not hand
                 // one over is reported the way a stream that cannot be written is —
-                // on stderr, without failing the command over it.
+                // on stderr, without failing the command over it. Asked only on a
+                // transition of this execution's own reading, so a settled execution's
+                // log is fetched once, and a fetch the host refused is not asked again
+                // until that execution's reading changes.
                 match self.host.check_log(self.change, check) {
                     Ok(id) => {
-                        self.logs.retain(|(name, _)| name != &check.name);
-                        self.logs.push((check.name.clone(), id.clone()));
+                        self.logs.insert(execution.clone(), id.clone());
                         artifacts.push(crate::event::ArtifactRef {
                             id: id.0,
                             kind: "log".to_owned(),
@@ -4309,8 +4312,7 @@ impl<'a> Watcher<'a> {
                     state: check.state(),
                 },
             );
-            self.reported.retain(|(name, _)| name != &check.name);
-            self.reported.push((check.name.clone(), now));
+            self.reported.insert(execution, now);
         }
         Ok(Reading { reported, complete })
     }
@@ -4879,10 +4881,12 @@ fn await_the_merge(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<Wat
 /// check is on the host, so a person can open it, and the artifact this watch
 /// already stored the whole log as, with the command that prints it. A retry handed
 /// the word `checks-failed` and nothing else has to rediscover both.
-fn checks_failed(check: &Check, logs: &[(String, crate::event::ArtifactId)]) -> Error {
-    let stored = logs.iter().find(|(name, _)| name == &check.name);
+fn checks_failed(check: &Check, logs: &BTreeMap<Execution, crate::event::ArtifactId>) -> Error {
+    // The red execution's own log, never a namesake's: a passing run of the same check
+    // on the same commit is another execution with a log of its own.
+    let stored = logs.get(&check.execution());
     let said = stored
-        .and_then(|(_, id)| stream::read_artifact(&id.0).ok())
+        .and_then(|id| stream::read_artifact(&id.0).ok())
         .map(|log| excerpt(&log, "the whole log is the check's artifact"))
         .filter(|log| !log.trim().is_empty())
         .map(|log| format!(" It said:\n{}", guidance::quoted_output(&log)))
@@ -4893,7 +4897,7 @@ fn checks_failed(check: &Check, logs: &[(String, crate::event::ArtifactId)]) -> 
         .map(|url| format!(" It ran at {url}."))
         .unwrap_or_default();
     let evidence = stored
-        .map(|(_, id)| {
+        .map(|id| {
             format!(
                 " Its whole log is artifact {id} — `{command}`.",
                 id = id.0,

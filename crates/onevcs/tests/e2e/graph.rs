@@ -26,9 +26,10 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 13] = [
+const GATE_PROJECTS: [&str; 14] = [
     "github-workflows",
     "onevcs",
+    "onevcs-check-watch",
     "onevcs-compat",
     "onevcs-contract",
     "onevcs-e2e",
@@ -312,6 +313,7 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
         (
             "scripts/coverage.sh",
             &[
+                "onevcs-check-watch",
                 "onevcs-contract",
                 "onevcs-export-bounds",
                 "onevcs-export-cancellation",
@@ -535,6 +537,7 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
     assert_eq!(
         projects_running(&scoped, "check"),
         set(&[
+            "onevcs-check-watch",
             "onevcs-contract",
             "onevcs-export-bounds",
             "onevcs-export-cancellation",

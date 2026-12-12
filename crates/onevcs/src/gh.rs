@@ -612,6 +612,15 @@ impl Unanswered {
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
+/// The status GitHub answers a conditional request with when nothing changed since
+/// the answer whose `ETag` it carried. `gh` exits non-zero on it, as on every status
+/// above 299, and prints its status line and headers with `--include`.
+pub(crate) const NOT_MODIFIED: u16 = 304;
+
+/// The longest `ETag` this build will send back. GitHub's are a quoted digest, well
+/// under this; anything longer is not one of them.
+const ETAG_LIMIT: usize = 200;
+
 /// What one `gh api --include` wrote to standard output: the response's status line
 /// and headers, then its body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -665,6 +674,21 @@ impl Response {
             .iter()
             .find(|(header, _)| header.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// The response's `ETag`, where it sent one this build can send back as it came.
+    ///
+    /// The value goes back to the host as a request header on `gh`'s argument vector,
+    /// so it is held to what an `ETag` is — printable ASCII with no control character,
+    /// and short — and one that is not is no `ETag`: that answer is simply read in full
+    /// next time.
+    pub(crate) fn etag(&self) -> Option<&str> {
+        self.header("ETag").filter(|value| {
+            (1..=ETAG_LIMIT).contains(&value.len())
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+        })
     }
 
     /// Header `name` as a count — a limit, a remainder, seconds, or an epoch — or
