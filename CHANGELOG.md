@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.4](https://github.com/nickderobertis/onevcs/compare/v0.73.3...v0.73.4) - 2026-12-11
+
+### Added
+
+- *(link)* link a worktree file to the GitHub permalink holding its exact bytes ([#777](https://github.com/nickderobertis/onevcs/pull/777))
+
 ## [0.73.3](https://github.com/nickderobertis/onevcs/compare/v0.73.2...v0.73.3) - 2026-12-11
 
 ### Fixed
