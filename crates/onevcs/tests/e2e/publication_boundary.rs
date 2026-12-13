@@ -1893,3 +1893,61 @@ fn a_conventional_test_package_name_publishes_and_a_distinctive_one_beside_it_do
         }
     }
 }
+
+#[test]
+fn a_private_submodule_workspace_holds_publication_to_its_recorded_package_name() {
+    let host = Boundary::new(LOCAL);
+    let widgets = host.upstream(
+        "driftmoss",
+        &[("package.json", r#"{"name": "driftmoss-widgets"}"#)],
+    );
+    let manifest = r#"{"name": "harborlight-root", "workspaces": ["vendor/widgets"]}"#;
+    let checkout = host.superproject(
+        "hiddenco/quietharbor",
+        &[("package.json", manifest)],
+        &[("vendor/widgets", &widgets)],
+    );
+    host.register_private("hiddenco/quietharbor", &checkout);
+
+    let before = host.origin_refs();
+    let (token, worktree) = host.session("work-widgets");
+    write(
+        &worktree,
+        "examples/demo.md",
+        "built on driftmoss-widgets\n",
+    );
+    commit(&host.world, &worktree, "docs: add a demo");
+    host.refused(
+        &host.publish(&token, &[]),
+        "an added line",
+        &before,
+        "the submodule's package name",
+    );
+    let (token, worktree) = host.session("work-neutral");
+    write(&worktree, "examples/demo.md", "a generic demo\n");
+    commit(&host.world, &worktree, "docs: add a demo");
+    host.published(&host.publish(&token, &[]), &before, "neutral work");
+
+    // Another private repository registered from a clone that never initialized its
+    // submodule: nothing can say what that submodule names, so nothing is published.
+    let other = host.superproject(
+        "otherhold/thirdkeep",
+        &[("package.json", manifest)],
+        &[("vendor/widgets", &widgets)],
+    );
+    let clone = host.uninitialized_clone(&other, "thirdkeep");
+    host.register_private("otherhold/thirdkeep", &clone);
+    let before = host.origin_refs();
+    let (token, worktree) = host.session("work-blocked");
+    write(&worktree, "examples/more.md", "a generic line\n");
+    commit(&host.world, &worktree, "docs: add an example");
+    let output = host.publish(&token, &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("the public boundary check is unavailable"),
+        "{stderr}"
+    );
+    assert_neutral(&stderr);
+    assert_eq!(host.origin_refs(), before, "the origin moved");
+}
