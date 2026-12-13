@@ -42,7 +42,9 @@
 //! the terms and applying the exceptions is this crate's. The manifests read are Cargo's `[package]` and
 //! `[workspace].members`, `package.json`'s `name` and `workspaces`, and
 //! `pyproject.toml`'s `[project]` and `[tool.poetry]` names; a member glob may use `*`
-//! within a path segment.
+//! within a path segment. A member that is a git submodule is read from the commit its
+//! gitlink records, out of the submodule's repository in the registered checkout, and
+//! makes the check unavailable where that commit is not available locally.
 //!
 //! # Host public phrases
 //!

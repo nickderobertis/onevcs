@@ -5432,7 +5432,10 @@ own `Cargo.toml` (`exclude` honoured), `package.json`'s `name` and every `worksp
 entry's own `package.json` (an array, or an object's `packages`; a scoped `@scope/name`
 also yields `name`), and `pyproject.toml`'s `[project].name` and `[tool.poetry].name`. A
 member pattern may use `*` within a path segment. A manifest that does not parse, and a
-member named literally whose manifest is not committed, make the check unavailable.
+member named literally whose manifest is not committed, make the check unavailable. A
+member that is a git submodule, literal or matched by a glob, is read from the commit its
+gitlink records, out of the submodule's repository in the registered checkout and never
+fetched; where that commit is not available locally the check is unavailable.
 
 The generic-word list is data: `crates/onevcs/src/boundary/generic-words.txt`, headed
 `# onevcs generic words, version 2`, several thousand common English and software words

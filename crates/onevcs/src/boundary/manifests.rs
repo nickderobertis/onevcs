@@ -22,9 +22,17 @@
 //! A member entry may use `*` within a path segment. A member named literally whose
 //! manifest is not committed, and any manifest that does not parse, is refused: a
 //! required declaration that cannot be read never reads as one that declares nothing.
+//!
+//! A member that is a git submodule, or lies inside one, is read from the commit its
+//! gitlink records, out of the submodule's own repository as the registered checkout
+//! holds it — never its worktree, and never fetched. A submodule that is not
+//! initialized, or whose repository lacks that commit, is refused whether a literal
+//! entry or a glob reached it, since skipping it would drop its package names
+//! silently. Nested workspaces in a member's own manifest are not followed.
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::rc::Rc;
 
 use privateterms::{Format, LevelKind, FILE_NAMES};
 
@@ -202,40 +210,57 @@ impl Committed<'_> {
         Ok(Some(blob.content().to_vec()))
     }
 
-    /// Every committed directory a member pattern names, as paths from the root.
-    fn expand(&self, pattern: &str) -> Result<Vec<String>, Failure> {
+    /// Every committed directory a member pattern names that `excluded` does not. A
+    /// segment that names a gitlink is followed into the commit it records, read out of
+    /// the submodule's own repository as the registered checkout holds it — after the
+    /// exclusion, so an excluded submodule is never opened.
+    fn expand(&self, pattern: &str, excluded: &[String]) -> Result<Vec<Directory>, Failure> {
         let normalized = member_path(pattern)
             .ok_or_else(|| format!("member pattern {pattern:?} is not inside the repository"))?;
+        let root = Directory {
+            path: String::new(),
+            repository: None,
+            within: String::new(),
+            tree: self.tree.id(),
+        };
         if normalized.is_empty() {
-            return Ok(vec![String::new()]);
+            return Ok(vec![root]);
         }
-        let segments = normalized.split('/');
-        let mut found = vec![(String::new(), self.tree.clone())];
-        for segment in segments {
+        let mut found = vec![root];
+        let segments: Vec<&str> = normalized.split('/').collect();
+        for (depth, segment) in segments.iter().enumerate() {
+            let last = depth + 1 == segments.len();
             let mut next = Vec::new();
-            for (prefix, tree) in &found {
+            for directory in &found {
+                let repository = directory.repository(self.repository);
+                let tree = repository
+                    .find_tree(directory.tree)
+                    .map_err(|error| format!("{} cannot be read: {error}", directory.path))?;
                 for entry in tree.iter() {
                     let Ok(name) = entry.name() else { continue };
-                    if entry.kind() != Some(git2::ObjectType::Tree)
-                        || !crate::policy::glob(segment, name)
+                    if !crate::policy::glob(segment, name)
+                        || (last && excluded.contains(&directory.child(name)))
                     {
                         continue;
                     }
-                    let subtree = entry
-                        .to_object(self.repository)
-                        .and_then(|object| object.peel_to_tree())
-                        .map_err(|error| format!("{name} cannot be read: {error}"))?;
-                    let path = if prefix.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{prefix}/{name}")
+                    let child = match entry.kind() {
+                        Some(git2::ObjectType::Tree) => Directory {
+                            path: directory.child(name),
+                            repository: directory.repository.clone(),
+                            within: join(&directory.within, name),
+                            tree: entry.id(),
+                        },
+                        Some(git2::ObjectType::Commit) => {
+                            directory.submodule(repository, name, entry.id())?
+                        }
+                        _ => continue,
                     };
-                    next.push((path, subtree));
+                    next.push(child);
                 }
             }
             found = next;
         }
-        Ok(found.into_iter().map(|(path, _)| path).collect())
+        Ok(found)
     }
 
     /// Each member's manifest text: a literal member must have one, and a glob takes
@@ -256,21 +281,16 @@ impl Committed<'_> {
         let mut texts = Vec::new();
         for pattern in patterns {
             let literal = !pattern.contains('*');
-            let mut directories = self.expand(pattern)?;
-            directories.retain(|directory| !excluded.contains(directory));
             if literal && member_path(pattern).is_some_and(|path| excluded.contains(&path)) {
                 continue;
             }
+            let directories = self.expand(pattern, &excluded)?;
             if literal && directories.is_empty() {
                 return Err(format!("member {pattern:?} is not committed"));
             }
             for directory in directories {
-                let path = if directory.is_empty() {
-                    manifest.to_owned()
-                } else {
-                    format!("{directory}/{manifest}")
-                };
-                match self.text(&path)? {
+                let path = directory.child(manifest);
+                match directory.text(self.repository, manifest, &path)? {
                     Some(text) => texts.push(text),
                     None if literal => return Err(format!("{path} is not committed")),
                     None => {}
@@ -278,6 +298,93 @@ impl Committed<'_> {
             }
         }
         Ok(texts)
+    }
+}
+
+/// A committed directory a member pattern reached, and the repository whose object
+/// store holds its tree: the checkout's own, or a submodule's.
+struct Directory {
+    /// The path from the checkout's root.
+    path: String,
+    /// The submodule repository holding `tree`, or `None` for the checkout's own.
+    repository: Option<Rc<git2::Repository>>,
+    /// The path from the root of the repository holding `tree`.
+    within: String,
+    tree: git2::Oid,
+}
+
+impl Directory {
+    fn repository<'r>(&'r self, checkout: &'r git2::Repository) -> &'r git2::Repository {
+        self.repository.as_deref().unwrap_or(checkout)
+    }
+
+    fn child(&self, name: &str) -> String {
+        join(&self.path, name)
+    }
+
+    /// The directory a gitlink `name` in this one records: the tree of `commit`, read
+    /// out of the submodule's repository. A submodule the checkout has not initialized,
+    /// or whose repository lacks the commit, is refused — never fetched, never skipped.
+    fn submodule(
+        &self,
+        repository: &git2::Repository,
+        name: &str,
+        commit: git2::Oid,
+    ) -> Result<Directory, Failure> {
+        let path = self.child(name);
+        let within = join(&self.within, name);
+        let missing = |why: String| {
+            format!(
+                "{path} is a submodule whose recorded commit {commit} is not available in                  the checkout ({why}); run `git submodule update --init` in the registered                  checkout"
+            )
+        };
+        let submodule = repository
+            .find_submodule(&within)
+            .and_then(|submodule| submodule.open())
+            .map_err(|error| missing(format!("its repository is not present: {error}")))?;
+        let tree = submodule
+            .find_commit(commit)
+            .and_then(|found| found.tree())
+            .map_err(|error| missing(format!("its repository does not hold it: {error}")))?
+            .id();
+        Ok(Directory {
+            path,
+            repository: Some(Rc::new(submodule)),
+            within: String::new(),
+            tree,
+        })
+    }
+
+    /// The committed text of the file `name` directly in this directory, quoted as
+    /// `path`, or `None` where nothing is committed there.
+    fn text(
+        &self,
+        checkout: &git2::Repository,
+        name: &str,
+        path: &str,
+    ) -> Result<Option<String>, Failure> {
+        let repository = self.repository(checkout);
+        let tree = repository
+            .find_tree(self.tree)
+            .map_err(|error| format!("{} cannot be read: {error}", self.path))?;
+        let Some(entry) = tree.get_name(name) else {
+            return Ok(None);
+        };
+        let blob = entry
+            .to_object(repository)
+            .and_then(|object| object.peel_to_blob())
+            .map_err(|error| format!("{path} is not a readable file: {error}"))?;
+        String::from_utf8(blob.content().to_vec())
+            .map(Some)
+            .map_err(|_| format!("{path} is not UTF-8"))
+    }
+}
+
+fn join(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}/{name}")
     }
 }
 

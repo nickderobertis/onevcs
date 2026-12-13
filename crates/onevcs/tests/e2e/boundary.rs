@@ -27,7 +27,7 @@ use crate::world::World;
 
 /// Every synthetic private word a journey here uses, none of which may reach a
 /// refusal, a verdict, or anything else this crate prints.
-pub const PRIVATE_WORDS: [&str; 8] = [
+pub const PRIVATE_WORDS: [&str; 12] = [
     "hiddenco",
     "quietharbor",
     "meadowlark",
@@ -36,6 +36,10 @@ pub const PRIVATE_WORDS: [&str; 8] = [
     "quietledger",
     "otherhold",
     "thirdkeep",
+    "driftmoss",
+    "cinderpath",
+    "lanternwheel",
+    "renamedmoss",
 ];
 
 /// A host with one public repository registered, and the private ones a journey adds.
@@ -94,6 +98,115 @@ impl Boundary {
         self.world
             .git(&checkout, &["commit", "-q", "-m", "chore: the repository"]);
         checkout
+    }
+
+    /// A repository whose tree is `files`, outside every registry, for a private
+    /// repository to add as a submodule.
+    pub fn upstream(&self, name: &str, files: &[(&str, &str)]) -> PathBuf {
+        self.repository(&format!("upstream/{name}"), files)
+    }
+
+    /// A repository `owner/name` with `files` committed and then each `(path,
+    /// upstream)` added as a submodule by `git submodule add` and initialized with
+    /// the submodules it carries itself, not registered.
+    pub fn superproject(
+        &self,
+        slug: &str,
+        files: &[(&str, &str)],
+        submodules: &[(&str, &Path)],
+    ) -> PathBuf {
+        let checkout = self.repository(slug, files);
+        for (path, upstream) in submodules {
+            self.world.git(
+                &checkout,
+                &[
+                    "-c",
+                    "protocol.file.allow=always",
+                    "submodule",
+                    "add",
+                    "-q",
+                    &upstream.to_string_lossy(),
+                    path,
+                ],
+            );
+        }
+        self.world.git(
+            &checkout,
+            &["commit", "-q", "-m", "chore: add the submodules"],
+        );
+        self.world.git(
+            &checkout,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "-q",
+                "--init",
+                "--recursive",
+            ],
+        );
+        checkout
+    }
+
+    /// A plain clone of `checkout`, whose submodules are never initialized.
+    pub fn uninitialized_clone(&self, checkout: &Path, name: &str) -> PathBuf {
+        let clone = self.world.path(format!("clone-{name}"));
+        self.world.git(
+            &self.world.path(""),
+            &[
+                "clone",
+                "-q",
+                &checkout.to_string_lossy(),
+                &clone.to_string_lossy(),
+            ],
+        );
+        clone
+    }
+
+    /// Point the gitlink at `path` in `checkout` at a commit `upstream` makes after
+    /// the submodule was cloned, so the submodule's repository does not hold it.
+    pub fn record_unfetched_commit(&self, checkout: &Path, path: &str, upstream: &Path) {
+        std::fs::write(upstream.join("CHANGELOG.md"), "a later commit\n").expect("a change");
+        self.world.git(upstream, &["add", "-A"]);
+        self.world
+            .git(upstream, &["commit", "-q", "-m", "chore: a later commit"]);
+        let later = self.world.git(upstream, &["rev-parse", "HEAD"]);
+        self.world.git(
+            checkout,
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("160000,{later},{path}"),
+            ],
+        );
+        self.world.git(
+            checkout,
+            &["commit", "-q", "-m", "chore: move the submodule"],
+        );
+    }
+
+    /// Register `checkout` as the private `owner/name`.
+    pub fn register_private(&self, slug: &str, checkout: &Path) {
+        self.world.host_visibility(slug, "private");
+        register(&self.world, checkout, slug);
+    }
+
+    /// `onevcs boundary terms` scoped to `identities`: its exit code and stdout, which
+    /// names terms and so is never held to neutrality; stderr is.
+    pub fn terms(&self, identities: &[&str]) -> (i32, String) {
+        let output = self
+            .world
+            .onevcs()
+            .args(["boundary", "terms", "--input", "-"])
+            .write_stdin(json!({"scope": identities}).to_string())
+            .output()
+            .expect("the binary runs");
+        assert_neutral(&String::from_utf8_lossy(&output.stderr));
+        (
+            output.status.code().expect("the binary exits"),
+            String::from_utf8(output.stdout).expect("stdout is UTF-8"),
+        )
     }
 
     /// `onevcs boundary check` over `input`, as a caller pipes one in.
@@ -1325,4 +1438,179 @@ fn invalid_cargo_exclusions_make_the_boundary_unavailable() {
             "{exclude:?}"
         );
     }
+}
+
+#[test]
+fn submodule_workspace_members_are_read_at_the_commit_their_gitlink_records() {
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    let widgets = host.upstream(
+        "driftmoss",
+        &[("package.json", r#"{"name": "driftmoss-widgets"}"#)],
+    );
+    let kit = host.upstream(
+        "cinderpath",
+        &[("package.json", r#"{"name": "@cinderpath/cinderpath-kit"}"#)],
+    );
+    let engine = host.upstream(
+        "lanternwheel",
+        &[("Cargo.toml", "[package]\nname = \"lanternwheel-engine\"\n")],
+    );
+    // A submodule carrying members of its own and a submodule of its own.
+    let inner = host.upstream(
+        "inner",
+        &[("package.json", r#"{"name": "cinderpath-inner"}"#)],
+    );
+    let outer = host.superproject(
+        "upstream/outer",
+        &[(
+            "packages/tools/package.json",
+            r#"{"name": "lanternwheel-tools"}"#,
+        )],
+        &[("inner", &inner)],
+    );
+    // A literal entry naming one submodule, a glob matching an ordinary directory and
+    // another submodule, a glob inside a submodule, a literal submodule nested in
+    // another, and a Cargo member naming a submodule.
+    let checkout = host.superproject(
+        "hiddenco/quietharbor",
+        &[
+            (
+                "package.json",
+                &json!({
+                    "name": "harborlight-root",
+                    "workspaces": [
+                        "vendor/widgets",
+                        "packages/*",
+                        "vendor/outer/packages/*",
+                        "vendor/outer/inner",
+                    ],
+                })
+                .to_string(),
+            ),
+            (
+                "packages/plain/package.json",
+                r#"{"name": "harborlight-plain"}"#,
+            ),
+            ("Cargo.toml", "[workspace]\nmembers = [\"engine\"]\n"),
+        ],
+        &[
+            ("vendor/widgets", &widgets),
+            ("packages/linked", &kit),
+            ("engine", &engine),
+            ("vendor/outer", &outer),
+        ],
+    );
+    host.register_private("hiddenco/quietharbor", &checkout);
+
+    assert!(host.text("a generic example", None).passed());
+    for refused in [
+        "driftmoss-widgets",
+        "@cinderpath/cinderpath-kit",
+        "cinderpath-kit",
+        "lanternwheel-engine",
+        "harborlight-plain",
+        "lanternwheel-tools",
+        "cinderpath-inner",
+    ] {
+        assert!(
+            host.text(&format!("built on {refused}"), None).refused(),
+            "{refused:?} must refuse"
+        );
+    }
+    let (code, stdout) = host.terms(&["github.com/hiddenco/quietharbor"]);
+    assert_eq!(code, 0, "{stdout}");
+    for term in ["driftmoss-widgets", "cinderpath-kit", "lanternwheel-engine"] {
+        assert!(stdout.contains(term), "{term} in {stdout}");
+    }
+
+    // The submodule's worktree moved on to a commit renaming its package, which the
+    // superproject never recorded: the recorded name is still the one read.
+    let worktree = checkout.join("vendor/widgets");
+    std::fs::write(
+        worktree.join("package.json"),
+        r#"{"name": "renamedmoss-widgets"}"#,
+    )
+    .expect("a renamed package");
+    host.world
+        .git(&worktree, &["commit", "-q", "-am", "chore: rename"]);
+    assert!(host.text("built on driftmoss-widgets", None).refused());
+    assert!(host.text("built on renamedmoss-widgets", None).passed());
+}
+
+#[test]
+fn a_submodule_workspace_whose_recorded_commit_is_not_local_makes_the_check_unavailable() {
+    let shapes = [
+        (r#"["vendor/widgets"]"#, "vendor/widgets"),
+        (r#"["packages/*"]"#, "packages/linked"),
+    ];
+    for (workspaces, path) in shapes {
+        for uninitialized in [true, false] {
+            let why = format!("{workspaces}, uninitialized: {uninitialized}");
+            let host = Boundary::new("{publication: local-direct, approvals: none}");
+            let widgets = host.upstream(
+                "driftmoss",
+                &[("package.json", r#"{"name": "driftmoss-widgets"}"#)],
+            );
+            let manifest = format!(r#"{{"name": "harborlight-root", "workspaces": {workspaces}}}"#);
+            let checkout = host.superproject(
+                "hiddenco/quietharbor",
+                &[
+                    ("package.json", &manifest),
+                    (
+                        "packages/plain/package.json",
+                        r#"{"name": "harborlight-plain"}"#,
+                    ),
+                ],
+                &[(path, &widgets)],
+            );
+            let registered = if uninitialized {
+                host.uninitialized_clone(&checkout, "quietharbor")
+            } else {
+                host.record_unfetched_commit(&checkout, path, &widgets);
+                checkout
+            };
+            host.register_private("hiddenco/quietharbor", &registered);
+
+            let scope: &[&str] = &["github.com/hiddenco/quietharbor"];
+            let checked = host.text("a generic example", Some(scope));
+            assert!(checked.unavailable(), "{why}: {}", checked.stdout);
+            assert!(
+                checked
+                    .stderr
+                    .contains("the public boundary check is unavailable"),
+                "{why}: {}",
+                checked.stderr
+            );
+            let (code, stdout) = host.terms(scope);
+            assert_eq!(code, 2, "{why}: {stdout}");
+            assert_neutral(&stdout);
+        }
+    }
+
+    // An excluded submodule is no member, so one that was never initialized — named
+    // literally or matched by a glob — is never opened, and the rest is still read.
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    let engine = host.upstream(
+        "lanternwheel",
+        &[("Cargo.toml", "[package]\nname = \"lanternwheel-engine\"\n")],
+    );
+    let checkout = host.superproject(
+        "hiddenco/quietharbor",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"engine\", \"engines/*\"]\n\
+                 exclude = [\"engine\", \"engines/linked\"]\n",
+            ),
+            (
+                "engines/plain/Cargo.toml",
+                "[package]\nname = \"harborlight-plain\"\n",
+            ),
+        ],
+        &[("engine", &engine), ("engines/linked", &engine)],
+    );
+    let clone = host.uninitialized_clone(&checkout, "quietharbor");
+    host.register_private("hiddenco/quietharbor", &clone);
+    assert!(host.text("a generic example", None).passed());
+    assert!(host.text("built on harborlight-plain", None).refused());
 }
