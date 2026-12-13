@@ -1,15 +1,17 @@
 //! SPIKE (github-usage-profiling-2026-12-11/spike-visual): a hard-coded mock of the
-//! proposed `onevcs usage report`, printed over fixed fixture data so its two views can
+//! proposed `onevcs usage report`, printed over fixed fixture data so its three views can
 //! be screenshotted for the design document. Records stay where the requests were made
 //! — each machine in its own store, each CI job in its own artifact — so the report
 //! reads this machine's store and, only with `--ci`, the CI jobs' artifacts it fetches.
-//! Nothing here reads a store, an artifact or the host; nothing it produces lands.
+//! Every record names the manager session it was made from, or none (the sampler's and
+//! the CI jobs' records name none). Nothing here reads a store, an artifact or the
+//! host; nothing it produces lands.
 
 use crate::Result;
 
-/// What both views share: which window, which sources the report read, and how the
-/// account total divides between what was recorded, what one CI job's bracket
-/// estimates, and the spend the report did not read.
+/// What every view shares: which window, which sources the report read, and how the
+/// account total divides between what was recorded and the spend the report did not
+/// read.
 const HEADER: &str = "\
 GitHub usage · core window (REST) · last exhausted
   window        2026-12-11 13:52:07 → 14:52:07 UTC
@@ -21,8 +23,7 @@ GitHub usage · core window (REST) · last exhausted
 
   account total     5,000 of 5,000   GitHub's own count for the window
   recorded          3,265   65.3%    this machine and the 2 CI jobs fetched
-  estimated          ~214    4.3%    one CI job's unrecorded spend (estimate, see below)
-  unattributed      1,521   30.4%    spend this report did not read (see below)
+  unattributed      1,735   34.7%    spend this report did not read (see below)
   after exhaustion  1,548            refused, not charged (shown apart below)
 ";
 
@@ -34,9 +35,9 @@ Recorded calls before exhaustion: 3,265
   dana-wsl (this machine)    3,102  95.0%
   (CI jobs, below)             163   5.0%
 
-  CI JOB (fetched from its artifact)             RUN      RECORDED  ESTIMATED
-  acme-corp/widgets · release.yml / release-plz  9284113        41  ~214 (estimate)
-  acme-corp/widgets · release.yml / publish      9284113       122  -
+  CI JOB (fetched from its artifact)             RUN      CALLS  SHARE
+  acme-corp/widgets · release.yml / release-plz  9284113     41   1.3%
+  acme-corp/widgets · release.yml / publish      9284113    122   3.7%
 
   TOOL                       CALLS  SHARE
   onevcs                     1,580  48.4%
@@ -65,15 +66,9 @@ Calls after exhaustion (refused, not charged): 1,548
   dana-wsl                 onevcs   onepipeline engine · board write-back    155
   release.yml / publish    onevcs   release.yml jobs                          38
 
-Estimated (not recorded): ~214
-  acme-corp/widgets · release.yml / release-plz, run 9284113, 14:08:14 → 14:19:52 UTC
-  start/end rate-limit readings less the 41 calls recorded between them; tools: release-plz
-  An estimate, never apportioned between overlapping jobs.
-
-Unattributed: 1,521 — spend this report did not read:
-  other machines         their stores stay on them; run the report there
-  CI jobs not fetched    outside the registered repositories, or artifacts expired
-  uninstrumented callers anything on the account that records nothing
+Unattributed: 1,735 — spend this report did not read
+  other machines, CI jobs not fetched, and tools that call GitHub without gh;
+  attributed to no tool, job or caller.
 ";
 
 /// The same window grouped by one record label.
@@ -90,7 +85,29 @@ Recorded calls before exhaustion, by label:onepipeline.run_id
   (no label) is every recorded call made outside a onepipeline run: an agent shell,
   a person at a terminal, or a CI job.
 
-Estimated (not recorded): ~214 · Unattributed (not read): 1,521 — neither carries a label.
+Unattributed (not read): 1,735 — carries no label.
+";
+
+/// The same window grouped by the manager session each record names.
+const BY_MANAGER_SESSION_VIEW: &str = "
+Recorded calls before exhaustion, by manager session
+
+  MANAGER SESSION / ITS RUNS                      RECORDED  SHARE  AFTER EXHAUSTION
+  3f9e2c71-5a4d-4b8e-9c13-7d20e6a1f845               2,570  78.7%             1,366
+    its own calls                                      312                      600
+    run r-20261211-0412-usage-profiling              1,240                      611
+    run r-20261211-0337-boundary-export              1,018                      155
+  b81d0e46-2c97-4f35-a6e8-91f4c3d7a502                 432  13.2%               144
+    its own calls                                       88                      144
+    run r-20261210-2205-camera-alignment               344                        -
+  no manager session                                   263   8.1%                38
+  total                                              3,265 100.0%             1,548
+
+  A manager session is the top-level agent-harness session a person works in: its calls
+  are its own, the processes it starts, and the runs it launches. no manager session is
+  every record that names none: the sampler's, the CI jobs', and a person's own terminal.
+
+Unattributed (not read): 1,735 — names no manager session.
 ";
 
 /// Print the mock report: the default view, or the same window grouped by `by`. The
@@ -98,6 +115,7 @@ Estimated (not recorded): ~214 · Unattributed (not read): 1,521 — neither car
 pub fn report(by: Option<&str>, _ci: Option<&str>) -> Result<u8> {
     print!("{HEADER}");
     match by {
+        Some("manager-session") => print!("{BY_MANAGER_SESSION_VIEW}"),
         Some(_) => print!("{BY_RUN_VIEW}"),
         None => print!("{DEFAULT_VIEW}"),
     }
