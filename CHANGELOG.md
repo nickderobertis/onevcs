@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.7](https://github.com/nickderobertis/onevcs/compare/v0.73.6...v0.73.7) - 2026-12-13
+
+### Fixed
+
+- *(boundary)* read a private repository's submodule workspaces from the commit the submodule records ([#795](https://github.com/nickderobertis/onevcs/pull/795))
+
 ## [0.73.6](https://github.com/nickderobertis/onevcs/compare/v0.73.5...v0.73.6) - 2026-12-12
 
 ### Fixed
