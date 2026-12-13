@@ -148,7 +148,7 @@ pub enum UsageCommand {
 /// SPIKE: arguments for the mock `onevcs usage report`.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 pub struct UsageReportArgs {
-    /// Group the window's calls by one record key, such as `label:onepipeline.run_id`.
+    /// Group the window's calls by one record key, such as `label:onepipeline.run_id` or `manager-session`.
     #[arg(long, value_name = "KEY")]
     pub by: Option<String>,
     /// Also fetch CI jobs' usage artifacts: `registered` asks every registered repository.
