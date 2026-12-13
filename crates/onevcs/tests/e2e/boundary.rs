@@ -107,7 +107,8 @@ impl Boundary {
     }
 
     /// A repository `owner/name` with `files` committed and then each `(path,
-    /// upstream)` added as a submodule by `git submodule add`, not registered.
+    /// upstream)` added as a submodule by `git submodule add` and initialized with
+    /// the submodules it carries itself, not registered.
     pub fn superproject(
         &self,
         slug: &str,
@@ -132,6 +133,18 @@ impl Boundary {
         self.world.git(
             &checkout,
             &["commit", "-q", "-m", "chore: add the submodules"],
+        );
+        self.world.git(
+            &checkout,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "-q",
+                "--init",
+                "--recursive",
+            ],
         );
         checkout
     }
@@ -1442,14 +1455,37 @@ fn submodule_workspace_members_are_read_at_the_commit_their_gitlink_records() {
         "lanternwheel",
         &[("Cargo.toml", "[package]\nname = \"lanternwheel-engine\"\n")],
     );
+    // A submodule carrying members of its own and a submodule of its own.
+    let inner = host.upstream(
+        "inner",
+        &[("package.json", r#"{"name": "cinderpath-inner"}"#)],
+    );
+    let outer = host.superproject(
+        "upstream/outer",
+        &[(
+            "packages/tools/package.json",
+            r#"{"name": "lanternwheel-tools"}"#,
+        )],
+        &[("inner", &inner)],
+    );
     // A literal entry naming one submodule, a glob matching an ordinary directory and
-    // another submodule, and a Cargo member naming a third.
+    // another submodule, a glob inside a submodule, a literal submodule nested in
+    // another, and a Cargo member naming a submodule.
     let checkout = host.superproject(
         "hiddenco/quietharbor",
         &[
             (
                 "package.json",
-                r#"{"name": "harborlight-root", "workspaces": ["vendor/widgets", "packages/*"]}"#,
+                &json!({
+                    "name": "harborlight-root",
+                    "workspaces": [
+                        "vendor/widgets",
+                        "packages/*",
+                        "vendor/outer/packages/*",
+                        "vendor/outer/inner",
+                    ],
+                })
+                .to_string(),
             ),
             (
                 "packages/plain/package.json",
@@ -1461,6 +1497,7 @@ fn submodule_workspace_members_are_read_at_the_commit_their_gitlink_records() {
             ("vendor/widgets", &widgets),
             ("packages/linked", &kit),
             ("engine", &engine),
+            ("vendor/outer", &outer),
         ],
     );
     host.register_private("hiddenco/quietharbor", &checkout);
@@ -1472,6 +1509,8 @@ fn submodule_workspace_members_are_read_at_the_commit_their_gitlink_records() {
         "cinderpath-kit",
         "lanternwheel-engine",
         "harborlight-plain",
+        "lanternwheel-tools",
+        "cinderpath-inner",
     ] {
         assert!(
             host.text(&format!("built on {refused}"), None).refused(),
@@ -1547,4 +1586,31 @@ fn a_submodule_workspace_whose_recorded_commit_is_not_local_makes_the_check_unav
             assert_neutral(&stdout);
         }
     }
+
+    // An excluded submodule is no member, so one that was never initialized — named
+    // literally or matched by a glob — is never opened, and the rest is still read.
+    let host = Boundary::new("{publication: local-direct, approvals: none}");
+    let engine = host.upstream(
+        "lanternwheel",
+        &[("Cargo.toml", "[package]\nname = \"lanternwheel-engine\"\n")],
+    );
+    let checkout = host.superproject(
+        "hiddenco/quietharbor",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"engine\", \"engines/*\"]\n\
+                 exclude = [\"engine\", \"engines/linked\"]\n",
+            ),
+            (
+                "engines/plain/Cargo.toml",
+                "[package]\nname = \"harborlight-plain\"\n",
+            ),
+        ],
+        &[("engine", &engine), ("engines/linked", &engine)],
+    );
+    let clone = host.uninitialized_clone(&checkout, "quietharbor");
+    host.register_private("hiddenco/quietharbor", &clone);
+    assert!(host.text("a generic example", None).passed());
+    assert!(host.text("built on harborlight-plain", None).refused());
 }

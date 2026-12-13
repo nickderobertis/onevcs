@@ -210,10 +210,11 @@ impl Committed<'_> {
         Ok(Some(blob.content().to_vec()))
     }
 
-    /// Every committed directory a member pattern names. A segment that names a
-    /// gitlink is followed into the commit it records, read out of the submodule's own
-    /// repository as the registered checkout holds it.
-    fn expand(&self, pattern: &str) -> Result<Vec<Directory>, Failure> {
+    /// Every committed directory a member pattern names that `excluded` does not. A
+    /// segment that names a gitlink is followed into the commit it records, read out of
+    /// the submodule's own repository as the registered checkout holds it — after the
+    /// exclusion, so an excluded submodule is never opened.
+    fn expand(&self, pattern: &str, excluded: &[String]) -> Result<Vec<Directory>, Failure> {
         let normalized = member_path(pattern)
             .ok_or_else(|| format!("member pattern {pattern:?} is not inside the repository"))?;
         let root = Directory {
@@ -226,7 +227,9 @@ impl Committed<'_> {
             return Ok(vec![root]);
         }
         let mut found = vec![root];
-        for segment in normalized.split('/') {
+        let segments: Vec<&str> = normalized.split('/').collect();
+        for (depth, segment) in segments.iter().enumerate() {
+            let last = depth + 1 == segments.len();
             let mut next = Vec::new();
             for directory in &found {
                 let repository = directory.repository(self.repository);
@@ -235,7 +238,9 @@ impl Committed<'_> {
                     .map_err(|error| format!("{} cannot be read: {error}", directory.path))?;
                 for entry in tree.iter() {
                     let Ok(name) = entry.name() else { continue };
-                    if !crate::policy::glob(segment, name) {
+                    if !crate::policy::glob(segment, name)
+                        || (last && excluded.contains(&directory.child(name)))
+                    {
                         continue;
                     }
                     let child = match entry.kind() {
@@ -279,8 +284,7 @@ impl Committed<'_> {
             if literal && member_path(pattern).is_some_and(|path| excluded.contains(&path)) {
                 continue;
             }
-            let mut directories = self.expand(pattern)?;
-            directories.retain(|directory| !excluded.contains(&directory.path));
+            let directories = self.expand(pattern, &excluded)?;
             if literal && directories.is_empty() {
                 return Err(format!("member {pattern:?} is not committed"));
             }
