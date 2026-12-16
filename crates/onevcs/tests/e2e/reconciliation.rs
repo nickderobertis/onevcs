@@ -620,6 +620,72 @@ fn commits_beyond_a_delivered_head_are_kept_and_not_delivered_a_second_time() {
 }
 
 #[test]
+fn a_merge_recorded_onto_another_base_or_without_its_number_is_not_this_delivery() {
+    // The session's stream records opening a change request and queuing it to land, but
+    // the record cannot be this publication's delivery: it names another base — what a
+    // stacked session's stream holds once its publication resolves to the root — or no
+    // number to ask the host about, as a build before the number was recorded wrote it.
+    // The host is not asked about it, and the work beyond it publishes as any work does:
+    // one new change request, merged once.
+    for (shape, edit) in [
+        (
+            "another base",
+            ("\"base\":\"main\"", "\"base\":\"feature/below\""),
+        ),
+        ("no number", ("\"id\":\"1\",", "")),
+    ] {
+        let hosted = Hosted::new(DIRECT_READY);
+        let world = &hosted.world;
+        let branch = "feature/delivered-elsewhere";
+        let (token, worktree, base) = delivered_unheard(&hosted, branch);
+        world.commit_file(
+            &worktree,
+            "two.txt",
+            "two\n",
+            "feat: more work after the merge",
+        );
+        let path = world.home().join(format!("streams/{token}.ndjson"));
+        let stream = std::fs::read_to_string(&path).expect("the session's stream");
+        let rewritten: String = stream
+            .lines()
+            .map(|line| {
+                if line.contains("\"kind\":\"change-opened\"") {
+                    assert!(line.contains(edit.0), "{shape}: {line}");
+                    line.replacen(edit.0, edit.1, 1)
+                } else {
+                    line.to_owned()
+                }
+            })
+            .map(|line| line + "\n")
+            .collect();
+        std::fs::write(&path, rewritten).expect("the stream rewritten");
+
+        let output = world
+            .onevcs()
+            .args(["publish", &token])
+            .output()
+            .expect("the binary runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{shape}: {stderr}");
+        assert!(
+            !stderr.contains("already delivered"),
+            "{shape}: not read as a delivery: {stderr}"
+        );
+        assert_eq!(
+            opened(world),
+            2,
+            "{shape}: the extra work opened its own: {stderr}"
+        );
+        assert_eq!(recorded(world, 2, "PR_STATE"), "MERGED", "{shape}");
+        assert_ne!(
+            hosted.branch_on_origin("main"),
+            Some(base),
+            "{shape}: it landed"
+        );
+    }
+}
+
+#[test]
 fn a_delivery_whose_merge_cannot_be_read_is_neither_pushed_nor_delivered_again() {
     // The session handed its change request to the host to land, and the host will not
     // say whether it merged. That is no answer, so nothing is pushed and nothing opened.
@@ -1079,6 +1145,48 @@ fn the_merged_lookup_answers_every_page_and_the_open_lookup_stays_open_only() {
         105,
         "every record restored"
     );
+
+    // A head or base git would not accept is refused before anything is asked.
+    std::fs::remove_file(world.path("gh-state/pull-listings.log")).expect("reset");
+    for (head, base) in [("feature..landed", "main"), ("feature/landed", "main..x")] {
+        let answer = host.find_merged_changes(head, base);
+        let Err(refused) = answer else {
+            panic!("{head:?} into {base:?} is refused: {answer:?}");
+        };
+        assert!(
+            refused
+                .to_string()
+                .contains("is a name git would not accept"),
+            "{refused}"
+        );
+    }
+    assert!(
+        !world.path("gh-state/pull-listings.log").exists(),
+        "nothing was listed for a name git would not accept"
+    );
+
+    // A merge is conditional on its head, so a head that would read as one of `gh`'s
+    // flags is refused before the merge is asked for, under either merging policy.
+    for policy in [
+        onevcs::MergePolicy::ChangeDirect,
+        onevcs::MergePolicy::ChangeAuto,
+    ] {
+        let at = ChangeRequest {
+            id: onevcs::ChangeId("106".to_owned()),
+            url: url::Url::parse("https://github.com/acme-corp/hosted/pull/106").expect("a URL"),
+            head_sha: onevcs::Sha("--admin".to_owned()),
+            base: "main".to_owned(),
+        };
+        let answer = host.merge(&at, policy);
+        let Err(refused) = answer else {
+            panic!("{policy:?}: a flag for a head is refused: {answer:?}");
+        };
+        assert!(
+            refused.to_string().contains("change request head"),
+            "{refused}"
+        );
+    }
+    assert_eq!(merges_asked(&world), 0, "no merge was asked for");
 
     // A read that failed is no answer, never an empty one.
     world.host_does_not_answer("state=closed", "server-error:always");

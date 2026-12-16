@@ -3924,7 +3924,9 @@ pub(crate) fn absorb(
             }
         }
         // Emitted with the change request's URL only where this crate went on to
-        // ask the host to land it; the local merge train emits one without.
+        // ask the host to land it — or was cancelled in the moment before asking, so
+        // it proves a merge queued rather than one the host received; the local merge
+        // train emits one without.
         EventKind::MergeQueued => {
             record.asked_the_host_to_land |= field("url").is_some();
         }
