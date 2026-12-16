@@ -715,6 +715,155 @@ fn a_delivery_whose_merge_cannot_be_read_is_neither_pushed_nor_delivered_again()
     );
 }
 
+/// GitHub, as a host written before `merged_head` sees it: every other method a
+/// publication asks is answered by the real `GitHub`, and the merged head is not, so it
+/// is the trait's own default that answers it.
+struct BeforeMergedHead(onevcs::GitHub);
+
+impl onevcs::Hosting for BeforeMergedHead {
+    fn for_repo(&self, slug: &str) -> onevcs::Result<Box<dyn RemoteHost>> {
+        Ok(Box::new(Self(onevcs::GitHub::new(slug)?)))
+    }
+}
+
+impl RemoteHost for BeforeMergedHead {
+    fn authenticated_user(&self) -> onevcs::Result<String> {
+        self.0.authenticated_user()
+    }
+    fn open_change(&self, req: onevcs::ChangeSpec) -> onevcs::Result<ChangeRequest> {
+        self.0.open_change(req)
+    }
+    fn find_changes(&self, head: &str, base: &str) -> onevcs::Result<Vec<ChangeRequest>> {
+        self.0.find_changes(head, base)
+    }
+    fn change_checks(&self, cr: &ChangeRequest) -> onevcs::Result<onevcs::ChangeChecks> {
+        self.0.change_checks(cr)
+    }
+    fn check_log(
+        &self,
+        cr: &ChangeRequest,
+        check: &onevcs::Check,
+    ) -> onevcs::Result<onevcs::ArtifactId> {
+        self.0.check_log(cr, check)
+    }
+    fn merge(
+        &self,
+        cr: &ChangeRequest,
+        policy: onevcs::MergePolicy,
+    ) -> onevcs::Result<onevcs::MergeOutcome> {
+        self.0.merge(cr, policy)
+    }
+    fn merged_at(&self, cr: &ChangeRequest) -> onevcs::Result<Option<onevcs::Sha>> {
+        self.0.merged_at(cr)
+    }
+    fn merge_time(&self, cr: &ChangeRequest) -> onevcs::Result<Option<String>> {
+        self.0.merge_time(cr)
+    }
+    fn mergeability(&self, cr: &ChangeRequest) -> onevcs::Result<onevcs::Mergeability> {
+        self.0.mergeability(cr)
+    }
+    fn ready_for_review(&self, cr: &ChangeRequest) -> onevcs::Result<()> {
+        self.0.ready_for_review(cr)
+    }
+    fn is_draft(&self, cr: &ChangeRequest) -> onevcs::Result<bool> {
+        self.0.is_draft(cr)
+    }
+    fn required_checks_on(&self, base: &str) -> onevcs::Result<onevcs::RequiredChecks> {
+        self.0.required_checks_on(base)
+    }
+    fn requires_up_to_date(&self, base: &str) -> onevcs::Result<bool> {
+        self.0.requires_up_to_date(base)
+    }
+    fn allows_auto_merge(&self) -> onevcs::Result<bool> {
+        self.0.allows_auto_merge()
+    }
+    fn visibility(&self) -> onevcs::Result<onevcs::Visibility> {
+        self.0.visibility()
+    }
+    fn change_description(&self, cr: &ChangeRequest) -> onevcs::Result<onevcs::Description> {
+        self.0.change_description(cr)
+    }
+    fn describe_change(
+        &self,
+        cr: &ChangeRequest,
+        title: Option<&str>,
+        body: &str,
+    ) -> onevcs::Result<()> {
+        self.0.describe_change(cr, title, body)
+    }
+    fn head_activity(&self, cr: &ChangeRequest) -> onevcs::Result<onevcs::HeadActivity> {
+        self.0.head_activity(cr)
+    }
+}
+
+#[test]
+fn a_host_with_no_merged_head_read_publishes_a_queued_session_again_as_it_always_did() {
+    // The session opened its change request and queued it to land, and the host merged
+    // it unheard. Published again over a host that has no merged-head read at all — its
+    // default answers that the read is not implemented — there is no answer to refuse
+    // on and none to recognise a delivery from, so the publication goes on exactly as it
+    // did before the check existed: the merged change request is not open, so the work
+    // since opens its own, which merges onto the base. Nothing is refused for the host
+    // lacking the read.
+    let hosted = Hosted::new(DIRECT_READY);
+    let world = &hosted.world;
+    let branch = "feature/delivered-before-the-read";
+    let (token, worktree, _base) = delivered_unheard(&hosted, branch);
+    assert!(
+        stream_has(world, &token, "merge-queued"),
+        "the session recorded queuing its merge"
+    );
+    world.commit_file(
+        &worktree,
+        "two.txt",
+        "two\n",
+        "feat: more work after the merge",
+    );
+    assert!(
+        matches!(
+            BeforeMergedHead(onevcs::GitHub::new("acme-corp/hosted").expect("a repository"))
+                .merged_head(&ChangeRequest {
+                    id: onevcs::ChangeId("1".to_owned()),
+                    url: url::Url::parse("https://github.com/acme-corp/hosted/pull/1")
+                        .expect("a URL"),
+                    head_sha: onevcs::Sha(recorded(world, 1, "PR_HEAD_SHA")),
+                    base: "main".to_owned(),
+                }),
+            Err(onevcs::Error::NotImplemented { .. })
+        ),
+        "the host has no merged-head read"
+    );
+    let merges = merges_asked(world);
+
+    inhabit(world);
+    let published = onevcs::publish(
+        &Providers {
+            vcs: Providers::real().vcs,
+            hosting: &BeforeMergedHead(
+                onevcs::GitHub::new("acme-corp/hosted").expect("a repository"),
+            ),
+        },
+        &onevcs::SessionToken(token.clone()),
+        &PublishRequest::default(),
+    )
+    .expect("the publication runs");
+    let PublishOutcome::Merged(_) = &published.outcome else {
+        panic!("landed as before the check: {published:?}");
+    };
+    assert_eq!(
+        opened(world),
+        2,
+        "the work since opened its own change request"
+    );
+    assert_eq!(recorded(world, 2, "PR_BASE"), "main");
+    assert_eq!(recorded(world, 2, "PR_STATE"), "MERGED");
+    assert_eq!(merges_asked(world), merges + 1, "one merge was asked for");
+    assert!(
+        on_base(world, &hosted.origin).contains("two.txt"),
+        "the work since landed on the base"
+    );
+}
+
 #[test]
 fn a_branch_rewritten_past_its_delivered_head_is_refused_and_kept() {
     // The delivered head is no longer in the branch's history: the branch was rewritten
