@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.8](https://github.com/nickderobertis/onevcs/compare/v0.73.7...v0.73.8) - 2026-12-16
+
+### Added
+
+- reconcile merged changes and screen immutable publication heads ([#801](https://github.com/nickderobertis/onevcs/pull/801))
+
 ## [0.73.7](https://github.com/nickderobertis/onevcs/compare/v0.73.6...v0.73.7) - 2026-12-13
 
 ### Fixed
