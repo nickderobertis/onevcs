@@ -194,7 +194,7 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
     // this host carries, and a shutdown report that did not name it would say a branch
     // is at risk without saying which work is.
     let reference = format!("refs/heads/{branch}");
-    let commit = git::tip(&from, &reference).ok_or_else(|| Error::Invalid {
+    let commit = git::pinned_commit(&from, &reference).ok_or_else(|| Error::Invalid {
         reason: format!(
             "branch {branch:?} resolves to no commit in {}, so there is nothing to \
              preserve; `onevcs recoverable` lists every preserved branch and the checkout \
@@ -215,7 +215,7 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
                 branch: branch.clone(),
                 from,
                 remote: None,
-                commit: Some(commit),
+                commit: Some(commit.as_str().to_owned()),
                 outcome: Preservation::NoRemote,
             },
         ));
@@ -230,7 +230,7 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
     // be asked answers neither way, and the push below is what then decides — nothing
     // here concludes anything from an answer nobody gave.
     if let RemoteTip::At(advertised) = git::remote_tip(&from, ORIGIN, branch, &[])? {
-        if advertised.as_str() == commit {
+        if advertised == commit {
             return Ok(report(
                 &mut stream,
                 Preserved {
@@ -238,7 +238,7 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
                     branch: branch.clone(),
                     from,
                     remote: Some(remote),
-                    commit: Some(commit),
+                    commit: Some(commit.as_str().to_owned()),
                     outcome: Preservation::AlreadyOnOrigin,
                 },
             ));
@@ -256,7 +256,7 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
             base: git::tip(&from, &compared).map(|_| compared.as_str()),
             // The commit read above, never the branch's name: the branch may move while
             // this screens, and what reaches the origin is this commit and no other.
-            tip: &commit,
+            tip: commit.as_str(),
             branch: Some(branch),
             title: None,
             body: None,
@@ -274,7 +274,7 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
             branch: branch.clone(),
             from,
             remote: Some(remote),
-            commit: Some(commit),
+            commit: Some(commit.as_str().to_owned()),
             outcome: Preservation::Pushed,
         },
     ))

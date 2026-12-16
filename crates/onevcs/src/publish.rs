@@ -1444,11 +1444,20 @@ fn publish_resolving(
     let environment = merge_path::comparison_env("origin", context.target.base());
 
     if context.effective == MergePolicy::LocalDirect {
-        if let Some(refused) =
-            git::upload_lfs_history(&context.worktree, &head, &compared, &environment, &|| {
-                context.cancellation.is_cancelled()
-            })?
-        {
+        // The LFS objects of the pinned commit's history, never the branch's. No journey
+        // races this: between the pin and the in-process walk of that history no git
+        // process runs (the boundary screen reads in process), so `racing.rs` has no
+        // command to commit at, and holding the walk would take a FUSE-mounted object
+        // store for one argument. The proof is the type instead: this call is handed the
+        // same `ObjectId` the push and the squash take, which the race journeys in
+        // `reconciliation.rs` hold to being the screened commit.
+        if let Some(refused) = git::upload_lfs_history(
+            &context.worktree,
+            head.as_str(),
+            &compared,
+            &environment,
+            &|| context.cancellation.is_cancelled(),
+        )? {
             return Err(match refused.ended {
                 git::Ended::Stopped => {
                     cancelled_while("the original branch's Git LFS objects were being uploaded")
@@ -1502,7 +1511,7 @@ fn publish_resolving(
 fn delivered_before(
     context: &Context<'_>,
     stream: &Stream,
-    head: &str,
+    head: &git::ObjectId,
 ) -> Result<Option<PublishOutcome>> {
     if context.adopt.is_some() || context.effective == MergePolicy::LocalDirect {
         return Ok(None);
@@ -1522,7 +1531,7 @@ fn delivered_before(
     let change = ChangeRequest {
         id,
         url: opened.url,
-        head_sha: Sha(head.to_owned()),
+        head_sha: Sha(head.to_string()),
         base: base.to_string(),
     };
     let merged = match host.merged_head(&change) {
@@ -1543,7 +1552,8 @@ fn delivered_before(
     let branch = &context.branch;
     let url = &change.url;
     let (landing, delivered) = (&merged.commit.0, &merged.head.0);
-    if delivered != head && !git::known_to_reach(&context.repo, delivered, head)? {
+    if delivered != head.as_str() && !git::known_to_reach(&context.repo, delivered, head.as_str())?
+    {
         return Err(Error::SyncConflict {
             reason: format!(
                 "{url} merged at {landing} from head {delivered}, and {branch:?} at {head} does \
@@ -1553,8 +1563,8 @@ fn delivered_before(
             ),
         });
     }
-    if delivered != head {
-        let beyond = git::log_messages(&context.repo, delivered, head)
+    if delivered != head.as_str() {
+        let beyond = git::log_messages(&context.repo, delivered, head.as_str())
             .map(|commits| {
                 commits
                     .iter()
@@ -1565,7 +1575,13 @@ fn delivered_before(
                     .collect::<Vec<_>>()
                     .join("\n")
             })
-            .unwrap_or_default();
+            // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: `known_to_reach` has
+            // just walked this same range, so failing to list it needs the repository
+            // damaged between two reads — a journey would corrupt its store mid-call for
+            // one line of stderr. The delivery is a fact either way, and the commits stay
+            // on the branch, which the journey with extra commits proves.
+            .unwrap_or_else(|unlisted| format!("  (they could not be listed: {unlisted})"));
+        // llmlint: ignore-end[changed_behavior_has_e2e]
         eprintln!(
             "onevcs: {url} already delivered {branch:?}: it merged at {landing} from head \
              {delivered}. {branch:?} is at {head}, with commits beyond that head, which are \
@@ -1583,18 +1599,20 @@ fn delivered_before(
 /// A branch is a mutable reference — the session's worker may commit to it while the
 /// publication runs — so a publication that named the branch at each step would screen
 /// one commit and upload whatever the branch had moved to by the push.
-fn pinned_head(context: &Context<'_>) -> Result<String> {
+fn pinned_head(context: &Context<'_>) -> Result<git::ObjectId> {
     // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: a worktree that will
     // not name the tip of the branch it has checked out, the moment after the sync and
     // the description above both read it. Nothing a journey can do between those reads
     // makes git forget the branch; the refusal exists so nothing is pushed at no head.
-    git::tip(&context.worktree, &format!("refs/heads/{}", context.branch)).ok_or_else(|| {
-        crate::error::invalid(format!(
-            "{:?} resolves to no commit in {}, so there is nothing to publish",
-            context.branch,
-            context.worktree.display()
-        ))
-    })
+    git::pinned_commit(&context.worktree, &format!("refs/heads/{}", context.branch)).ok_or_else(
+        || {
+            crate::error::invalid(format!(
+                "{:?} resolves to no commit in {}, so there is nothing to publish",
+                context.branch,
+                context.worktree.display()
+            ))
+        },
+    )
     // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
@@ -1605,7 +1623,7 @@ fn pinned_head(context: &Context<'_>) -> Result<String> {
 fn hold_to_the_boundary(
     context: &Context<'_>,
     compared: &str,
-    head: &str,
+    head: &git::ObjectId,
     title: Option<&str>,
     body: Body,
 ) -> Result<Option<String>> {
@@ -1616,7 +1634,7 @@ fn hold_to_the_boundary(
         base,
         // The pinned commit, never the branch's name: the name may have moved by the
         // time this returns, and only this commit is what the push will upload.
-        tip: head,
+        tip: head.as_str(),
         branch: Some(&branch),
         title,
         body: context.body.as_deref(),
@@ -2002,7 +2020,7 @@ fn publish_locally(
     context: &Context<'_>,
     stream: &mut Stream,
     compared: &str,
-    head: &str,
+    head: &git::ObjectId,
     environment: &[(String, String)],
 ) -> Result<PublishOutcome> {
     let publication = &context.resolution.publication;
@@ -2397,7 +2415,7 @@ fn publish_as_change(
     context: &Context<'_>,
     stream: &mut Stream,
     subject: &str,
-    head: &str,
+    head: &git::ObjectId,
     environment: &[(String, String)],
     push: Push,
 ) -> Result<PublishOutcome> {
@@ -2470,14 +2488,14 @@ fn publish_as_change(
     // The commit the watch decides *which* of the host's checks are about this
     // publication by is the one pinned and pushed, so the branch moving — or vanishing —
     // in the worktree after the push cannot point the watch at anything else.
-    land_as_change(context, stream, subject, &Sha(head.to_owned()))
-        .map_err(|unread| unverified(context, Some(head), unread))
+    land_as_change(context, stream, subject, &Sha(head.to_string()))
+        .map_err(|unread| unverified(context, Some(head.as_str()), unread))
 }
 
 /// What verifying the branch at `head` would read now: the base commit it is compared
 /// against and every other input [`crate::verified::inputs`] names. `None` where any of
 /// it cannot be read, which nothing may be taken as matching.
-fn verification_at(context: &Context<'_>, head: &str) -> Option<crate::verified::Pushed> {
+fn verification_at(context: &Context<'_>, head: &git::ObjectId) -> Option<crate::verified::Pushed> {
     let base = context.target.base();
     let base_commit = git::tip(&context.repo, &vcs::base_ref(&context.repo, base))?;
     let inputs = git::configured_hooks(&context.worktree)
@@ -2486,7 +2504,7 @@ fn verification_at(context: &Context<'_>, head: &str) -> Option<crate::verified:
     Some(crate::verified::Pushed {
         identity: context.resolution.key.clone(),
         branch: context.branch.to_string(),
-        tip: Sha(head.to_owned()),
+        tip: Sha(head.to_string()),
         base: base.to_string(),
         base_commit: Sha(base_commit),
         inputs,
@@ -2501,13 +2519,13 @@ fn verification_at(context: &Context<'_>, head: &str) -> Option<crate::verified:
 /// Every way of not knowing answers `false`, which pushes as every publication always
 /// has: no record, a record that differs in anything, inputs that cannot be read, an
 /// origin that will not say where the branch is.
-fn already_pushed(context: &Context<'_>, head: &str) -> bool {
+fn already_pushed(context: &Context<'_>, head: &git::ObjectId) -> bool {
     if !verification_at(context, head).is_some_and(|now| now.was_recorded()) {
         return false;
     }
     matches!(
         git::remote_tip(&context.worktree, "origin", &context.branch, &[]),
-        Ok(git::RemoteTip::At(tip)) if tip.as_str() == head
+        Ok(git::RemoteTip::At(tip)) if tip == *head
     )
 }
 
@@ -2520,7 +2538,7 @@ fn already_pushed(context: &Context<'_>, head: &str) -> bool {
 fn push_the_branch(
     context: &Context<'_>,
     stream: &mut Stream,
-    head: &str,
+    head: &git::ObjectId,
     environment: &[(String, String)],
     replacing: Option<&str>,
 ) -> Result<()> {
@@ -2534,7 +2552,7 @@ fn push_the_branch(
         &context.worktree,
         &format!("{head}:refs/heads/{}", context.branch),
         &context.branch,
-        Some(head),
+        Some(head.as_str()),
         replacing,
         environment,
     )?;
@@ -2546,7 +2564,7 @@ fn push_the_branch(
         &pushed,
         Some(&context.run_root),
         Phase::Development,
-        Some(head),
+        Some(head.as_str()),
     )?;
     record_pre_push(stream, hooked, started, ended, &pushed);
     if pushed.accepted() {
@@ -2916,10 +2934,20 @@ fn resume_within(
     // Held again, under this resumption's own scope: what it may land under — a title,
     // a body — is new, and the commits are screened once more for the same reason.
     let compared = format!("origin/{}", context.target.base());
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: `verified::Boundary`
+    // refuses a record whose tip is not a commit id before any resume reaches here, so
+    // no journey can hand this one; the refusal keeps the screen typed to a commit.
+    let head = git::ObjectId::parse(&pushed.0).ok_or_else(|| {
+        crate::error::invalid(format!(
+            "the verified head {:?} recorded for {:?} is not a commit id",
+            pushed.0, context.branch
+        ))
+    })?;
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     hold_to_the_boundary(
         context,
         &compared,
-        &pushed.0,
+        &head,
         context.title.as_deref(),
         Body::AsGiven,
     )?;
@@ -3430,7 +3458,7 @@ impl Landing<'_, '_> {
         // not name the tip of the branch it has checked out, read the moment after `sync`
         // committed to it there. Nothing a journey can do between the two calls makes git
         // forget the branch; the refusal exists so a merge is never asked for at no head.
-        let tip = git::tip(&context.worktree, &format!("refs/heads/{}", context.branch))
+        let tip = git::pinned_commit(&context.worktree, &format!("refs/heads/{}", context.branch))
             .ok_or_else(|| {
                 crate::error::invalid(format!(
                     "{:?} was synced and this worktree will not say which commit it is at",
@@ -3449,11 +3477,11 @@ impl Landing<'_, '_> {
             Body::AsGiven,
         )?;
         let on_origin = git::remote_tip(&context.worktree, "origin", &context.branch, &[])?;
-        if !matches!(&on_origin, git::RemoteTip::At(at) if at.as_str() == tip) {
+        if !matches!(&on_origin, git::RemoteTip::At(at) if *at == tip) {
             let environment = merge_path::comparison_env("origin", context.target.base());
             push_the_branch(context, stream, &tip, &environment, None)?;
         }
-        let pushed = Sha(tip);
+        let pushed = Sha(tip.to_string());
         record_boundary(context, self.change, &pushed);
         Ok(pushed)
     }

@@ -1692,6 +1692,12 @@ pub fn refs_reach(cwd: &Path, commit: &str) -> bool {
     .is_some_and(|out| out.trimmed() == "0")
 }
 
+/// The commit `reference` names now, as an immutable id: what a verb pins before it
+/// screens and pushes, so nothing downstream can be handed a branch name in its place.
+pub fn pinned_commit(cwd: &Path, reference: &str) -> Option<ObjectId> {
+    tip(cwd, reference).as_deref().and_then(ObjectId::parse)
+}
+
 /// A ref's commit SHA, or `None` when the repository does not have it.
 pub fn tip(cwd: &Path, reference: &str) -> Option<String> {
     if let Some(tip) = crate::native_refs::tip(cwd, reference) {
@@ -5571,14 +5577,19 @@ pub fn push_replacing(
 /// would upload whatever it had come to point at by then. The caller resolves the
 /// commit once, holds exactly that commit to the public boundary, and reports exactly
 /// that commit — so the three can never name different content.
-pub fn push_preserving(cwd: &Path, commit: &str, branch: &str, remote: &str) -> Result<Pushed> {
+pub fn push_preserving(
+    cwd: &Path,
+    commit: &ObjectId,
+    branch: &str,
+    remote: &str,
+) -> Result<Pushed> {
     pushed(
         &[
             "push",
             "--porcelain",
             "--no-verify",
             remote,
-            &format!("{commit}:refs/heads/{branch}"),
+            &format!("{}:refs/heads/{branch}", commit.as_str()),
         ],
         cwd,
         &[],
@@ -5853,6 +5864,12 @@ impl ObjectId {
     /// The id as git spells it.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl std::fmt::Display for ObjectId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
