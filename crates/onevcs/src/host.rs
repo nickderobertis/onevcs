@@ -128,6 +128,30 @@ pub trait RemoteHost {
     /// Every open change request from `head` into `base`.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>>;
 
+    /// Every **merged** change request from exactly `head` into exactly `base`, the
+    /// host's whole answer however many pages it takes to give it.
+    ///
+    /// The read for a branch whose delivery left nothing else to resolve it by: merged,
+    /// its branch deleted, and no record of the change request's URL anywhere. Each
+    /// answer's [`head_sha`](ChangeRequest::head_sha) is the head the host reports it
+    /// merged from; [`merged_head`](RemoteHost::merged_head) and
+    /// [`merged_at`](RemoteHost::merged_at) verify one. An empty answer means the host
+    /// answered completely and holds no such merge. It is never the answer to a read
+    /// that failed or a host that cannot say: those refuse, and a caller reads the
+    /// refusal as a question nobody answered — never as "not merged".
+    ///
+    /// [`find_changes`](RemoteHost::find_changes) stays open-only; this is the separate
+    /// question, asked only where a caller has nothing else to resolve a delivery by.
+    ///
+    /// Defaulted, so an implementation written against the earlier surface still
+    /// compiles, and defaulted to the refusal this crate reserves for a seam with no
+    /// body.
+    fn find_merged_changes(&self, _head: &str, _base: &str) -> Result<Vec<ChangeRequest>> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::find_merged_changes",
+        })
+    }
+
     /// The checks the host is reporting on a change request, and which of its
     /// sources that answer was read from.
     fn change_checks(&self, cr: &ChangeRequest) -> Result<ChangeChecks>;
@@ -2388,6 +2412,67 @@ impl RemoteHost for GitHub {
             });
         }
         Ok(changes)
+    }
+
+    /// GitHub's "List pull requests", closed ones, page after page until a page comes
+    /// back short — keeping only those GitHub reports merged. A page that is not a
+    /// list, or an entry missing what a change request is addressed by, refuses the
+    /// whole read rather than answering with what the other pages said.
+    fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
+        addressable_branch(head, "the head branch")?;
+        addressable_branch(base, "the base branch")?;
+        let owner = self.repo.split('/').next().unwrap_or_default();
+        let query = |value: &str| {
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        };
+        let mut merged = Vec::new();
+        for page in 1u32.. {
+            let value = self.rest(&format!(
+                "repos/{}/pulls?head={}&base={}&state=closed&per_page={PAGE}&page={page}",
+                self.repo,
+                query(&format!("{owner}:{head}")),
+                query(base),
+            ))?;
+            let items = value.as_array().ok_or_else(|| {
+                invalid(format!(
+                    "GitHub listed closed change requests as {value}, not a list"
+                ))
+            })?;
+            for item in items {
+                let merged_at = item.get("merged_at").and_then(serde_json::Value::as_str);
+                if merged_at.is_none_or(str::is_empty) {
+                    continue;
+                }
+                let url = item
+                    .get("html_url")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let parsed = Url::parse(url).map_err(|e| {
+                    invalid(format!(
+                        "GitHub listed a merged change request at {url:?}, not a URL: {e}"
+                    ))
+                })?;
+                let number = item
+                    .get("number")
+                    .and_then(serde_json::Value::as_u64)
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "GitHub listed a merged change request with no number: {item}"
+                        ))
+                    })?
+                    .to_string();
+                merged.push(ChangeRequest {
+                    id: ChangeId(number),
+                    url: parsed,
+                    head_sha: pull_head(item)?,
+                    base: base.to_owned(),
+                });
+            }
+            if items.len() < PAGE as usize {
+                break;
+            }
+        }
+        Ok(merged)
     }
 
     fn change_checks(&self, cr: &ChangeRequest) -> Result<ChangeChecks> {

@@ -5552,6 +5552,65 @@ fn the_amendment_declares_the_merged_head_a_retirement_asks_and_its_default_refu
 }
 
 #[test]
+fn the_amendment_declares_the_merged_lookup_and_its_default_is_unanswered() {
+    // The one additive host read the screened-head amendment adds: spelled where it is
+    // declared, defaulted so a host written before it still compiles, and defaulted to
+    // the refusal a seam with no body gives — never an empty list, which a caller would
+    // read as "nothing merged".
+    let declared = amendment_declaring("fn find_merged_changes");
+    assert!(
+        declared.contains(
+            "fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>>;"
+        ),
+        "the amendment no longer declares the merged lookup: {declared}"
+    );
+    assert!(
+        declared.contains("default: NotImplemented"),
+        "the amendment says what the default answers: {declared}"
+    );
+    let (amendments, _) = regions();
+    for promise in [
+        "`find_changes` keeps its open-only answer",
+        "read as \"not merged\"",
+        "however many pages",
+        "--match-head-commit",
+    ] {
+        assert!(
+            amendments.contains(promise),
+            "the amendment no longer says {promise:?}"
+        );
+    }
+    struct Earlier;
+    impl RemoteHost for Earlier {
+        fn authenticated_user(&self) -> onevcs::Result<String> {
+            unreachable!("the earlier surface is not driven here")
+        }
+        fn open_change(&self, _: ChangeSpec) -> onevcs::Result<ChangeRequest> {
+            unreachable!("the earlier surface is not driven here")
+        }
+        fn find_changes(&self, _: &str, _: &str) -> onevcs::Result<Vec<ChangeRequest>> {
+            unreachable!("the earlier surface is not driven here")
+        }
+        fn change_checks(&self, _: &ChangeRequest) -> onevcs::Result<ChangeChecks> {
+            unreachable!("the earlier surface is not driven here")
+        }
+        fn check_log(&self, _: &ChangeRequest, _: &Check) -> onevcs::Result<ArtifactId> {
+            unreachable!("the earlier surface is not driven here")
+        }
+        fn merge(&self, _: &ChangeRequest, _: MergePolicy) -> onevcs::Result<MergeOutcome> {
+            unreachable!("the earlier surface is not driven here")
+        }
+    }
+    assert!(
+        matches!(
+            Earlier.find_merged_changes("feature/landed", "main"),
+            Err(Error::NotImplemented { operation }) if operation.contains("find_merged_changes")
+        ),
+        "a host never taught the read must refuse rather than say nothing merged"
+    );
+}
+
+#[test]
 fn the_gate_run_amendment_fences_the_payload_and_declares_what_its_records_need() {
     // The kind's payload, fenced: exactly these keys, of these types, and a fixture
     // whose own `seconds` is its two stamps' difference — the rule every record is
