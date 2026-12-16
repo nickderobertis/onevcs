@@ -4234,6 +4234,15 @@ pub(crate) fn pushed_on(token: &str, identity: &str, branch: &str) -> Option<Obj
 /// later session continuing the same branch — a new delivery — never reads an earlier
 /// session's merge as its own.
 pub(crate) fn own_change_queued_to_land(token: &str, identity: &str) -> Option<OpenedChange> {
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: the `.ok()?` swallows
+    // below — a state root with no streams directory, a recorded URL that does not parse,
+    // a recorded base or token that is not a ref or token. A publication reaching here has
+    // just written to this same session's stream under that root, and every build's
+    // `change-opened` carries the URL, base and token it parsed from the host's own answer
+    // (the v0.23.0 golden stream and the recorded crozier stream hold them), so no command
+    // reaches one; a journey would have to hand-write a stream no build wrote. Each answers
+    // "no queued change known", and the publication goes on exactly as it did before this
+    // check existed — the path every first publication's journey takes.
     let directory = home::streams_dir().ok()?;
     if !directory.join(format!("{token}.ndjson")).is_file() {
         return None;
@@ -4249,6 +4258,7 @@ pub(crate) fn own_change_queued_to_land(token: &str, identity: &str) -> Option<O
         base: opened.base.and_then(|base| Ref::try_from(base).ok()),
         stream: Token::try_from(token.to_owned()).ok(),
     })
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
 /// Whether this host's streams record a change request opened for one branch of one
