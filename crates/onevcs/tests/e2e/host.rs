@@ -1930,11 +1930,8 @@ fn already_open(hosted: &Hosted, branch: &str, subject: &str) {
         .success();
 }
 
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it replaces a journey that
-// was already here, and what it drives is a whole publication — `publish.rs`, `git.rs`,
-// `host.rs` and the `gh` double together — so an edge of its own would be no narrower than
-// this tier's; it is one publication of about two seconds.
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it replaces a journey that was already here, and what it drives is a whole publication — `publish.rs`, `git.rs`, `host.rs` and the `gh` double together — so an edge of its own would be no narrower than this tier's; it is one publication of about two seconds.
 fn a_branch_its_own_pre_push_hook_deletes_is_watched_and_merged_at_the_commit_that_was_pushed() {
     // The other side of watching a commit: the publication has to know which one it
     // pushed. It no longer asks the tree afterwards — the tree may have moved, or lost

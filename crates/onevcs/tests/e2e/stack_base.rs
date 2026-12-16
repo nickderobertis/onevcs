@@ -846,11 +846,8 @@ fn a_stack_base_the_public_boundary_refuses_is_not_pushed_and_neutral_parents_ar
     assert!(!carries(world, &host.origin, &head, &term));
 }
 
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the regression is the stack
-// base push's own, beside every other stack-base journey, and it reads `stack_base.rs`,
-// `git.rs` and the boundary together, so an edge of its own would be no narrower than this
-// tier's; it is one assembly of about a second.
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the regression is the stack base push's own, beside every other stack-base journey, and it reads `stack_base.rs`, `git.rs` and the boundary together, so an edge of its own would be no narrower than this tier's; it is one assembly of about a second.
 fn a_commit_made_as_the_stack_base_push_starts_never_reaches_the_origin() {
     // Neutral parents, and a commit naming a private repository made on the stack base
     // as its push starts. The origin takes exactly the commit that was screened.

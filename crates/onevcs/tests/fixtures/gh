@@ -1473,6 +1473,8 @@ case "$subcommand" in
         page="$(query_value page)"; [ -n "$page" ] || page=1
         skip=$(( (page - 1) * per_page )); taken=0
         printf '%s %s\n' "$wanted_state" "$page" >>"$STATE/pull-listings.log"
+        # A listing answered as something other than a list, which GitHub never does.
+        if [ "$malformed" = "listing-not-a-list" ]; then answered '{"pulls":[]}'; fi
         items=""; separator=""
         for record in "$STATE"/pr-*.env; do
           [ -e "$record" ] || continue

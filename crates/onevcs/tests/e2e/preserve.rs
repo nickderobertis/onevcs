@@ -935,11 +935,8 @@ fn finished_on_the_public_checkout(
     token
 }
 
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the regression is `preserve`'s
-// own, beside every other preserve journey, and it reads `preserve.rs`, `git.rs`, the
-// boundary and the event stream together, so an edge of its own would be no narrower than
-// this tier's; it is a few `preserve` runs of under a second each.
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the regression is `preserve`'s own, beside every other preserve journey, and it reads `preserve.rs`, `git.rs`, the boundary and the event stream together, so an edge of its own would be no narrower than this tier's; it is a few `preserve` runs of under a second each.
 fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names_what_did() {
     // The released defect: `preserve` read the branch's tip, held that commit to the
     // public boundary, and then pushed the branch *by name* — so a commit made to the

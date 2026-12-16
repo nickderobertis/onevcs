@@ -882,6 +882,8 @@ fn the_merged_lookup_answers_every_page_and_the_open_lookup_stays_open_only() {
     });
     std::fs::write(world.path("gh-state/malformed"), "no-number").expect("malformed");
     refused("an entry with no number");
+    std::fs::write(world.path("gh-state/malformed"), "listing-not-a-list").expect("malformed");
+    refused("a listing that is not a list");
     std::fs::remove_file(world.path("gh-state/malformed")).expect("well-formed again");
     assert_eq!(
         host.find_merged_changes("feature/landed", "main")
