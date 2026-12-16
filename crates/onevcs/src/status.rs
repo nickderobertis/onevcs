@@ -4218,15 +4218,20 @@ pub(crate) fn pushed_on(token: &str, identity: &str, branch: &str) -> Option<Obj
         .map(|(_, pushed)| pushed.head)
 }
 
-/// The change request one session's own stream records opening **and handing to the
-/// host to land** — a merge asked for, or a landing recorded — for `identity`.
+/// The change request one session's own stream records opening **and queuing to land**
+/// for `identity` — a `merge-queued` written, or a landing recorded.
 ///
-/// What a publication of that session asks before it pushes again: a merge the host
-/// performed after this host stopped hearing about it (a lost response, a process that
-/// ended) is a delivery, and work on the branch since is not a second one. Read from
-/// that one stream alone, so a later session continuing the same branch — a new
-/// delivery — never reads an earlier session's merge as its own.
-pub(crate) fn own_change_handed_to_land(token: &str, identity: &str) -> Option<OpenedChange> {
+/// A `merge-queued` is written as a publication goes to ask for the merge, before the
+/// caller's cancellation is asked a last time, so it proves the merge was *about to
+/// be* asked for and never that the host received the request. What this answers is
+/// therefore only which change request a publication of that session asks the host
+/// about before it pushes again — a merge the host performed after this host stopped
+/// hearing about it (a lost response, a process that ended) is a delivery, and work on
+/// the branch since is not a second one — and the host's own answer about that change
+/// request is what decides whether it merged. Read from that one stream alone, so a
+/// later session continuing the same branch — a new delivery — never reads an earlier
+/// session's merge as its own.
+pub(crate) fn own_change_queued_to_land(token: &str, identity: &str) -> Option<OpenedChange> {
     let directory = home::streams_dir().ok()?;
     if !directory.join(format!("{token}.ndjson")).is_file() {
         return None;

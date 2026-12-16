@@ -1492,9 +1492,10 @@ fn publish_resolving(
 /// A branch whose whole content the base carries never reaches here: it is
 /// [`PublishOutcome::NothingToPublish`] above, whether its branch is on the origin or
 /// was deleted with the merge. What reaches here is a session whose own stream records
-/// opening a change request and handing it to the host to land, whose branch still holds
-/// something the base lacks. The host is asked, once, whether that change request
-/// merged and from which head:
+/// opening a change request and queuing it to land — which a cancellation may have
+/// stopped before any merge reached the host — whose branch still holds something the
+/// base lacks. The host is asked, once, whether that change request merged and from
+/// which head, and its answer alone decides:
 ///
 /// - not merged: `None`, and the publication goes on — reusing the open change request.
 /// - merged from a head the branch descends from: the delivery happened, and what the
@@ -1517,7 +1518,7 @@ fn delivered_before(
         return Ok(None);
     }
     let identity = &context.resolution.key;
-    let Some(opened) = crate::status::own_change_handed_to_land(stream.token(), identity) else {
+    let Some(opened) = crate::status::own_change_queued_to_land(stream.token(), identity) else {
         return Ok(None);
     };
     let (Some(id), Some(base)) = (opened.id, opened.base) else {
@@ -1540,7 +1541,7 @@ fn delivered_before(
         Err(unanswered) => {
             return Err(Error::Invalid {
                 reason: format!(
-                    "{url} was handed to the host to land, and whether it merged could not be \
+                    "{url} was queued to land, and whether it merged could not be \
                      read ({unanswered}); publishing {branch:?} now could deliver its work a \
                      second time, so nothing was pushed. Publish it again once the host answers",
                     url = change.url,

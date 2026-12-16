@@ -842,6 +842,124 @@ fn a_cancellation_stops_the_change_requests_opening_and_its_merge() {
     );
 }
 
+/// `change-auto` with the draft lifecycle off and no approvals: its merge is armed on
+/// the host as soon as its checks let it, or when its watch elapses.
+const AUTO_READY: &str = "{publication: change-auto, approvals: none, drafts: {disabled: true}}";
+
+/// The cancelled ending, no merge request sent, no armed merge on the host or in the
+/// stream, and the base where it was.
+fn nothing_armed(
+    world: &World,
+    origin: &Path,
+    token: &str,
+    base: &Option<String>,
+    published: &onevcs::Publication,
+) {
+    let PublishOutcome::Failed {
+        kind,
+        reason,
+        armed,
+        ..
+    } = &published.outcome
+    else {
+        panic!("cancelled: {published:?}");
+    };
+    assert_eq!(*kind, FailureKind::Cancelled, "{reason}");
+    assert!(reason.contains("no merge was asked for"), "{reason}");
+    assert!(armed.is_none(), "no armed merge is reported: {armed:?}");
+    assert_eq!(merges_asked(world), 0, "no merge was asked for");
+    assert!(
+        !world.path("gh-state/auto-1").exists(),
+        "the host holds no armed merge"
+    );
+    assert!(
+        world.events_of(token, "merge-armed").is_empty(),
+        "no armed merge is recorded"
+    );
+    assert_eq!(
+        &origin_tip(world, origin, "main"),
+        base,
+        "the base never moved"
+    );
+}
+
+#[test]
+fn a_cancellation_stops_an_automatic_merge_being_armed_and_a_later_publication_lands_once() {
+    // Green checks, so the merge is armed straight from the watch — cancelled once the
+    // merge is queued, which is recorded before the merge is asked for.
+    let world = World::new();
+    inhabit(&world);
+    let (origin, _identity) = hosted(&world, AUTO_READY);
+    world.install_fake_host(&origin);
+    world.host_checks(&[green()]);
+    let session = worked(&world, "feature/cancelled-at-arming");
+    let base = origin_tip(&world, &origin, "main");
+    let token = session.token.0.clone();
+    let queued = || stream_has(&world, &token, "merge-queued");
+    let published = onevcs::publish_with_cancellation(
+        &Providers::real(),
+        &session.token,
+        &PublishRequest::default(),
+        &When(queued),
+    )
+    .expect("a cancelled publication is an outcome");
+    nothing_armed(&world, &origin, &token, &base, &published);
+    assert_eq!(opened(&world), 1, "the change request was opened");
+
+    // The `merge-queued` the cancelled run recorded is no delivery: published again,
+    // the host is asked, answers that nothing merged, and the same change request is
+    // merged once.
+    let published = onevcs::publish(
+        &Providers::real(),
+        &session.token,
+        &PublishRequest::default(),
+    )
+    .expect("the publication runs");
+    let PublishOutcome::Merged(_) = &published.outcome else {
+        panic!("landed: {published:?}");
+    };
+    assert_eq!(opened(&world), 1, "no second change request");
+    assert_eq!(merges_asked(&world), 1, "one merge was asked for");
+    assert_ne!(origin_tip(&world, &origin, "main"), base, "the base moved");
+}
+
+#[test]
+fn a_cancellation_after_a_watch_elapses_arms_no_merge() {
+    // Checks that never settle, so the watch elapses and the publication goes to arm
+    // the host's own merge — cancelled once it has read whether the repository allows
+    // auto-merge, which is after the elapse and before the merge is asked for.
+    let world = World::new();
+    inhabit(&world);
+    let (origin, _identity) = hosted(&world, AUTO_READY);
+    world.install_fake_host(&origin);
+    world.host_checks(&[Check {
+        name: "gate",
+        status: "in_progress",
+        conclusion: None,
+        required: true,
+    }]);
+    let session = worked(&world, "feature/cancelled-after-elapse");
+    let base = origin_tip(&world, &origin, "main");
+    let token = session.token.0.clone();
+    let read_the_setting = || {
+        world
+            .host_calls()
+            .iter()
+            .any(|call| call.starts_with("api graphql ") && call.contains("autoMergeAllowed"))
+    };
+    std::env::set_var("ONEVCS_CHECKS_TIMEOUT_SECONDS", "1");
+    let published = onevcs::publish_with_cancellation(
+        &Providers::real(),
+        &session.token,
+        &PublishRequest::default(),
+        &When(read_the_setting),
+    )
+    .expect("a cancelled publication is an outcome");
+    std::env::remove_var("ONEVCS_CHECKS_TIMEOUT_SECONDS");
+    assert!(read_the_setting(), "the watch elapsed into arming");
+    nothing_armed(&world, &origin, &token, &base, &published);
+}
+
 /// One merged, closed or open change request in the substituted host's records.
 fn seed(world: &World, number: u32, head: &str, state: &str) {
     let sha = format!("{number:040x}");
