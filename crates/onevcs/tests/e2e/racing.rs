@@ -1,14 +1,16 @@
 //! A worker committing to its branch at the worst moment: after every screen a verb ran,
-//! as the verb's own `git push` starts.
+//! as the verb's own `git push` starts — or at whichever later git command a journey
+//! names, where what reads the branch after its screen is not a push.
 //!
 //! The defect this arranges is a verb that read a branch's tip, held it to the public
 //! boundary, and then pushed the branch **by name** — so whatever the branch pointed at
 //! when git resolved the refspec reached the origin, screened or not. Waiting for that
 //! window is hopeless; it is a few milliseconds wide. So the one program substituted is
 //! `git`, with itself: a shim on the binary's `PATH` that, the first time it is asked to
-//! `push`, commits one more file onto the branch in the repository it was run in and
-//! then runs the real `git push` with the arguments it was given. Every other git
-//! command, and the push itself, is the real git.
+//! `push` (or the n-th time it is asked for the verb a journey names), commits one more
+//! file onto the branch in the repository it was run in, runs whatever else the journey
+//! said happens at that moment, and then runs the real git command with the arguments
+//! it was given. Every other git command, and that one itself, is the real git.
 
 #![cfg(unix)]
 
@@ -26,12 +28,17 @@ pub struct RacingCommit {
     path: String,
     contents: String,
     real: PathBuf,
+    verb: String,
+    nth: usize,
+    message: String,
+    also: Option<PathBuf>,
 }
 
 impl RacingCommit {
-    /// A shim that, at the first `git push`, commits `contents` at `path` onto
-    /// `branch` — in the worktree's own index where the branch is checked out there,
-    /// and by plumbing where it is not, so either way the branch is all that moves.
+    /// A shim that, at the first `git push` unless [`at`](Self::at) names another
+    /// moment, commits `contents` at `path` onto
+    /// `branch` — through the index of the worktree it is checked out in, as its worker
+    /// would, and by plumbing where no worktree has it, so either way the branch is all that moves.
     pub fn new(world: &World, branch: &str, path: &str, contents: &str) -> Self {
         let bin = world.path(format!("racing-bin-{}", branch.replace('/', "-")));
         std::fs::create_dir_all(&bin).expect("the shim's directory");
@@ -40,7 +47,7 @@ impl RacingCommit {
         std::fs::write(
             &shim,
             r#"#!/bin/sh
-# Only the push: the first word after any `-c name=value` or `-C dir`.
+# The verb: the first word after any `-c name=value` or `-C dir`.
 verb=""
 skip=0
 for argument in "$@"; do
@@ -51,14 +58,24 @@ for argument in "$@"; do
     *) verb="$argument"; break ;;
   esac
 done
-if [ "$verb" = push ] && [ -f "$RACE_ARMED" ]; then
+if [ "$verb" = "$RACE_VERB" ] && [ -f "$RACE_ARMED" ]; then
+  seen=$(( $(cat "$RACE_SEEN" 2>/dev/null || printf 0) + 1 ))
+  printf '%s\n' "$seen" >"$RACE_SEEN"
+fi
+if [ "$verb" = "$RACE_VERB" ] && [ -f "$RACE_ARMED" ] && [ "$seen" -ge "$RACE_NTH" ]; then
   rm -f "$RACE_ARMED"
   g() { "$REAL_GIT" -c user.name=racer -c user.email=racer@example.com "$@"; }
-  if [ "$(g symbolic-ref -q HEAD)" = "refs/heads/$RACE_BRANCH" ]; then
-    mkdir -p "$(dirname "$RACE_PATH")"
-    printf '%s' "$RACE_CONTENTS" >"$RACE_PATH"
-    g add -- "$RACE_PATH"
-    g commit -q --no-verify -m "docs: committed while the push was starting"
+  # The worktree the branch is checked out in, this one or another of the repository's.
+  where="$(g worktree list --porcelain | awk -v b="branch refs/heads/$RACE_BRANCH" \
+    '/^worktree /{w=substr($0,10)} $0==b{print w}')"
+  if [ -n "$where" ]; then
+    (
+      cd "$where"
+      mkdir -p "$(dirname "$RACE_PATH")"
+      printf '%s' "$RACE_CONTENTS" >"$RACE_PATH"
+      g add -- "$RACE_PATH"
+      g commit -q --no-verify -m "$RACE_MESSAGE"
+    )
   else
     parent="$(g rev-parse "refs/heads/$RACE_BRANCH")"
     blob="$(printf '%s' "$RACE_CONTENTS" | g hash-object -w --stdin)"
@@ -67,10 +84,11 @@ if [ "$verb" = push ] && [ -f "$RACE_ARMED" ]; then
     GIT_INDEX_FILE="$index" g update-index --add --cacheinfo "100644,$blob,$RACE_PATH"
     tree="$(GIT_INDEX_FILE="$index" g write-tree)"
     rm -f "$index"
-    commit="$(g commit-tree "$tree" -p "$parent" -m "docs: committed while the push was starting")"
+    commit="$(g commit-tree "$tree" -p "$parent" -m "$RACE_MESSAGE")"
     g update-ref "refs/heads/$RACE_BRANCH" "$commit" "$parent"
   fi
   g rev-parse "refs/heads/$RACE_BRANCH" >"$RACE_RECORD"
+  [ -z "$RACE_ALSO" ] || bash "$RACE_ALSO" >/dev/null 2>&1
 fi
 exec "$REAL_GIT" "$@"
 "#,
@@ -88,7 +106,33 @@ exec "$REAL_GIT" "$@"
             path: path.to_owned(),
             contents: contents.to_owned(),
             real,
+            verb: "push".to_owned(),
+            nth: 1,
+            message: "docs: committed while the push was starting".to_owned(),
+            also: None,
         }
+    }
+
+    /// Race at the `nth` time the verb is `verb` rather than at the first push.
+    pub fn at(mut self, verb: &str, nth: usize) -> Self {
+        verb.clone_into(&mut self.verb);
+        self.nth = nth;
+        self
+    }
+
+    /// The raced commit's whole message.
+    pub fn message(mut self, message: &str) -> Self {
+        message.clone_into(&mut self.message);
+        self
+    }
+
+    /// `script`, run under `bash` right after the raced commit and before the real git
+    /// command, as something else that happens at the same moment.
+    pub fn also(mut self, script: &str) -> Self {
+        let path = self.bin.join("also.sh");
+        std::fs::write(&path, script).expect("the script");
+        self.also = Some(path);
+        self
     }
 
     /// `command`, with the shim ahead of the real `git` on its `PATH`.
@@ -104,7 +148,15 @@ exec "$REAL_GIT" "$@"
             .env("RACE_RECORD", &self.record)
             .env("RACE_BRANCH", &self.branch)
             .env("RACE_PATH", &self.path)
-            .env("RACE_CONTENTS", &self.contents);
+            .env("RACE_CONTENTS", &self.contents)
+            .env("RACE_VERB", &self.verb)
+            .env("RACE_NTH", self.nth.to_string())
+            .env("RACE_SEEN", self.bin.join("seen"))
+            .env("RACE_MESSAGE", &self.message)
+            .env(
+                "RACE_ALSO",
+                self.also.as_deref().unwrap_or_else(|| Path::new("")),
+            );
     }
 
     /// The commit the shim made, once it has — the branch's tip the moment the push
@@ -112,7 +164,7 @@ exec "$REAL_GIT" "$@"
     pub fn raced(&self) -> String {
         assert!(
             !self.armed.exists(),
-            "the shim never saw a push, so nothing raced"
+            "the shim never reached its moment, so nothing raced"
         );
         std::fs::read_to_string(&self.record)
             .expect("the shim recorded the commit it made")

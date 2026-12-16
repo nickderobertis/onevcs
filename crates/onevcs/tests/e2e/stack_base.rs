@@ -846,6 +846,66 @@ fn a_stack_base_the_public_boundary_refuses_is_not_pushed_and_neutral_parents_ar
     assert!(!carries(world, &host.origin, &head, &term));
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the regression is the stack
+// base push's own, beside every other stack-base journey, and it reads `stack_base.rs`,
+// `git.rs` and the boundary together, so an edge of its own would be no narrower than this
+// tier's; it is one assembly of about a second.
+#[test]
+fn a_commit_made_as_the_stack_base_push_starts_never_reaches_the_origin() {
+    // Neutral parents, and a commit naming a private repository made on the stack base
+    // as its push starts. The origin takes exactly the commit that was screened.
+    let host = Boundary::with_private(&[]);
+    let world = &host.world;
+    let elsewhere = world.clone_of(&host.origin, "elsewhere");
+    for (branch, file) in [("feature/plain", "b.md"), ("feature/other", "c.md")] {
+        world.git(&elsewhere, &["checkout", "-q", "-B", branch, "origin/main"]);
+        world.commit_file(
+            &elsewhere,
+            file,
+            "a generic example\n",
+            "docs: add an example",
+        );
+        world.git(&elsewhere, &["push", "-q", "origin", branch]);
+    }
+    let racing = crate::racing::RacingCommit::new(
+        world,
+        BRANCH,
+        "raced.md",
+        "ported from hiddenco/quietharbor\n",
+    );
+    let mut command = world.onevcs();
+    command.args([
+        "stack-base",
+        "openwidget",
+        "--branch",
+        BRANCH,
+        "--root",
+        "main",
+        "--parent",
+        "feature/plain",
+        "--parent",
+        "feature/other",
+        "--json",
+    ]);
+    racing.around(&mut command);
+    let output = command.output().expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let raced = racing.raced();
+    let answered: Value = serde_json::from_slice(&output.stdout).expect("one object");
+    let head = tip_on(world, &host.origin, BRANCH).expect("the stack base is on the origin");
+    assert_eq!(
+        answered["head"],
+        head.as_str(),
+        "the answer names what was uploaded"
+    );
+    assert_ne!(head, raced, "the raced commit is not what the origin took");
+    assert!(
+        !crate::racing::origin_has(world, &host.origin, &raced),
+        "the commit no screen read was never uploaded"
+    );
+}
+
 #[test]
 fn a_host_that_never_saw_the_stack_base_advances_it_from_the_origin_alone() {
     let stack = Stack::new();

@@ -74,6 +74,14 @@ fn merges_asked(world: &World) -> usize {
         .count()
 }
 
+/// Where `branch` stands on the bare `origin`.
+fn hosted_tip(world: &World, origin: &Path, branch: &str) -> String {
+    world
+        .git(origin, &["rev-parse", &format!("refs/heads/{branch}")])
+        .trim()
+        .to_owned()
+}
+
 /// The files the base carries on the origin.
 fn on_base(world: &World, origin: &Path) -> String {
     world.git(origin, &["ls-tree", "-r", "--name-only", "main"])
@@ -170,6 +178,128 @@ fn a_commit_made_as_the_publishing_push_starts_is_neither_uploaded_nor_merged() 
             .success(),
         "the raced commit stays on the branch, where its worker left it"
     );
+}
+
+#[test]
+fn a_commit_made_while_a_local_publication_waits_its_turn_is_not_squashed_or_described() {
+    // A `local-direct` publication screens its branch, and then waits its turn; the
+    // worker commits meanwhile, under a subject that would outrank the screened one and
+    // a closing reference. The squash, its subject and what it closes are the screened
+    // commit's alone.
+    let host = Boundary::with_private(&[]);
+    let world = &host.world;
+    let branch = "raced-squash";
+    let (token, worktree) = host.session(branch);
+    world.commit_file(
+        &worktree,
+        "example.md",
+        "a generic example\n",
+        "docs: add an example",
+    );
+    // The turn's own fetch is the publication's second: the first is its sync.
+    let racing = RacingCommit::new(world, branch, "raced.md", "raced work\n")
+        .at("fetch", 2)
+        .message("feat!: committed while the publication was queued\n\nCloses #7\n");
+    let mut command = world.onevcs();
+    command.args(["publish", &token]);
+    racing.around(&mut command);
+    let output = command.output().expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let raced = racing.raced();
+
+    let landed = world.git(&host.origin, &["show", "-s", "--format=%B", "main"]);
+    assert!(
+        landed.starts_with("docs: add an example"),
+        "the subject is the screened commit's: {landed}"
+    );
+    assert!(!landed.contains("queued"), "{landed}");
+    assert!(!landed.contains("#7"), "nothing raced is closed: {landed}");
+    let base = on_base(world, &host.origin);
+    assert!(base.contains("example.md"), "{base}");
+    assert!(
+        !base.contains("raced.md"),
+        "nothing raced was squashed: {base}"
+    );
+    assert!(!origin_has(world, &host.origin, &raced));
+    assert!(
+        world
+            .git_raw(
+                &worktree,
+                &[
+                    "merge-base",
+                    "--is-ancestor",
+                    &raced,
+                    &format!("refs/heads/{branch}")
+                ],
+            )
+            .status
+            .success(),
+        "the raced commit stays on the branch"
+    );
+}
+
+#[test]
+fn a_local_publication_resynced_after_its_turn_screens_what_the_resync_took_up() {
+    // The base moves while a `local-direct` publication waits its turn, so the turn
+    // syncs the branch again — taking up a commit its worker made meanwhile, which names
+    // a private repository. The re-synced head is screened before its squash, and the
+    // base takes nothing of it.
+    let host = Boundary::with_private(&[]);
+    let world = &host.world;
+    let branch = "resynced-private";
+    let (token, worktree) = host.session(branch);
+    world.commit_file(
+        &worktree,
+        "example.md",
+        "a generic example\n",
+        "docs: add an example",
+    );
+    let landing = world.path("somebody-else");
+    let moved = world.path("moved-base");
+    let racing = RacingCommit::new(
+        world,
+        branch,
+        "ported.md",
+        "ported from hiddenco/quietharbor\n",
+    )
+    .at("fetch", 2)
+    .also(&format!(
+        "set -e\ngit clone -q '{origin}' '{dir}'\n\
+         printf 'other\\n' > '{dir}/other.md'\n\
+         git -C '{dir}' add other.md\n\
+         git -C '{dir}' -c user.name=other -c user.email=other@example.com \
+         commit -q -m 'docs: somebody else lands'\n\
+         git -C '{dir}' push -q origin HEAD:main\n\
+         git -C '{dir}' rev-parse HEAD > '{moved}'\n",
+        origin = host.origin.display(),
+        dir = landing.display(),
+        moved = moved.display(),
+    ));
+    let mut command = world.onevcs();
+    command.args(["publish", &token]);
+    racing.around(&mut command);
+    let output = command.output().expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "refused: {stderr}");
+    assert!(
+        stderr.contains("public output carries a term of a private repository"),
+        "{stderr}"
+    );
+    let raced = racing.raced();
+    let moved = std::fs::read_to_string(&moved).expect("the base moved during the turn");
+    assert_eq!(
+        hosted_tip(world, &host.origin, "main"),
+        moved.trim(),
+        "the base is where somebody else left it"
+    );
+    let base = on_base(world, &host.origin);
+    assert!(!base.contains("ported.md"), "{base}");
+    assert!(
+        !base.contains("example.md"),
+        "nothing of the branch landed: {base}"
+    );
+    assert!(!origin_has(world, &host.origin, &raced));
 }
 
 #[test]
