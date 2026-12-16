@@ -2445,7 +2445,12 @@ impl RemoteHost for GitHub {
                 // malformed answer from reading as "nothing merged".
                 match item.get("merged_at") {
                     Some(serde_json::Value::Null) => continue,
-                    Some(serde_json::Value::String(at)) if !at.trim().is_empty() => {}
+                    Some(serde_json::Value::String(at))
+                        if time::OffsetDateTime::parse(
+                            at,
+                            &time::format_description::well_known::Rfc3339,
+                        )
+                        .is_ok() => {}
                     other => {
                         return Err(invalid(format!(
                             "GitHub listed a closed change request whose merged_at is {}, \
