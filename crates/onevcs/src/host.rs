@@ -2439,9 +2439,20 @@ impl RemoteHost for GitHub {
                 ))
             })?;
             for item in items {
-                let merged_at = item.get("merged_at").and_then(serde_json::Value::as_str);
-                if merged_at.is_none_or(str::is_empty) {
-                    continue;
+                // GitHub answers `merged_at` on every closed pull request: `null` where it
+                // closed unmerged, and the moment it merged otherwise. Anything else is a
+                // response this build cannot read, and refusing it is what keeps a
+                // malformed answer from reading as "nothing merged".
+                match item.get("merged_at") {
+                    Some(serde_json::Value::Null) => continue,
+                    Some(serde_json::Value::String(at)) if !at.trim().is_empty() => {}
+                    other => {
+                        return Err(invalid(format!(
+                            "GitHub listed a closed change request whose merged_at is {}, \
+                             neither null nor a time: {item}",
+                            other.map_or_else(|| "missing".to_owned(), ToString::to_string)
+                        )))
+                    }
                 }
                 let url = item
                     .get("html_url")

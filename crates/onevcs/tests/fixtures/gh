@@ -1422,6 +1422,9 @@ case "$subcommand" in
         case "$PR_STATE" in MERGED) state=closed; merged=true ;; CLOSED) state=closed ;; esac
         if [ -f "$STATE/closed-$PR_NUMBER" ] && [ "$PR_STATE" = "OPEN" ]; then state=closed; fi
         merged_at=null; [ -z "${PR_MERGED_AT:-}" ] || merged_at="\"$PR_MERGED_AT\""
+        # A record may state its `merged_at` exactly as the host would print it, which is
+        # how a journey hands a reader a field in a shape GitHub never answers.
+        [ -z "${PR_MERGED_AT_RAW:-}" ] || merged_at="$PR_MERGED_AT_RAW"
         merge_commit=null; [ -z "$PR_MERGE_COMMIT" ] || merge_commit="\"$PR_MERGE_COMMIT\""
         draft=false
         if [ "${PR_DRAFT:-0}" = "1" ] && [ ! -f "$STATE/ready-$PR_NUMBER" ]; then draft=true; fi

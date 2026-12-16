@@ -411,6 +411,151 @@ fn commits_beyond_a_delivered_head_are_kept_and_not_delivered_a_second_time() {
     );
 }
 
+#[test]
+fn a_delivery_whose_merge_cannot_be_read_is_neither_pushed_nor_delivered_again() {
+    // The session handed its change request to the host to land, and the host will not
+    // say whether it merged. That is no answer, so nothing is pushed and nothing opened.
+    let hosted = Hosted::new(DIRECT_READY);
+    let world = &hosted.world;
+    let branch = "feature/delivered-unread";
+    let (token, worktree, base) = delivered_unheard(&hosted, branch);
+    // Work beyond the delivery, so there is something to publish and the publication
+    // has to know what was delivered before it can push.
+    world.commit_file(&worktree, "two.txt", "two\n", "feat: more work after the merge");
+    world.host_does_not_answer("pr view", "server-error:always");
+
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "3")
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "unanswered, not refused: {stderr}"
+    );
+    assert!(stderr.contains("nothing was pushed"), "{stderr}");
+    assert_eq!(opened(world), 1, "no second change request: {stderr}");
+    assert_eq!(hosted.branch_on_origin(branch), None, "nothing was pushed");
+    assert_eq!(
+        hosted.branch_on_origin("main"),
+        Some(base),
+        "nothing landed"
+    );
+}
+
+#[test]
+fn a_branch_rewritten_past_its_delivered_head_is_refused_and_kept() {
+    // The delivered head is no longer in the branch's history: the branch was rewritten
+    // after its change merged. That is neither the delivery nor work beyond it.
+    let hosted = Hosted::new(DIRECT_READY);
+    let world = &hosted.world;
+    let branch = "feature/delivered-then-rewritten";
+    let (token, worktree, base) = delivered_unheard(&hosted, branch);
+    world.git(&worktree, &["reset", "-q", "--hard", "HEAD~1"]);
+    world.commit_file(
+        &worktree,
+        "other.txt",
+        "other\n",
+        "feat: a rewritten history",
+    );
+    let rewritten = world
+        .git(&worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(3), "a sync conflict: {stderr}");
+    assert!(
+        stderr.contains(&recorded(world, 1, "PR_HEAD_SHA")),
+        "the refusal names the delivered head: {stderr}"
+    );
+    assert_eq!(opened(world), 1, "no second change request");
+    assert_eq!(hosted.branch_on_origin(branch), None, "nothing was pushed");
+    assert!(!origin_has(world, &hosted.origin, &rewritten));
+    assert_eq!(
+        hosted.branch_on_origin("main"),
+        Some(base),
+        "nothing landed"
+    );
+    assert_eq!(
+        world
+            .git(&worktree, &["rev-parse", &format!("refs/heads/{branch}")])
+            .trim(),
+        rewritten,
+        "the rewritten work stays on its branch"
+    );
+}
+
+#[test]
+fn a_head_the_host_moved_to_private_content_is_refused_before_its_merge() {
+    // Somebody pushes a commit naming a private repository onto the change request's
+    // branch after its checks settle. The publication takes up that head to settle its
+    // checks again, and screens it first — though no push of its own follows — so the
+    // merge is never asked for.
+    let host = Boundary::with_private(&[]);
+    crate::registry::configure_rules(
+        &host.world,
+        format!("version: 4\nrules: []\ndefault: {DIRECT_READY}\n"),
+    );
+    let world = &host.world;
+    world.host_notices_the_push_after(0);
+    world.host_checks(&[green()]);
+    let branch = "moved-to-private";
+    let (token, worktree) = host.session(branch);
+    world.commit_file(
+        &worktree,
+        "example.md",
+        "a generic example\n",
+        "docs: add an example",
+    );
+    let pusher = world.path("pusher");
+    // The second reading of the rollup is the first after the checks settled.
+    world.host_acts_at_reading(
+        2,
+        &format!(
+            "set -e\ngit clone -q \"$ORIGIN\" '{dir}'\n\
+             git -C '{dir}' checkout -q {branch}\n\
+             printf 'ported from hiddenco/quietharbor\\n' > '{dir}/ported.md'\n\
+             git -C '{dir}' add ported.md\n\
+             git -C '{dir}' commit -q -m 'docs: port an example'\n\
+             git -C '{dir}' push -q origin {branch}\n",
+            dir = pusher.display(),
+        ),
+    );
+
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "refused: {stderr}");
+    assert!(
+        world.path("gh-state/on-reading/2.done").exists(),
+        "the head moved on the host: {stderr}"
+    );
+    assert!(stderr.contains("recorded privately at "), "{stderr}");
+    assert_eq!(merges_asked(world), 0, "no merge was asked for: {stderr}");
+    let base = on_base(world, &host.origin);
+    assert!(
+        !base.contains("ported.md"),
+        "nothing unscreened merged: {base}"
+    );
+    assert!(
+        !base.contains("example.md"),
+        "nothing merged at all: {base}"
+    );
+    assert_eq!(recorded(world, 1, "PR_STATE"), "OPEN");
+}
+
 /// A cancellation that says yes once `reached` does.
 struct When<F: Fn() -> bool>(F);
 
@@ -559,6 +704,47 @@ fn the_merged_lookup_answers_every_page_and_the_open_lookup_stays_open_only() {
         .find_merged_changes("feature/never", "main")
         .expect("the host answers")
         .is_empty());
+
+    // An entry this build cannot read refuses the whole read — on any page, a later one
+    // after a page that read cleanly included — rather than answering without it.
+    let record = |number: u32| world.path(format!("gh-state/pr-{number}.env"));
+    let amended = |number: u32, line: &str, check: &dyn Fn()| {
+        let kept = std::fs::read_to_string(record(number)).expect("a record");
+        std::fs::write(record(number), format!("{kept}{line}\n")).expect("amended");
+        check();
+        std::fs::write(record(number), kept).expect("restored");
+    };
+    let refused = |what: &str| {
+        let answer = host.find_merged_changes("feature/landed", "main");
+        assert!(answer.is_err(), "{what} is refused: {answer:?}");
+    };
+    // The last record in the listing's order is on its second page.
+    amended(99, "PR_URL=not-a-url", &|| {
+        std::fs::remove_file(world.path("gh-state/pull-listings.log")).expect("reset");
+        refused("an entry that is no URL");
+        let listings = std::fs::read_to_string(world.path("gh-state/pull-listings.log"))
+            .expect("the listings were recorded");
+        assert_eq!(
+            listings, "closed 1\nclosed 2\n",
+            "refused on the second page"
+        );
+    });
+    amended(7, "PR_HEAD_SHA=not-a-commit", &|| {
+        refused("a head that is no commit")
+    });
+    amended(8, "PR_MERGED_AT_RAW=123", &|| {
+        refused("a merged_at that is no time")
+    });
+    std::fs::write(world.path("gh-state/malformed"), "no-number").expect("malformed");
+    refused("an entry with no number");
+    std::fs::remove_file(world.path("gh-state/malformed")).expect("well-formed again");
+    assert_eq!(
+        host.find_merged_changes("feature/landed", "main")
+            .expect("the host answers")
+            .len(),
+        105,
+        "every record restored"
+    );
 
     // A read that failed is no answer, never an empty one.
     world.host_does_not_answer("state=closed", "server-error:always");
