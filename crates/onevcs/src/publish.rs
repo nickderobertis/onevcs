@@ -1415,6 +1415,9 @@ fn publish_resolving(
     // the push, the change request's head, the merge and the receipt — names this
     // commit and never the branch: what was screened is exactly what reaches origin.
     let head = pinned_head(context)?;
+    if let Some(delivered) = delivered_before(context, stream, &head)? {
+        return Ok((delivered, target));
+    }
 
     let push = match (&replay, &last_seen) {
         (Some(_), Some(replaced)) => Push::Replacing {
@@ -1441,13 +1444,11 @@ fn publish_resolving(
     let environment = merge_path::comparison_env("origin", context.target.base());
 
     if context.effective == MergePolicy::LocalDirect {
-        if let Some(refused) = git::upload_lfs_history(
-            &context.worktree,
-            &head,
-            &compared,
-            &environment,
-            &|| context.cancellation.is_cancelled(),
-        )? {
+        if let Some(refused) =
+            git::upload_lfs_history(&context.worktree, &head, &compared, &environment, &|| {
+                context.cancellation.is_cancelled()
+            })?
+        {
             return Err(match refused.ended {
                 git::Ended::Stopped => {
                     cancelled_while("the original branch's Git LFS objects were being uploaded")
@@ -1473,6 +1474,99 @@ fn publish_resolving(
         _ => publish_as_change(context, stream, &subject, &head, &environment, push)?,
     };
     Ok((outcome, target))
+}
+
+/// The delivery this session already made, where the host merged its change request
+/// after this host stopped hearing about it — and the branch has commits beyond the
+/// head that merged.
+///
+/// A branch whose whole content the base carries never reaches here: it is
+/// [`PublishOutcome::NothingToPublish`] above, whether its branch is on the origin or
+/// was deleted with the merge. What reaches here is a session whose own stream records
+/// opening a change request and handing it to the host to land, whose branch still holds
+/// something the base lacks. The host is asked, once, whether that change request
+/// merged and from which head:
+///
+/// - not merged: `None`, and the publication goes on — reusing the open change request.
+/// - merged from a head the branch descends from: the delivery happened, and what the
+///   branch holds beyond it is **not** a second delivery. Nothing is pushed and nothing
+///   is deleted; the answer is [`PublishOutcome::Merged`] at the landing commit, so a
+///   caller never runs delivered work again, and stderr names the change request, its
+///   landing commit, the merged head and every commit beyond it, which stay on the
+///   branch for a fresh branch to publish.
+/// - merged from a head the branch does not descend from: two histories, neither of
+///   which can be told to be the delivery, so the publication is refused.
+/// - a host that could not say: refused rather than read as "not merged" — a
+///   publication that went on would open a second change request for delivered work.
+///   A host with no such read at all answers as it always did.
+fn delivered_before(
+    context: &Context<'_>,
+    stream: &Stream,
+    head: &str,
+) -> Result<Option<PublishOutcome>> {
+    if context.adopt.is_some() || context.effective == MergePolicy::LocalDirect {
+        return Ok(None);
+    }
+    let identity = &context.resolution.key;
+    let Some(opened) = crate::status::own_change_handed_to_land(stream.token(), identity) else {
+        return Ok(None);
+    };
+    let (Some(id), Some(base)) = (opened.id, opened.base) else {
+        return Ok(None);
+    };
+    if base != *context.target.base() {
+        return Ok(None);
+    }
+    let slug = change_host(identity)?;
+    let host = context.hosting.for_repo(&slug)?;
+    let change = ChangeRequest {
+        id,
+        url: opened.url,
+        head_sha: Sha(head.to_owned()),
+        base: base.to_string(),
+    };
+    let merged = match host.merged_head(&change) {
+        Ok(Some(merged)) => merged,
+        Ok(None) | Err(Error::NotImplemented { .. }) => return Ok(None),
+        Err(unanswered) => {
+            return Err(Error::Invalid {
+                reason: format!(
+                    "{url} was handed to the host to land, and whether it merged could not be                      read ({unanswered}); publishing {branch:?} now could deliver its work a                      second time, so nothing was pushed. Publish it again once the host answers",
+                    url = change.url,
+                    branch = context.branch,
+                ),
+            })
+        }
+    };
+    let branch = &context.branch;
+    let url = &change.url;
+    let (landing, delivered) = (&merged.commit.0, &merged.head.0);
+    if delivered != head && !git::known_to_reach(&context.repo, delivered, head)? {
+        return Err(Error::SyncConflict {
+            reason: format!(
+                "{url} merged at {landing} from head {delivered}, and {branch:?} at {head} does                  not descend from that head, so which of the two is this session's delivery                  cannot be told. Nothing was pushed and nothing was deleted; compare the two                  histories and publish what is not yet delivered from a fresh branch"
+            ),
+        });
+    }
+    if delivered != head {
+        let beyond = git::log_messages(&context.repo, delivered, head)
+            .map(|commits| {
+                commits
+                    .iter()
+                    .map(|commit| {
+                        let subject = commit.message.lines().next().unwrap_or_default();
+                        format!("  {} {subject}", commit.sha)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        eprintln!(
+            "onevcs: {url} already delivered {branch:?}: it merged at {landing} from head              {delivered}. {branch:?} is at {head}, with commits beyond that head, which are              not a second delivery and were not pushed. They stay on {branch:?} in {repo};              publishing them takes a fresh branch:\n{beyond}",
+            repo = context.repo.display(),
+        );
+    }
+    Ok(Some(PublishOutcome::Merged(merged.commit)))
 }
 
 /// The commit the branch stands at now, read once: what a publication screens,
@@ -1958,7 +2052,11 @@ fn publish_locally(
         // the branch since it was screened is in none of them.
         let (subject, trailers, closing) = git::memoized(|| -> Result<_> {
             let (subject, trailers) = describe(context, compared, head)?;
-            Ok((subject, trailers, closing_references(context, compared, head)?))
+            Ok((
+                subject,
+                trailers,
+                closing_references(context, compared, head)?,
+            ))
         })?;
         let message = compose_squash(&subject, &closing, &trailers);
 
@@ -2348,36 +2446,24 @@ fn publish_as_change(
     // read rather than a publication that never landed. The commit is the one that
     // was pinned, screened and pushed — never the branch read again, which its worker
     // may have moved since, and whose new commits nothing screened or pushed.
-    let pushed_at = Some(head.to_owned());
     // A push the caller's cancellation stopped before the branch reached origin ended
     // the publication above. One that reached it — whether it returned on its own or
     // was stopped after the update landed — is answered here, saying so, before
     // anything on the host is opened or watched.
     if context.cancellation.is_cancelled() {
         return Err(cancelled_while(&format!(
-            "its publishing push ran; {:?} is on origin{}",
+            "its publishing push ran; {:?} is on origin at {head}",
             context.branch,
-            pushed_at
-                .as_deref()
-                .map_or_else(String::new, |sha| format!(" at {sha}")),
         )));
     }
-    // The commit is what the watch below decides *which* of the host's checks are
-    // about this publication, so a tree that will not say what it just pushed is a
-    // merge path this build cannot read rather than one it reads about some other
-    // commit. It reaches the operator as exactly that, through `unverified`.
     if let Some(adopt) = &context.adopt {
         return Ok(land_deferred(context, stream, adopt));
     }
-    match pushed_at.as_deref() {
-        Some(sha) => land_as_change(context, stream, subject, &Sha(sha.to_owned())),
-        None => Err(crate::error::invalid(format!(
-            "{:?} was pushed and this worktree will not say which commit it is at, so which of \
-             the host's checks are about what was just pushed cannot be decided",
-            context.branch
-        ))),
-    }
-    .map_err(|unread| unverified(context, pushed_at.as_deref(), unread))
+    // The commit the watch decides *which* of the host's checks are about this
+    // publication by is the one pinned and pushed, so the branch moving — or vanishing —
+    // in the worktree after the push cannot point the watch at anything else.
+    land_as_change(context, stream, subject, &Sha(head.to_owned()))
+        .map_err(|unread| unverified(context, Some(head), unread))
 }
 
 /// What verifying the branch at `head` would read now: the base commit it is compared
@@ -4946,14 +5032,13 @@ fn await_the_merge(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<Wat
     let declared = watcher.declared();
     loop {
         if !watcher.armed {
-            let armed =
-                merge_or_find_merged(
-                    watcher.host,
-                    watcher.change,
-                    watcher.pushed,
-                    MergePolicy::ChangeAuto,
-                    watcher.cancellation,
-                )?;
+            let armed = merge_or_find_merged(
+                watcher.host,
+                watcher.change,
+                watcher.pushed,
+                MergePolicy::ChangeAuto,
+                watcher.cancellation,
+            )?;
             watcher.armed = true;
             if let MergeOutcome::Merged(sha) = armed {
                 return Ok(WatchEnded::Landed(sha));

@@ -483,6 +483,17 @@ for it. Five things are easy to undo.
   rule — are deliberately untouched: they ask whether letting a clone go would lose
   work, and a branch the origin carries loses none.
 
+**What reaches a remote is a commit, never a branch name.** `preserve`, a stack base's
+push and every publication resolve one commit, screen exactly it, push
+`<commit>:refs/heads/<branch>` without force, report it, and merge it with
+`--match-head-commit`; a publication's subject, trailers and squash read that commit's
+history too. Naming the branch at any of those steps is the released privacy race coming
+back (`tests/e2e/racing.rs` commits onto the branch as the push starts). A session whose
+own stream handed a change request to the host to land asks `merged_head` before pushing
+again (`publish::delivered_before`): commits beyond a delivered head answer `Merged` at the
+landing commit with a stderr diagnostic, push nothing, and stay on the branch.
+`RemoteHost::find_merged_changes` is a host read for callers; no publication asks it.
+
 `recoverable` is the report `recover` and `publish-branch` are reached from, so
 the command it prints per row is one of them, by path (`--repo`) rather than by
 cwd. The train is deliberately not what it names, even for finished work:

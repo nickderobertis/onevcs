@@ -151,6 +151,11 @@ impl Stream {
         }
     }
 
+    /// The token this stream is written under: a session's own, or a verb's synthetic one.
+    pub(crate) fn token(&self) -> &str {
+        &self.id
+    }
+
     pub(crate) fn in_operation(&self) -> bool {
         self.operation.is_some()
     }

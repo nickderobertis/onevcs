@@ -5519,7 +5519,9 @@ pub fn push_replacing(
 ) -> Result<Pushing> {
     // The lease is on the ref the push writes: a refspec naming an exact commit as its
     // source (`<commit>:refs/heads/<branch>`) leases its destination, never the commit.
-    let leased = branch.split_once(':').map_or(branch, |(_, destination)| destination);
+    let leased = branch
+        .split_once(':')
+        .map_or(branch, |(_, destination)| destination);
     let lease = replacing.map(|seen| format!("--force-with-lease={leased}:{seen}"));
     let mut args = vec!["push", "--porcelain", remote, branch];
     if let Some(lease) = lease.as_deref() {

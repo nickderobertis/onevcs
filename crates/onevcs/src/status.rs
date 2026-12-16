@@ -4218,6 +4218,32 @@ pub(crate) fn pushed_on(token: &str, identity: &str, branch: &str) -> Option<Obj
         .map(|(_, pushed)| pushed.head)
 }
 
+/// The change request one session's own stream records opening **and handing to the
+/// host to land** — a merge asked for, or a landing recorded — for `identity`.
+///
+/// What a publication of that session asks before it pushes again: a merge the host
+/// performed after this host stopped hearing about it (a lost response, a process that
+/// ended) is a delivery, and work on the branch since is not a second one. Read from
+/// that one stream alone, so a later session continuing the same branch — a new
+/// delivery — never reads an earlier session's merge as its own.
+pub(crate) fn own_change_handed_to_land(token: &str, identity: &str) -> Option<OpenedChange> {
+    let directory = home::streams_dir().ok()?;
+    if !directory.join(format!("{token}.ndjson")).is_file() {
+        return None;
+    }
+    let record = read_stream(&directory, token, &mut Vec::new());
+    if !record.asked_the_host_to_land && record.landing_for(identity).is_none() {
+        return None;
+    }
+    let opened = record.opened_for(identity)?.value;
+    Some(OpenedChange {
+        url: Url::parse(&opened.url).ok()?,
+        id: opened.id.filter(|id| !id.trim().is_empty()).map(ChangeId),
+        base: opened.base.and_then(|base| Ref::try_from(base).ok()),
+        stream: Token::try_from(token.to_owned()).ok(),
+    })
+}
+
 /// Whether this host's streams record a change request opened for one branch of one
 /// identity, held to that identity's repository and to a stream about that branch: a
 /// session's of it, or one whose events name it.

@@ -323,6 +323,14 @@ mod preserve;
 // starts, then runs the real git. Its own header carries the reason in full.
 #[cfg(unix)]
 mod racing;
+// Unix only: publication's screened head, conditional merge, delivery recognised after a
+// lost answer, cancellation of its host effects and the merged-change lookup, through the
+// substituted `gh` over real git and real bare origins; two journeys are in-process,
+// because a cancellation and a supplied `RemoteHost` are handed over only by a caller
+// embedding the crate. Its own header carries the reason in full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod reconciliation;
 // Unix only: it drives real bare origins, real clones, real merges and real `git
 // push`es, real `pre-push` hooks, and the same substituted `gh` as `host.rs` to assert
 // that a stack base opens no change request. Its own header carries the reason in full.

@@ -946,8 +946,7 @@ fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names
     let host = crate::boundary::Boundary::with_private(&[]);
     let world = &host.world;
     let branch = "kept-race";
-    let token =
-        finished_on_the_public_checkout(&host, branch, "example.md", "a generic example\n");
+    let token = finished_on_the_public_checkout(&host, branch, "example.md", "a generic example\n");
     let screened = tip_in(world, &host.public, branch);
     let base_before = on_origin(world, &host.origin, "main");
 
@@ -1003,7 +1002,11 @@ fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names
         stderr.contains("public output carries a term of a private repository"),
         "{stderr}"
     );
-    assert_eq!(host.origin_refs(), before, "a refused preservation uploads nothing");
+    assert_eq!(
+        host.origin_refs(),
+        before,
+        "a refused preservation uploads nothing"
+    );
     assert!(!crate::racing::origin_has(world, &host.origin, &raced));
 
     // Put back at the screened commit, the branch is already on the origin: nothing is
@@ -1016,7 +1019,11 @@ fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names
         .assert()
         .success()
         .stdout(predicate::str::contains("already on origin"));
-    assert_eq!(host.origin_refs(), before, "an unchanged head pushes nothing");
+    assert_eq!(
+        host.origin_refs(),
+        before,
+        "an unchanged head pushes nothing"
+    );
 
     // Newer work on the origin is never overwritten: somebody else moves the branch on,
     // this checkout commits something of its own, and the push is refused.
@@ -1051,7 +1058,10 @@ fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names
     // was asked for at any point.
     assert_eq!(on_origin(world, &host.origin, "main"), base_before);
     assert!(
-        !world.host_calls().iter().any(|call| call.starts_with("pr ")),
+        !world
+            .host_calls()
+            .iter()
+            .any(|call| call.starts_with("pr ")),
         "no change request was opened or read: {:?}",
         world.host_calls()
     );
