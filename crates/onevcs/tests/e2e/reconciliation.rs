@@ -65,7 +65,6 @@ fn opened(world: &World) -> usize {
         .count()
 }
 
-/// How many merges the host was asked for.
 fn merges_asked(world: &World) -> usize {
     world
         .host_calls()
@@ -74,7 +73,6 @@ fn merges_asked(world: &World) -> usize {
         .count()
 }
 
-/// Where `branch` stands on the bare `origin`.
 fn hosted_tip(world: &World, origin: &Path, branch: &str) -> String {
     world
         .git(origin, &["rev-parse", &format!("refs/heads/{branch}")])
@@ -183,23 +181,41 @@ fn a_commit_made_as_the_publishing_push_starts_is_neither_uploaded_nor_merged() 
 #[test]
 fn a_commit_made_while_a_local_publication_waits_its_turn_is_not_squashed_or_described() {
     // A `local-direct` publication screens its branch, and then waits its turn; the
-    // worker commits meanwhile, under a subject that would outrank the screened one and
-    // a closing reference. The squash, its subject and what it closes are the screened
-    // commit's alone.
+    // worker commits meanwhile, under a subject that would outrank the screened one, a
+    // closing reference and an attestation of the step its screened history left
+    // incomplete. The squash, its subject, what it closes, the attestations it carries
+    // and the commit it says it landed are the screened commit's alone.
     let host = Boundary::with_private(&[]);
     let world = &host.world;
     let branch = "raced-squash";
     let (token, worktree) = host.session(branch);
     world.commit_file(
         &worktree,
+        "half.md",
+        "half an example\n",
+        "docs: half an example\n\nOnevcs-Status: incomplete",
+    );
+    let incomplete = world
+        .git(&worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
+    world.commit_file(
+        &worktree,
         "example.md",
         "a generic example\n",
         "docs: add an example",
     );
+    let screened = world
+        .git(&worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
     // The turn's own fetch is the publication's second: the first is its sync.
     let racing = RacingCommit::new(world, branch, "raced.md", "raced work\n")
         .at("fetch", 2)
-        .message("feat!: committed while the publication was queued\n\nCloses #7\n");
+        .message(&format!(
+            "feat!: committed while the publication was queued\n\nCloses #7\n\
+             Onevcs-Recovered-Incomplete: {incomplete}\n"
+        ));
     let mut command = world.onevcs();
     command.args(["publish", &token]);
     racing.around(&mut command);
@@ -207,6 +223,7 @@ fn a_commit_made_while_a_local_publication_waits_its_turn_is_not_squashed_or_des
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     let raced = racing.raced();
+    assert_ne!(raced, screened);
 
     let landed = world.git(&host.origin, &["show", "-s", "--format=%B", "main"]);
     assert!(
@@ -215,6 +232,14 @@ fn a_commit_made_while_a_local_publication_waits_its_turn_is_not_squashed_or_des
     );
     assert!(!landed.contains("queued"), "{landed}");
     assert!(!landed.contains("#7"), "nothing raced is closed: {landed}");
+    assert!(
+        !landed.contains("Onevcs-Recovered-Incomplete:"),
+        "nothing raced attests the incomplete step: {landed}"
+    );
+    assert!(
+        landed.contains(&format!("Onevcs-Landed-Commit: {screened}")),
+        "the landed commit named is the screened one: {landed}"
+    );
     let base = on_base(world, &host.origin);
     assert!(base.contains("example.md"), "{base}");
     assert!(
@@ -471,6 +496,52 @@ fn a_merge_whose_answer_was_lost_is_recognised_after_its_branch_was_deleted() {
 }
 
 #[test]
+fn a_delivery_at_the_very_head_is_recognised_after_its_base_was_rewound() {
+    // The host merged the session's head and was never heard back; the base was then
+    // rewound past that merge, so the branch, still at the delivered head, is not
+    // carried by the base. The delivery is recognised from the host's merged head all
+    // the same — nothing pushed, nothing opened or merged again — and with nothing
+    // beyond that head, there are no extra commits to name.
+    let hosted = Hosted::new(DIRECT_READY);
+    let world = &hosted.world;
+    let branch = "feature/delivered-then-rewound";
+    let (token, _worktree, base) = delivered_unheard(&hosted, branch);
+    let landing = recorded(world, 1, "PR_MERGE_COMMIT");
+    assert_eq!(base, landing, "the merge is the base's tip");
+    let rewound = world
+        .git(&hosted.origin, &["rev-parse", "main^"])
+        .trim()
+        .to_owned();
+    world.git(&hosted.origin, &["update-ref", "refs/heads/main", &rewound]);
+    let merges = merges_asked(world);
+
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    let answered = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        answered.contains(&format!("merged at {landing}")),
+        "the delivery is reported at its landing commit: {answered}"
+    );
+    assert!(
+        !stderr.contains("not a second delivery"),
+        "nothing lies beyond the delivered head: {stderr}"
+    );
+    assert_eq!(opened(world), 1, "no second change request: {stderr}");
+    assert_eq!(merges_asked(world), merges, "no second merge: {stderr}");
+    assert_eq!(
+        hosted.branch_on_origin("main"),
+        Some(rewound),
+        "the base is where it was rewound to"
+    );
+    assert_eq!(hosted.branch_on_origin(branch), None, "nothing was pushed");
+}
+
+#[test]
 fn commits_beyond_a_delivered_head_are_kept_and_not_delivered_a_second_time() {
     let hosted = Hosted::new(DIRECT_READY);
     let world = &hosted.world;
@@ -701,7 +772,6 @@ fn a_head_the_host_moved_to_private_content_is_refused_before_its_merge() {
     assert_eq!(recorded(world, 1, "PR_STATE"), "OPEN");
 }
 
-/// A cancellation that says yes once `reached` does.
 struct When<F: Fn() -> bool>(F);
 
 impl<F: Fn() -> bool> PublicationCancellation for When<F> {
@@ -710,7 +780,6 @@ impl<F: Fn() -> bool> PublicationCancellation for When<F> {
     }
 }
 
-/// Whether the session's own stream has recorded an event of `kind` yet.
 fn stream_has(world: &World, token: &str, kind: &str) -> bool {
     std::fs::read_to_string(world.home().join(format!("streams/{token}.ndjson")))
         .is_ok_and(|stream| stream.contains(&format!("\"kind\":\"{kind}\"")))
@@ -879,6 +948,9 @@ fn the_merged_lookup_answers_every_page_and_the_open_lookup_stays_open_only() {
     });
     amended(8, "PR_MERGED_AT_RAW=123", &|| {
         refused("a merged_at that is no time")
+    });
+    amended(8, "PR_MERGED_AT_RAW='\"not-a-time\"'", &|| {
+        refused("a merged_at string that is no RFC 3339 time")
     });
     std::fs::write(world.path("gh-state/malformed"), "no-number").expect("malformed");
     refused("an entry with no number");

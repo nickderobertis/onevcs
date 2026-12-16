@@ -5574,6 +5574,7 @@ fn the_amendment_declares_the_merged_lookup_and_its_default_is_unanswered() {
         "read as \"not merged\"",
         "however many pages",
         "--match-head-commit",
+        "under a lease (`--force-with-lease`)",
     ] {
         assert!(
             amendments.contains(promise),

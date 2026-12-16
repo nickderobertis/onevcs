@@ -8162,7 +8162,11 @@ that commit's outgoing content to the public boundary, push exactly that commit 
 branch's name **without force**, and report exactly that commit: `Preserved::commit`, the
 `push` event's tip, the change request's head and the merge all name it. A commit made to
 the branch after the screen is left on the branch, unpushed. A non-fast-forward is
-refused as it always was, so newer work on the origin is never overwritten. `preserve`
+refused as it always was, so newer work on the origin is never overwritten. The one
+publication that is not forward is unchanged too: a stacked branch replayed onto the root
+is no descendant of the host's copy, so it replaces exactly the one commit this
+repository last saw there, under a lease (`--force-with-lease`), and is refused if the
+origin moved past it. `preserve`
 keeps everything else it was — its `--no-verify` exception, its no-op on an unchanged
 head, `no-remote`, and no change request and no base movement.
 
