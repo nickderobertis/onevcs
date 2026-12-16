@@ -108,8 +108,9 @@ use crate::store::Checked;
 /// question a retirement asks a host before it calls a branch merged. `25` is a ledger
 /// that may name `follow_checks`, the read of a change request's checks after its
 /// publication's watch ended — which, like `change_checks`, is a reading of
-/// [`HostState::check_readings`].
-pub const STATE_VERSION: u32 = 25;
+/// [`HostState::check_readings`]. `26` is a ledger that may name `find_merged_changes`,
+/// the read of every merged change request from one head into one base.
+pub const STATE_VERSION: u32 = 26;
 
 /// The oldest document version this build reads.
 ///
@@ -177,7 +178,10 @@ pub const STATE_VERSION: u32 = 25;
 /// checks hold still between readings and that reports nothing running on any head
 /// beyond its checks — which is what that build could answer. `23` to `24` added a word a
 /// ledger entry may name and no field, so a version 23 document reads as it was — a
-/// build that could not be asked which head merged recorded no such call.
+/// build that could not be asked which head merged recorded no such call. `24` to `25`
+/// and `25` to `26` are the same kind of step — `follow_checks`, then
+/// `find_merged_changes`, each a word a ledger entry may name and no field — so a
+/// document of either reads as it was.
 ///
 /// `1` is refused rather than read for the opposite reason: it describes a provider
 /// that could not publish, and every session in it would read back as open — a
@@ -616,6 +620,7 @@ pub(crate) const LEDGER_METHODS: &[&str] = &[
     "close_change",
     "describe_change",
     "find_changes",
+    "find_merged_changes",
     "follow_checks",
     "head_activity",
     "is_draft",

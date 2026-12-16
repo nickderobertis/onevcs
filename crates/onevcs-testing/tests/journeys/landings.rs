@@ -519,6 +519,98 @@ fn reads_are_charged_what_github_charges_and_each_review_read_is_the_per_change_
 }
 
 #[test]
+fn the_merged_lookup_answers_every_merge_from_exactly_one_head_into_one_base() {
+    let (host, remote) = host();
+    let merge = |change: &ChangeRequest, head: HeadAfter| {
+        host.merge_by_person(&change.id, PersonMerge::Squash, MERGED_AT, head)
+            .expect("a person merges it");
+    };
+    // Delivered twice from one head — the first's branch deleted, as GitHub deletes a
+    // merged head — beside a closed one, an open one, and merges from a neighbouring
+    // head and into another base.
+    let first = open(remote.as_ref(), "feature/again", "main");
+    merge(&first, HeadAfter::Deleted(Dependants::Closed));
+    let second = open(remote.as_ref(), "feature/again", "main");
+    merge(&second, HeadAfter::Kept);
+    let closed = open(remote.as_ref(), "feature/again", "main");
+    host.close_unmerged(&closed.id).expect("a person closes it");
+    let still_open = open(remote.as_ref(), "feature/again", "main");
+    let elsewhere = open(remote.as_ref(), "feature/again", "release");
+    merge(&elsewhere, HeadAfter::Kept);
+    let neighbour = open(remote.as_ref(), "feature/again-too", "main");
+    merge(&neighbour, HeadAfter::Kept);
+
+    let merged = remote
+        .find_merged_changes("feature/again", "main")
+        .expect("the host answers");
+    let ids: Vec<&ChangeId> = merged.iter().map(|change| &change.id).collect();
+    assert_eq!(
+        ids,
+        vec![&first.id, &second.id],
+        "every merge, and only those"
+    );
+    assert_eq!(
+        merged[0].head_sha, first.head_sha,
+        "at the head it merged from"
+    );
+    let ledger = host.ledger().expect("the ledger");
+    let last = ledger.last().expect("the read is on it");
+    assert_eq!(last.method, "find_merged_changes");
+    assert_eq!(last.changes, vec![first.id.clone(), second.id.clone()]);
+    assert_eq!(
+        last.charge,
+        ReadCost {
+            graphql_points: 0,
+            rest_requests: 1
+        },
+        "one page of the closed listing"
+    );
+
+    // The open lookup is unchanged: it holds the open change request and nothing merged.
+    let open_now = remote
+        .find_changes("feature/again", "main")
+        .expect("the host answers");
+    let open_ids: Vec<&ChangeId> = open_now.iter().map(|change| &change.id).collect();
+    assert!(open_ids.contains(&&still_open.id), "{open_ids:?}");
+    assert!(
+        !open_ids.contains(&&first.id) && !open_ids.contains(&&second.id),
+        "{open_ids:?}"
+    );
+
+    // None merged is a completed answer, never a refusal; a name nobody could send is.
+    assert!(remote
+        .find_merged_changes("feature/never", "main")
+        .expect("the host answers")
+        .is_empty());
+    assert!(matches!(
+        remote.find_merged_changes("feature/again", "bad base"),
+        Err(Error::Invalid { .. })
+    ));
+
+    // Past one page, every match is still answered, and each page is charged.
+    for _ in 0..100 {
+        let more = open(remote.as_ref(), "feature/many", "main");
+        merge(&more, HeadAfter::Kept);
+    }
+    let many = remote
+        .find_merged_changes("feature/many", "main")
+        .expect("the host answers");
+    assert_eq!(many.len(), 100);
+    assert_eq!(
+        host.ledger()
+            .expect("the ledger")
+            .last()
+            .expect("the read")
+            .charge,
+        ReadCost {
+            graphql_points: 0,
+            rest_requests: 2
+        },
+        "a full page, then the short one that ends the listing"
+    );
+}
+
+#[test]
 fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let home = Home::new();
     let (host, remote) = host();
@@ -529,6 +621,7 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
 
     let _ = remote.authenticated_user();
     let _ = remote.find_changes("feature/one", "main");
+    let _ = remote.find_merged_changes("feature/one", "main");
     let _ = remote.change_checks(&change);
     let _ = remote.check_log(&change, &check);
     let _ = remote.ready_for_review(&change);

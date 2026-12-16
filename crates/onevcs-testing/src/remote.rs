@@ -19,6 +19,10 @@ use onevcs::{
 };
 
 use crate::landings::{self, HeadAfter, PersonMerge};
+
+/// How many change requests one page of the real host's REST listing holds
+/// (`per_page=100`), which is what a listing is charged by.
+const LISTING_PAGE: usize = 100;
 use crate::state::{ActivityAnswer, Described, HostCall, HostComment, HostState};
 use crate::store::{FileStore, MemoryStore, Store};
 use crate::{events, review};
@@ -309,6 +313,54 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
             })
             .cloned()
             .collect())
+    }
+
+    fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
+        // Refused before any request, as the real host refuses a name it could not send.
+        addressable(head, "the head branch")?;
+        addressable(base, "the base branch")?;
+        self.store.with(|state| {
+            let from_head: Vec<ChangeRequest> = state
+                .changes
+                .iter()
+                .filter(|change| {
+                    change.base == base
+                        && state.heads.get(&change.id).is_some_and(|from| from == head)
+                })
+                .cloned()
+                .collect();
+            // Every match, merged by the same rule `merged_at` answers — the host's own
+            // clock included — each at the head this host holds it at. None is an answer:
+            // the host was read through and holds no such merge.
+            let merged: Vec<ChangeRequest> = from_head
+                .into_iter()
+                .filter(|change| merged_now(state, change).is_some())
+                .collect();
+            // The real host lists the head's closed change requests a page at a time until
+            // a page comes back short: one request per page, merged or not.
+            let closed = state
+                .changes
+                .iter()
+                .filter(|change| {
+                    change.base == base
+                        && state.heads.get(&change.id).is_some_and(|from| from == head)
+                        && (state.closed.contains(&change.id)
+                            || matches!(
+                                state.merges.get(&change.id),
+                                Some(MergeOutcome::Merged(_))
+                            ))
+                })
+                .count();
+            let pages = u32::try_from(closed / LISTING_PAGE + 1).unwrap_or(u32::MAX);
+            let call = HostCall {
+                method: "find_merged_changes".to_owned(),
+                changes: merged.iter().map(|change| change.id.clone()).collect(),
+                charge: landings::rest(pages),
+            };
+            call.checked()?;
+            state.ledger.push(call);
+            Ok(merged)
+        })
     }
 
     fn change_checks(&self, cr: &ChangeRequest) -> Result<ChangeChecks> {
