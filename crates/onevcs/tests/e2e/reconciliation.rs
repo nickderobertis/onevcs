@@ -17,6 +17,12 @@
 
 #![cfg(unix)]
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] every journey here is a
+// publication or a host read driven end to end — `publish.rs`, `host.rs`, `git.rs`,
+// `status.rs`, `patience.rs`, the boundary and the `gh` double together — and a change
+// anywhere along that path can upload or deliver twice, which is the e2e tier's own
+// breadth, so they belong on its edge. The longest wait is the three-second bound a
+// publication gives a host that never answers.
 // llmlint: ignore-file[e2e_not_mocked] the remote host's own decisioning — which change
 // requests exist, what their checks say, whether a conditional merge is honoured — is
 // the one boundary an offline gate cannot drive, and `world.rs`'s program answers it as
@@ -372,6 +378,10 @@ fn commits_beyond_a_delivered_head_are_kept_and_not_delivered_a_second_time() {
         );
     }
     assert!(stderr.contains("not a second delivery"), "{stderr}");
+    assert!(
+        stderr.contains(&format!("from head {delivered}. ")),
+        "the diagnostic reads as one sentence: {stderr}"
+    );
     assert_eq!(opened(world), 1, "no second change request");
     assert_eq!(
         hosted.branch_on_origin("main"),
@@ -421,7 +431,12 @@ fn a_delivery_whose_merge_cannot_be_read_is_neither_pushed_nor_delivered_again()
     let (token, worktree, base) = delivered_unheard(&hosted, branch);
     // Work beyond the delivery, so there is something to publish and the publication
     // has to know what was delivered before it can push.
-    world.commit_file(&worktree, "two.txt", "two\n", "feat: more work after the merge");
+    world.commit_file(
+        &worktree,
+        "two.txt",
+        "two\n",
+        "feat: more work after the merge",
+    );
     world.host_does_not_answer("pr view", "server-error:always");
 
     let output = world

@@ -1531,7 +1531,9 @@ fn delivered_before(
         Err(unanswered) => {
             return Err(Error::Invalid {
                 reason: format!(
-                    "{url} was handed to the host to land, and whether it merged could not be                      read ({unanswered}); publishing {branch:?} now could deliver its work a                      second time, so nothing was pushed. Publish it again once the host answers",
+                    "{url} was handed to the host to land, and whether it merged could not be \
+                     read ({unanswered}); publishing {branch:?} now could deliver its work a \
+                     second time, so nothing was pushed. Publish it again once the host answers",
                     url = change.url,
                     branch = context.branch,
                 ),
@@ -1544,7 +1546,10 @@ fn delivered_before(
     if delivered != head && !git::known_to_reach(&context.repo, delivered, head)? {
         return Err(Error::SyncConflict {
             reason: format!(
-                "{url} merged at {landing} from head {delivered}, and {branch:?} at {head} does                  not descend from that head, so which of the two is this session's delivery                  cannot be told. Nothing was pushed and nothing was deleted; compare the two                  histories and publish what is not yet delivered from a fresh branch"
+                "{url} merged at {landing} from head {delivered}, and {branch:?} at {head} does \
+                 not descend from that head, so which of the two is this session's delivery \
+                 cannot be told. Nothing was pushed and nothing was deleted; compare the two \
+                 histories and publish what is not yet delivered from a fresh branch"
             ),
         });
     }
@@ -1562,7 +1567,10 @@ fn delivered_before(
             })
             .unwrap_or_default();
         eprintln!(
-            "onevcs: {url} already delivered {branch:?}: it merged at {landing} from head              {delivered}. {branch:?} is at {head}, with commits beyond that head, which are              not a second delivery and were not pushed. They stay on {branch:?} in {repo};              publishing them takes a fresh branch:\n{beyond}",
+            "onevcs: {url} already delivered {branch:?}: it merged at {landing} from head \
+             {delivered}. {branch:?} is at {head}, with commits beyond that head, which are \
+             not a second delivery and were not pushed. They stay on {branch:?} in {repo}; \
+             publishing them takes a fresh branch:\n{beyond}",
             repo = context.repo.display(),
         );
     }
