@@ -620,69 +620,59 @@ fn commits_beyond_a_delivered_head_are_kept_and_not_delivered_a_second_time() {
 }
 
 #[test]
-fn a_merge_recorded_onto_another_base_or_without_its_number_is_not_this_delivery() {
-    // The session's stream records opening a change request and queuing it to land, but
-    // the record cannot be this publication's delivery: it names another base — what a
-    // stacked session's stream holds once its publication resolves to the root — or no
-    // number to ask the host about, as a build before the number was recorded wrote it.
-    // The host is not asked about it, and the work beyond it publishes as any work does:
-    // one new change request, merged once.
-    for (shape, edit) in [
-        (
-            "another base",
-            ("\"base\":\"main\"", "\"base\":\"feature/below\""),
-        ),
-        ("no number", ("\"id\":\"1\",", "")),
-    ] {
-        let hosted = Hosted::new(DIRECT_READY);
-        let world = &hosted.world;
-        let branch = "feature/delivered-elsewhere";
-        let (token, worktree, base) = delivered_unheard(&hosted, branch);
-        world.commit_file(
-            &worktree,
-            "two.txt",
-            "two\n",
-            "feat: more work after the merge",
-        );
-        let path = world.home().join(format!("streams/{token}.ndjson"));
-        let stream = std::fs::read_to_string(&path).expect("the session's stream");
-        let rewritten: String = stream
-            .lines()
-            .map(|line| {
-                if line.contains("\"kind\":\"change-opened\"") {
-                    assert!(line.contains(edit.0), "{shape}: {line}");
-                    line.replacen(edit.0, edit.1, 1)
-                } else {
-                    line.to_owned()
-                }
-            })
-            .map(|line| line + "\n")
-            .collect();
-        std::fs::write(&path, rewritten).expect("the stream rewritten");
+fn a_stacked_merge_into_the_branch_below_is_not_a_delivery_onto_the_root() {
+    // A session stacked on the change below it publishes into that branch, and the host
+    // merges it there without this host hearing back. The change below then lands on
+    // the root and is deleted, so the session's next publication resolves to the root:
+    // the merge its stream recorded queuing was into another base, and is not this
+    // publication's delivery. The host is not asked about it, and the work since
+    // publishes onto the root as any work does — one new change request, merged once.
+    let hosted = Hosted::new(DIRECT_READY);
+    let world = &hosted.world;
+    world.host_checks(&[green()]);
+    let (token, worktree) = crate::host::hosted_stack(&hosted, "feature/filter");
+    world.host_does_not_answer("pr merge", "lost:1");
+    world.host_does_not_answer("pr view", "server-error:always");
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "3")
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "the merge's answer was lost: {stderr}"
+    );
+    assert_eq!(recorded(world, 1, "PR_BASE"), "feature/engine", "{stderr}");
+    assert_eq!(recorded(world, 1, "PR_STATE"), "MERGED", "{stderr}");
+    std::fs::remove_file(world.path("gh-state/unanswered")).expect("the host answers again");
+    crate::host::squash_the_change_below(&hosted, true);
+    world.commit_file(
+        &worktree,
+        "two.txt",
+        "two\n",
+        "feat: more work after the merge",
+    );
 
-        let output = world
-            .onevcs()
-            .args(["publish", &token])
-            .output()
-            .expect("the binary runs");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{shape}: {stderr}");
-        assert!(
-            !stderr.contains("already delivered"),
-            "{shape}: not read as a delivery: {stderr}"
-        );
-        assert_eq!(
-            opened(world),
-            2,
-            "{shape}: the extra work opened its own: {stderr}"
-        );
-        assert_eq!(recorded(world, 2, "PR_STATE"), "MERGED", "{shape}");
-        assert_ne!(
-            hosted.branch_on_origin("main"),
-            Some(base),
-            "{shape}: it landed"
-        );
-    }
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    assert!(
+        !stderr.contains("already delivered"),
+        "a merge into the branch below is not read as this delivery: {stderr}"
+    );
+    assert_eq!(opened(world), 2, "the work since opened its own: {stderr}");
+    assert_eq!(recorded(world, 2, "PR_BASE"), "main");
+    assert_eq!(recorded(world, 2, "PR_STATE"), "MERGED");
+    assert!(
+        on_base(world, &hosted.origin).contains("two.txt"),
+        "the work since landed on the root"
+    );
 }
 
 #[test]

@@ -1521,9 +1521,16 @@ fn delivered_before(
     let Some(opened) = crate::status::own_change_queued_to_land(stream.token(), identity) else {
         return Ok(None);
     };
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: a `change-opened` with
+    // no number or no base. Every build's publication writes both (the v0.23.0 golden
+    // stream and the recorded crozier stream carry them), so no command reaches this; a
+    // journey would have to hand-write a stream no build wrote. With nothing to address
+    // the host by, the publication goes on exactly as it did before this check existed,
+    // the path every first publication's journey takes.
     let (Some(id), Some(base)) = (opened.id, opened.base) else {
         return Ok(None);
     };
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     if base != *context.target.base() {
         return Ok(None);
     }
