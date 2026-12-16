@@ -5612,6 +5612,33 @@ fn the_amendment_declares_the_merged_lookup_and_its_default_is_unanswered() {
 }
 
 #[test]
+fn the_in_memory_hosts_listing_page_is_the_real_hosts() {
+    // `onevcs-testing` charges a merged lookup by the pages the real host's closed listing
+    // takes, and the real host's page size is private — so the provider restates it, and
+    // this holds the two statements to one number rather than letting the charges drift.
+    let declared = |relative: &str, prefix: &str| -> u32 {
+        let source = repo_file(relative);
+        let line = source
+            .lines()
+            .find(|line| line.trim_start().starts_with(prefix))
+            .unwrap_or_else(|| panic!("{relative} no longer declares {prefix:?}"));
+        line.trim_start()[prefix.len()..]
+            .trim_end_matches(';')
+            .trim()
+            .parse()
+            .unwrap_or_else(|e| panic!("{relative}'s {prefix:?} is not a number: {line:?}: {e}"))
+    };
+    assert_eq!(
+        declared("crates/onevcs/src/host.rs", "const PAGE: u32 ="),
+        declared(
+            "crates/onevcs-testing/src/remote.rs",
+            "const LISTING_PAGE: usize ="
+        ),
+        "the in-memory host pages its merged lookup by a different size than the real host"
+    );
+}
+
+#[test]
 fn the_gate_run_amendment_fences_the_payload_and_declares_what_its_records_need() {
     // The kind's payload, fenced: exactly these keys, of these types, and a fixture
     // whose own `seconds` is its two stamps' difference — the rule every record is

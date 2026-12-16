@@ -19,13 +19,18 @@ use onevcs::{
 };
 
 use crate::landings::{self, HeadAfter, PersonMerge};
-
-/// How many change requests one page of the real host's REST listing holds
-/// (`per_page=100`), which is what a listing is charged by.
-const LISTING_PAGE: usize = 100;
-use crate::state::{ActivityAnswer, Described, HostCall, HostComment, HostState};
+use crate::state::{
+    self as host_state, ActivityAnswer, Described, HostCall, HostComment, HostState,
+};
 use crate::store::{FileStore, MemoryStore, Store};
 use crate::{events, review};
+
+/// How many change requests one page of the real host's REST listing holds
+/// (`per_page=100`), which is what a listing is charged by. The real host's `PAGE` is
+/// private, so this is a restatement, and gated as one:
+/// `the_in_memory_hosts_listing_page_is_the_real_hosts` in `onevcs`'s `tests/contract.rs`
+/// reads both constants and holds them equal.
+const LISTING_PAGE: usize = 100;
 
 /// The host a change request's URL names, matching the one implementation the
 /// crate next door speaks for.
@@ -316,9 +321,10 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
     }
 
     fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
-        // Refused before any request, as the real host refuses a name it could not send.
-        addressable(head, "the head branch")?;
-        addressable(base, "the base branch")?;
+        // Refused before any request, by git's branch grammar, as the real host refuses a
+        // name git would not accept (`addressable_branch`) before it sends anything.
+        host_state::named_branch(head, "the head branch")?;
+        host_state::named_branch(base, "the base branch")?;
         self.store.with(|state| {
             let from_head: Vec<ChangeRequest> = state
                 .changes

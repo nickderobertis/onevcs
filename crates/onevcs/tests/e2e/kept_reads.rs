@@ -18,6 +18,12 @@
 // it is substituted with *itself*: `cost::Counting`'s shim appends a line to a log and
 // then `exec`s the real git, so every answer the library reads is real git's.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] what these journeys count
+// is the git a session's open, close, status read and publication start, which every source
+// file of the crate can move — a publication's pinned-head read included — so an edge
+// narrower than the crate's own would let a change that starts more git skip them; the edge
+// `engine_step_reads` and `git_starts` share, as `mod kept_reads` in `main.rs` says.
+
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
