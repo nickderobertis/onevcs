@@ -56,7 +56,6 @@ fn green() -> Check {
     }
 }
 
-/// How many change requests the host was asked to open.
 fn opened(world: &World) -> usize {
     world
         .host_calls()
@@ -80,12 +79,10 @@ fn hosted_tip(world: &World, origin: &Path, branch: &str) -> String {
         .to_owned()
 }
 
-/// The files the base carries on the origin.
 fn on_base(world: &World, origin: &Path) -> String {
     world.git(origin, &["ls-tree", "-r", "--name-only", "main"])
 }
 
-/// What one substituted change request's record says of `key`.
 fn recorded(world: &World, number: u32, key: &str) -> String {
     std::fs::read_to_string(world.path(format!("gh-state/pr-{number}.env")))
         .unwrap_or_else(|e| panic!("change request {number} was opened: {e}"))
