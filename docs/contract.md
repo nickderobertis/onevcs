@@ -8151,6 +8151,63 @@ The rule, which is all of what decides an answer:
   `Unlinked` reason, because the caller is a dispatch that must neither fail nor wait on
   a link.
 
+### Preservation and publication upload one screened commit, and a merged delivery is read by its exact head and base
+
+A branch is a reference its worker may move at any moment, so a verb that screened the
+branch's tip and then pushed the branch *by name* uploaded whatever the branch pointed at
+by the push — content no boundary check read. `preserve`, a stack base's push and every
+publication path (`publish`, `publish_with_cancellation`, `publish-branch`, `recover`,
+and the re-push after a moved base) now resolve **one immutable commit**, hold exactly
+that commit's outgoing content to the public boundary, push exactly that commit onto the
+branch's name **without force**, and report exactly that commit: `Preserved::commit`, the
+`push` event's tip, the change request's head and the merge all name it. A commit made to
+the branch after the screen is left on the branch, unpushed. A non-fast-forward is
+refused as it always was, so newer work on the origin is never overwritten. The one
+publication that is not forward is unchanged too: a stacked branch replayed onto the root
+is no descendant of the host's copy, so it replaces exactly the one commit this
+repository last saw there, under a lease (`--force-with-lease`), and is refused if the
+origin moved past it. `preserve`
+keeps everything else it was — its `--no-verify` exception, its no-op on an unchanged
+head, `no-remote`, and no change request and no base movement.
+
+A merge a publication asks for is **conditional on that head**: `RemoteHost::merge`
+merges [`ChangeRequest::head_sha`] and no other head, which `GitHub` asks with `gh pr merge
+--match-head-commit <head>`, so a branch moved on the host after its last read is
+refused by the host rather than merged. A head the host moved to that a publication then
+adopts is held to the boundary before it is merged.
+
+`PublicationCancellation::is_cancelled` is asked immediately before each effect a
+publication makes on the host — its push, the opening of a change request, and the
+merge — and a cancelled publication makes none of them. The engine decides when to cancel;
+`onevcs` owns which effects a cancellation stops. Nothing already done is undone.
+
+Before a publication opens a change request it reuses an open one from the same head into
+the same base (`find_changes`, unchanged and open-only), and a landing this host recorded
+for the branch's change request is reconciled from the host's `merged_head` as before. A
+branch whose content the base already carries is `NothingToPublish`, whether the delivery
+left its branch on the origin or deleted it.
+
+`RemoteHost` gains one defaulted read, for the one case none of that resolves — a branch
+merged, deleted from the origin, and with no change request URL recorded anywhere:
+
+```rust
+pub trait RemoteHost {                                 // beside find_changes:
+    fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>>;  // default: NotImplemented
+}
+```
+
+It answers **every merged change request** from exactly `head` into exactly `base`,
+however many pages the host's answer takes, each with the head the host reports merging
+(`head_sha`), which `merged_head` / `merged_at` verify. An empty answer means the host
+answered completely and holds no such merge. A refusal — `NotImplemented` from a host
+written before it, or a read that failed — is a question nobody answered, and is never
+read as "not merged". `GitHub` answers it from the REST listing with `state=closed`,
+page after page until a short page, keeping the entries GitHub reports merged.
+`find_changes` keeps its open-only answer, and no publication asks this read: it encodes
+no workflow, and a caller decides when a delivery has nothing else to be resolved by.
+
+Event kinds added: none.
+
 ---
 
 ### Shared event envelope (the shape is `onemessagebus`'s; the words in it are this crate's)

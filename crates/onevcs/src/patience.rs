@@ -202,6 +202,10 @@ impl RemoteHost for Patient<'_> {
         self.ask(|| self.host.find_changes(head, base))
     }
 
+    // `find_merged_changes` is deliberately not forwarded: no publication asks it, and
+    // the trait's default — unanswered, never "nothing merged" — is the safe answer if
+    // one ever does through this wrapper.
+
     fn change_checks(&self, cr: &ChangeRequest) -> Result<ChangeChecks> {
         self.ask(|| self.host.change_checks(cr))
     }

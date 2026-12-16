@@ -18,6 +18,12 @@
 // it is substituted with *itself*: `cost::Counting`'s shim appends a line to a log and
 // then `exec`s the real git, so every answer the library reads is real git's.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] what these journeys count
+// is the git a session's open, close, status read and publication start, which every source
+// file of the crate can move — a publication's pinned-head read included — so an edge
+// narrower than the crate's own would let a change that starts more git skip them; the edge
+// `engine_step_reads` and `git_starts` share, as `mod kept_reads` in `main.rs` says.
+
 #![cfg(target_os = "linux")]
 
 use std::path::{Path, PathBuf};
@@ -508,7 +514,9 @@ fn a_close_counts_its_clones_other_branches_at_once_and_one_by_one_only_where_on
 /// late-merge landing read's own, one before the push it decides on — whether there is
 /// anything to publish, and its subject — and one after the fetch and sync that
 /// precede the landing, since that fetch is a write. The subject, the trailers and the
-/// closing references on each side are composed from that side's one reading.
+/// closing references on each side are composed from that side's one reading. The read
+/// after the fetch names the commit the publication pinned rather than the branch, so a
+/// commit made to the branch meanwhile is in neither the squash nor its message.
 const PUBLICATION_HISTORY_READS: usize = 3;
 
 #[test]
@@ -522,6 +530,10 @@ fn a_publication_composes_its_message_from_one_reading_of_the_branch_on_each_sid
         "t\n",
         "feat: work worth telling\n\nCloses #12",
     );
+    let pinned = world
+        .git(&worktree, &["rev-parse", "HEAD"])
+        .trim()
+        .to_owned();
     let counting = Counting::installed(world);
     let assert = counting
         .onevcs(world)
@@ -529,16 +541,25 @@ fn a_publication_composes_its_message_from_one_reading_of_the_branch_on_each_sid
         .assert()
         .success();
     let calls = counting.calls();
+    let by_commit = format!("..{pinned}");
     let history: Vec<&Call> = calls
         .iter()
         .filter(|call| {
             call.args
                 .contains("log --reverse --format=%H%x00%B%x00%x1e")
-                && call.args.contains("..feature/told")
+                && (call.args.contains("..feature/told") || call.args.contains(&by_commit))
         })
         .collect();
     eprintln!("{} reads of the history: {history:#?}", history.len());
     assert_eq!(history.len(), PUBLICATION_HISTORY_READS, "{history:#?}");
+    assert_eq!(
+        history
+            .iter()
+            .filter(|call| call.args.contains(&by_commit))
+            .count(),
+        1,
+        "the read after the fetch is of the pinned commit: {history:#?}"
+    );
     // What landed is what git says the branch held: its subject and its closing line.
     let landed = world.git(&fixture.origin, &["log", "-1", "--format=%B", "main"]);
     assert!(landed.starts_with("feat: work worth telling"), "{landed}");

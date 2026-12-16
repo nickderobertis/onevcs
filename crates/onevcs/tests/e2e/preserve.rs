@@ -905,3 +905,165 @@ fn a_recorded_preservation_whose_payload_is_not_one_this_build_reads_is_not_repo
     }
     // llmlint: ignore-end[tests_mirror_real_usage]
 }
+
+/// One commit, made in a session of the public `openwidget` and handed back to its
+/// checkout when the session closes — a branch a shutdown would preserve. Answers the
+/// session's token, whose stream a preservation of the branch is recorded on.
+fn finished_on_the_public_checkout(
+    host: &crate::boundary::Boundary,
+    branch: &str,
+    path: &str,
+    contents: &str,
+) -> String {
+    let world = &host.world;
+    let opened = world
+        .onevcs()
+        .args(["session", "open", "openwidget", "--branch", branch])
+        .assert()
+        .success();
+    let stdout = opened.get_output().stdout.clone();
+    let (token, worktree) = (
+        crate::world::token_of(&stdout),
+        crate::world::worktree_of(&stdout),
+    );
+    world.commit_file(&worktree, path, contents, "docs: add an example");
+    world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    token
+}
+
+#[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] the regression is `preserve`'s own, beside every other preserve journey, and it reads `preserve.rs`, `git.rs`, the boundary and the event stream together, so an edge of its own would be no narrower than this tier's; it is a few `preserve` runs of under a second each.
+fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names_what_did() {
+    // The released defect: `preserve` read the branch's tip, held that commit to the
+    // public boundary, and then pushed the branch *by name* — so a commit made to the
+    // branch in between reached a public origin without any screen having read it, and
+    // the record named a commit the origin did not stand at. The racing commit here is
+    // made at the worst moment, as the push starts, and carries a private repository's
+    // name; the origin must end at the screened commit and never hold the raced one.
+    let host = crate::boundary::Boundary::with_private(&[]);
+    let world = &host.world;
+    let branch = "kept-race";
+    let token = finished_on_the_public_checkout(&host, branch, "example.md", "a generic example\n");
+    let screened = tip_in(world, &host.public, branch);
+    let base_before = on_origin(world, &host.origin, "main");
+
+    let racing = crate::racing::RacingCommit::new(
+        world,
+        branch,
+        "examples/raced.md",
+        "ported from hiddenco/quietharbor\n",
+    );
+    let mut command = preserve(world, &host.public, branch, &[]);
+    racing.around(&mut command);
+    command
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(&screened));
+    let raced = racing.raced();
+    assert_ne!(raced, screened, "the shim committed onto the branch");
+    assert_eq!(
+        tip_in(world, &host.public, branch),
+        raced,
+        "the raced commit is kept on the branch, where its worker left it"
+    );
+    assert_eq!(
+        on_origin(world, &host.origin, branch),
+        Some(screened.clone()),
+        "the origin stands at the commit that was screened"
+    );
+    assert!(
+        !crate::racing::origin_has(world, &host.origin, &raced),
+        "the commit no screen read was never uploaded"
+    );
+    let recorded = world.events_of(&token, "branch-preserved");
+    let [pushed] = recorded.as_slice() else {
+        panic!("one preservation is one record: {recorded:#?}");
+    };
+    let pushed = &pushed["payload"];
+    assert_eq!(pushed["outcome"], "pushed");
+    assert_eq!(
+        pushed["commit"],
+        serde_json::json!(screened),
+        "the receipt names the commit that was uploaded"
+    );
+
+    // The raced commit is screened when it is the one being preserved, and refused: a
+    // privacy refusal uploads nothing, so the origin stays at the screened commit.
+    let before = host.origin_refs();
+    let refused = preserve(world, &host.public, branch, &[])
+        .output()
+        .expect("the binary runs");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("public output carries a term of a private repository"),
+        "{stderr}"
+    );
+    assert_eq!(
+        host.origin_refs(),
+        before,
+        "a refused preservation uploads nothing"
+    );
+    assert!(!crate::racing::origin_has(world, &host.origin, &raced));
+
+    // Put back at the screened commit, the branch is already on the origin: nothing is
+    // pushed and nothing is recorded as pushed.
+    world.git(
+        &host.public,
+        &["update-ref", &format!("refs/heads/{branch}"), &screened],
+    );
+    preserve(world, &host.public, branch, &[])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("already on origin"));
+    assert_eq!(
+        host.origin_refs(),
+        before,
+        "an unchanged head pushes nothing"
+    );
+
+    // Newer work on the origin is never overwritten: somebody else moves the branch on,
+    // this checkout commits something of its own, and the push is refused.
+    let elsewhere = world.clone_of(&host.origin, "elsewhere-kept-race");
+    world.git(&elsewhere, &["checkout", "-q", branch]);
+    world.commit_file(&elsewhere, "theirs.md", "theirs\n", "docs: their half");
+    world.git(&elsewhere, &["push", "-q", "origin", branch]);
+    let theirs = on_origin(world, &host.origin, branch).expect("the origin carries it");
+    let ours = world.git(
+        &host.public,
+        &[
+            "commit-tree",
+            &format!("{screened}^{{tree}}"),
+            "-p",
+            &screened,
+            "-m",
+            "docs: our half",
+        ],
+    );
+    world.git(
+        &host.public,
+        &["update-ref", &format!("refs/heads/{branch}"), ours.trim()],
+    );
+    preserve(world, &host.public, branch, &[]).assert().code(1);
+    assert_eq!(
+        on_origin(world, &host.origin, branch),
+        Some(theirs),
+        "a refused preservation replaces nothing"
+    );
+
+    // A preservation is no publication: the base never moved, and no change request
+    // was asked for at any point.
+    assert_eq!(on_origin(world, &host.origin, "main"), base_before);
+    assert!(
+        !world
+            .host_calls()
+            .iter()
+            .any(|call| call.starts_with("pr ")),
+        "no change request was opened or read: {:?}",
+        world.host_calls()
+    );
+}

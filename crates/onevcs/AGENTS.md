@@ -483,6 +483,13 @@ for it. Five things are easy to undo.
   rule — are deliberately untouched: they ask whether letting a clone go would lose
   work, and a branch the origin carries loses none.
 
+**A branch name read twice is the released privacy race.** Anything added on a path
+that reaches a remote takes the commit `pinned_head` (or its stack-base or `preserve`
+equivalent) already read, never the branch again — and a window the test suite cannot
+wait for is arranged with `tests/e2e/racing.rs`, which commits at a named git call. The
+extras diagnostic of `publish::delivered_before` is stderr only on purpose: a consumer
+derives the extra commits from the branch and the merged head, not from an event.
+
 `recoverable` is the report `recover` and `publish-branch` are reached from, so
 the command it prints per row is one of them, by path (`--repo`) rather than by
 cwd. The train is deliberately not what it names, even for finished work:

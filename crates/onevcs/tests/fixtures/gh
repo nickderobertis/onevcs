@@ -1052,7 +1052,7 @@ case "$subcommand" in
 esac
 
 repo=""; head=""; base=""; title=""; body=""; auto=0; json_fields=""; only_required=0
-draft=0; body_file=""; titled=0
+draft=0; body_file=""; titled=0; match_head=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --repo) repo="${2:-}"; shift 2 ;;
@@ -1066,6 +1066,7 @@ while [ $# -gt 0 ]; do
     --auto) auto=1; shift ;;
     --draft) draft=1; shift ;;
     --required) only_required=1; shift ;;
+    --match-head-commit) match_head="${2:-}"; shift 2 ;;
     *) shift ;;
   esac
 done
@@ -1421,6 +1422,9 @@ case "$subcommand" in
         case "$PR_STATE" in MERGED) state=closed; merged=true ;; CLOSED) state=closed ;; esac
         if [ -f "$STATE/closed-$PR_NUMBER" ] && [ "$PR_STATE" = "OPEN" ]; then state=closed; fi
         merged_at=null; [ -z "${PR_MERGED_AT:-}" ] || merged_at="\"$PR_MERGED_AT\""
+        # A record may state its `merged_at` exactly as the host would print it, which is
+        # how a journey hands a reader a field in a shape GitHub never answers.
+        [ -z "${PR_MERGED_AT_RAW:-}" ] || merged_at="$PR_MERGED_AT_RAW"
         merge_commit=null; [ -z "$PR_MERGE_COMMIT" ] || merge_commit="\"$PR_MERGE_COMMIT\""
         draft=false
         if [ "${PR_DRAFT:-0}" = "1" ] && [ ! -f "$STATE/ready-$PR_NUMBER" ]; then draft=true; fi
@@ -1459,19 +1463,35 @@ case "$subcommand" in
     case "$rest_call" in
       */pulls)
         # GitHub's "List pull requests": `head` names the branch as `<owner>:<branch>`,
-        # and only the open ones are asked for.
+        # `state` is `open` (its default) or `closed` — merged ones included, as GitHub
+        # counts them — and `page` and `per_page` cut the answer into pages. Every
+        # listing is recorded in `pull-listings.log` as its state and page.
         wanted_head="$(query_value head)"; wanted_head="${wanted_head#*:}"
         wanted_base="$(query_value base)"
+        wanted_state="$(query_value state)"; [ -n "$wanted_state" ] || wanted_state=open
+        per_page="$(query_value per_page)"; [ -n "$per_page" ] || per_page=30
+        page="$(query_value page)"; [ -n "$page" ] || page=1
+        skip=$(( (page - 1) * per_page )); taken=0
+        printf '%s %s\n' "$wanted_state" "$page" >>"$STATE/pull-listings.log"
+        # A listing answered as something other than a list, which GitHub never does.
+        if [ "$malformed" = "listing-not-a-list" ]; then answered '{"pulls":[]}'; fi
         items=""; separator=""
         for record in "$STATE"/pr-*.env; do
           [ -e "$record" ] || continue
           ( . "$record"
-            [ "$PR_STATE" = "OPEN" ] || exit 1
+            open=0
             # Somebody closed it without merging it, which is a thing that happens to a
             # change request and leaves the branch exactly where it was.
-            [ ! -f "$STATE/closed-$PR_NUMBER" ] || exit 1
+            if [ "$PR_STATE" = "OPEN" ] && [ ! -f "$STATE/closed-$PR_NUMBER" ]; then open=1; fi
+            case "$wanted_state" in
+              open) [ "$open" = 1 ] || exit 1 ;;
+              closed) [ "$open" = 0 ] || exit 1 ;;
+            esac
             [ "$PR_HEAD" = "$wanted_head" ] || exit 1
             [ -z "$wanted_base" ] || [ "$PR_BASE" = "$wanted_base" ] ) || continue
+          if [ "$skip" -gt 0 ]; then skip=$((skip - 1)); continue; fi
+          [ "$taken" -lt "$per_page" ] || break
+          taken=$((taken + 1))
           items="$items$separator$(pull_json "$record")"
           separator=","
         done
@@ -1764,6 +1784,29 @@ case "$subcommand" in
     ;;
   merge)
     . "$STATE/pr-$number.env"
+    # Somebody pushes to the change request's branch between the publication's last
+    # read of it and its merge: `race-before-merge` names a file whose contents are
+    # committed onto the branch on the origin, once, before anything below decides.
+    if [ -f "$STATE/race-before-merge" ]; then
+      race="$STATE/race-$PR_NUMBER"
+      rm -rf "$race"
+      git clone -q "$ORIGIN" "$race"
+      git -C "$race" checkout -q "$PR_HEAD"
+      cp "$STATE/race-before-merge" "$race/raced.txt"
+      git -C "$race" add raced.txt
+      git -C "$race" -c user.name=racer -c user.email=racer@example.com \
+        commit -q -m "docs: pushed while the merge was being asked for"
+      git -C "$race" push -q origin "$PR_HEAD"
+      git -C "$race" rev-parse HEAD >"$STATE/raced-head"
+      rm -rf "$race" "$STATE/race-before-merge"
+    fi
+    # GitHub's `--match-head-commit`: the merge is of that head or of nothing, and a
+    # branch that moved since is refused in GitHub's own words.
+    if [ -n "$match_head" ] \
+      && [ "$(git --git-dir "$ORIGIN" rev-parse "refs/heads/$PR_HEAD" 2>/dev/null)" != "$match_head" ]; then
+      printf 'GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)\n' >&2
+      exit 1
+    fi
     # GitHub will neither merge a draft nor enable auto-merge on one, and says so.
     if [ "${PR_DRAFT:-0}" = "1" ] && [ ! -f "$STATE/ready-$PR_NUMBER" ]; then
       printf 'GraphQL: Pull Request is still a draft (mergePullRequest)\n' >&2

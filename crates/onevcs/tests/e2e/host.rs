@@ -1931,13 +1931,13 @@ fn already_open(hosted: &Hosted, branch: &str, subject: &str) {
 }
 
 #[test]
-fn a_push_whose_commit_cannot_be_read_back_is_a_merge_path_this_build_will_not_guess_at() {
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it replaces a journey that was already here, and what it drives is a whole publication — `publish.rs`, `git.rs`, `host.rs` and the `gh` double together — so an edge of its own would be no narrower than this tier's; it is one publication of about two seconds.
+fn a_branch_its_own_pre_push_hook_deletes_is_watched_and_merged_at_the_commit_that_was_pushed() {
     // The other side of watching a commit: the publication has to know which one it
-    // pushed, and the tree it pushed from is what says so. A tree that will not is a
-    // merge path this build cannot read — reported as exactly that, with the branch
-    // named as being on the origin — rather than a watch quietly widened back to
-    // "whatever checks this change request has", which is the defect the commit
-    // exists to close.
+    // pushed. It no longer asks the tree afterwards — the tree may have moved, or lost
+    // the branch altogether — but names the commit it pinned, screened and pushed, so
+    // the watch is about exactly that commit and never widened back to "whatever checks
+    // this change request has".
     //
     // Driven the way an operator would hit it: the repository's own `pre-push` hook
     // takes the branch out from under the publication while accepting the push.
@@ -1959,19 +1959,18 @@ fn a_push_whose_commit_cannot_be_read_back_is_a_merge_path_this_build_will_not_g
         .onevcs()
         .args(["publish", &token])
         .assert()
-        // The contract's code for a push that landed with the merge path unread.
-        .code(1)
-        .stderr(predicate::str::contains(
-            "which of the host's checks are about what was just pushed cannot be decided",
-        ))
-        .stderr(predicate::str::contains(
-            "\"feature/vanishing\" is on origin",
-        ));
+        .success()
+        .stdout(predicate::str::contains("merged at"));
+    let pushed = hosted
+        .branch_on_origin("feature/vanishing")
+        .expect("the push reached the origin");
+    let opened = std::fs::read_to_string(hosted.world.path("gh-state/pr-1.env"))
+        .expect("a change request was opened");
     assert!(
-        hosted.branch_on_origin("feature/vanishing").is_some(),
-        "the push reached the origin, which is why this is not a publication that never ran"
+        opened.contains(&format!("PR_HEAD_SHA={pushed}")),
+        "the change request is watched at the commit that was pushed: {opened}"
     );
-    assert_eq!(hosted.origin_log().len(), 1, "nothing may have merged");
+    assert_eq!(hosted.origin_log().len(), 2, "the pushed commit merged");
 }
 
 #[test]

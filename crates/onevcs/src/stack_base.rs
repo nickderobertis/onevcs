@@ -595,7 +595,20 @@ fn push(
     request: &StackBaseRequest,
 ) -> Result<()> {
     let branch = request.branch.as_str();
-    let reference = format!("refs/heads/{branch}");
+    // One commit, resolved once: what is screened below is exactly what is pushed, so a
+    // branch moved in between cannot upload content nothing held to the boundary.
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: a stack base this same
+    // call has just merged onto and read the head of, gone from its own clone the moment
+    // after. Nothing a journey can do between the merge and this read removes the branch
+    // without also failing the head read before it; the refusal exists so nothing is
+    // pushed at no commit.
+    let pinned = git::pinned_commit(clone, &format!("refs/heads/{branch}")).ok_or_else(|| {
+        crate::error::invalid(format!(
+            "stack base {branch:?} resolves to no commit in {}, so there is nothing to push",
+            clone.display()
+        ))
+    })?;
+    // llmlint: ignore-end[changed_behavior_has_e2e]
     let compared = format!("{ORIGIN}/{}", request.root);
     crate::boundary::evidence::guard_publication(
         providers.hosting,
@@ -603,14 +616,14 @@ fn push(
         &crate::boundary::screen::Outgoing {
             repo: clone,
             base: Some(compared.as_str()),
-            tip: &reference,
+            tip: pinned.as_str(),
             branch: Some(branch),
             title: None,
             body: None,
         },
         &TermScope::default(),
     )?;
-    let pushed = git::push_preserving(clone, branch, ORIGIN)?;
+    let pushed = git::push_preserving(clone, &pinned, branch, ORIGIN)?;
     if pushed.accepted() {
         return Ok(());
     }

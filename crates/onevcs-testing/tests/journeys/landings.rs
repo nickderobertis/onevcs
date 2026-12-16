@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use onevcs::{
     ChangeId, ChangeRequest, ChangeSpec, ChangeState, Check, ChecksVerdict, CommentId, CommentKind,
-    Error, Hosting, MergePolicy, Providers, PublishOutcome, PublishRequest, ReadCost, ReadMarker,
-    RemoteHost, RequiredChecks, Session, SessionRequest, Url, Vcs,
+    Error, Hosting, MergeOutcome, MergePolicy, Providers, PublishOutcome, PublishRequest, ReadCost,
+    ReadMarker, RemoteHost, RequiredChecks, Session, SessionRequest, Url, Vcs,
 };
 use onevcs_testing::{
     Dependants, HeadAfter, HostCall, HostComment, HostState, MemoryHost, MemoryVcs, PersonMerge,
@@ -519,6 +519,213 @@ fn reads_are_charged_what_github_charges_and_each_review_read_is_the_per_change_
 }
 
 #[test]
+fn the_merged_lookup_answers_every_merge_from_exactly_one_head_into_one_base() {
+    let (host, remote) = host();
+    let merge = |change: &ChangeRequest, head: HeadAfter| {
+        host.merge_by_person(&change.id, PersonMerge::Squash, MERGED_AT, head)
+            .expect("a person merges it");
+    };
+    // Delivered twice from one head — the first's branch deleted, as GitHub deletes a
+    // merged head — beside a closed one, an open one, and merges from a neighbouring
+    // head and into another base.
+    let first = open(remote.as_ref(), "feature/again", "main");
+    merge(&first, HeadAfter::Deleted(Dependants::Closed));
+    let second = open(remote.as_ref(), "feature/again", "main");
+    merge(&second, HeadAfter::Kept);
+    let closed = open(remote.as_ref(), "feature/again", "main");
+    host.close_unmerged(&closed.id).expect("a person closes it");
+    let still_open = open(remote.as_ref(), "feature/again", "main");
+    let elsewhere = open(remote.as_ref(), "feature/again", "release");
+    merge(&elsewhere, HeadAfter::Kept);
+    let neighbour = open(remote.as_ref(), "feature/again-too", "main");
+    merge(&neighbour, HeadAfter::Kept);
+
+    let merged = remote
+        .find_merged_changes("feature/again", "main")
+        .expect("the host answers");
+    let ids: Vec<&ChangeId> = merged.iter().map(|change| &change.id).collect();
+    assert_eq!(
+        ids,
+        vec![&first.id, &second.id],
+        "every merge, and only those"
+    );
+    assert_eq!(
+        merged[0].head_sha, first.head_sha,
+        "at the head it merged from"
+    );
+    let ledger = host.ledger().expect("the ledger");
+    let last = ledger.last().expect("the read is on it");
+    assert_eq!(last.method, "find_merged_changes");
+    assert_eq!(last.changes, vec![first.id.clone(), second.id.clone()]);
+    assert_eq!(
+        last.charge,
+        ReadCost {
+            graphql_points: 0,
+            rest_requests: 1
+        },
+        "one page of the closed listing"
+    );
+
+    // The open lookup is unchanged: it holds the open change request and nothing merged.
+    let open_now = remote
+        .find_changes("feature/again", "main")
+        .expect("the host answers");
+    let open_ids: Vec<&ChangeId> = open_now.iter().map(|change| &change.id).collect();
+    assert!(open_ids.contains(&&still_open.id), "{open_ids:?}");
+    assert!(
+        !open_ids.contains(&&first.id) && !open_ids.contains(&&second.id),
+        "{open_ids:?}"
+    );
+
+    // None merged is a completed answer, never a refusal; a name nobody could send is.
+    assert!(remote
+        .find_merged_changes("feature/never", "main")
+        .expect("the host answers")
+        .is_empty());
+    // Refused by git's branch grammar, as the real host refuses it, on either side.
+    for (head, base) in [
+        ("feature/again", "bad base"),
+        ("feature..bad", "main"),
+        ("feature/again", "main.lock"),
+    ] {
+        assert!(
+            matches!(
+                remote.find_merged_changes(head, base),
+                Err(Error::Invalid { .. })
+            ),
+            "{head:?} into {base:?} is a name git would not accept"
+        );
+    }
+
+    // Past one page, every match is still answered, and each page is charged.
+    for _ in 0..100 {
+        let more = open(remote.as_ref(), "feature/many", "main");
+        merge(&more, HeadAfter::Kept);
+    }
+    let many = remote
+        .find_merged_changes("feature/many", "main")
+        .expect("the host answers");
+    assert_eq!(many.len(), 100);
+    assert_eq!(
+        host.ledger()
+            .expect("the ledger")
+            .last()
+            .expect("the read")
+            .charge,
+        ReadCost {
+            graphql_points: 0,
+            rest_requests: 2
+        },
+        "a full page, then the short one that ends the listing"
+    );
+}
+
+#[test]
+fn the_merged_lookup_answers_a_held_merge_only_once_the_host_has_landed_it() {
+    // The host holds an armed merge until its required check is green — one reading
+    // pending, then one green — and lands it on its own clock. The lookup answers what
+    // the host has merged by then: nothing while it waits, the change once it landed.
+    let pending = check("gate", "in_progress", None, true);
+    let green = check("gate", "completed", Some("success"), true);
+    let mut readings = BTreeMap::new();
+    readings.insert(
+        ChangeId("1".to_owned()),
+        vec![vec![pending.clone()], vec![green]],
+    );
+    let host = MemoryHost::seeded(HostState {
+        check_readings: readings,
+        ..HostState::default()
+    });
+    let remote = host.for_repo("acme-corp/widgets").expect("a host");
+    let held = open(remote.as_ref(), "feature/held", "main");
+    remote.ready_for_review(&held).expect("the draft is lifted");
+    assert_eq!(
+        remote
+            .merge(&held, MergePolicy::ChangeAuto)
+            .expect("the host's answer"),
+        MergeOutcome::Queued,
+        "armed while its required check runs"
+    );
+
+    // Still pending: a held merge is no merge, and the answer is a completed one.
+    assert!(remote
+        .find_merged_changes("feature/held", "main")
+        .expect("the host answers")
+        .is_empty());
+    assert_eq!(
+        host.state().merges.get(&held.id),
+        Some(&MergeOutcome::Queued),
+        "asking does not land what the host is still holding"
+    );
+
+    // The watch reads the check go green, and the host lands it: the lookup answers it,
+    // at the commit `merged_at` reports.
+    let _ = remote.change_checks(&held).expect("the first reading");
+    let _ = remote.change_checks(&held).expect("the green reading");
+    let merged = remote
+        .find_merged_changes("feature/held", "main")
+        .expect("the host answers");
+    let ids: Vec<&ChangeId> = merged.iter().map(|change| &change.id).collect();
+    assert_eq!(ids, vec![&held.id]);
+    let landed = remote.merged_at(&held).expect("the host answers");
+    assert!(
+        matches!(host.state().merges.get(&held.id), Some(MergeOutcome::Merged(sha)) if Some(sha) == landed.as_ref()),
+        "the lookup and merged_at agree on the landing: {landed:?}"
+    );
+    assert_eq!(
+        host.ledger()
+            .expect("the ledger")
+            .iter()
+            .filter(|call| call.method == "find_merged_changes")
+            .map(|call| call.changes.clone())
+            .collect::<Vec<_>>(),
+        vec![vec![], vec![held.id.clone()]],
+        "each lookup recorded with what it answered"
+    );
+}
+
+#[test]
+fn the_merged_lookup_is_charged_for_every_closed_change_request_it_pages_through() {
+    // The real host pages the head's *closed* listing — merged and closed unmerged alike —
+    // until a page comes back short, so a closed-unmerged request is charged like a merged
+    // one even though it is never answered. 100 a page: 99 closed is one page, 100 two.
+    let (host, remote) = host();
+    let charge = |head: &str| {
+        let answered = remote
+            .find_merged_changes(head, "main")
+            .expect("the host answers");
+        let pages = host
+            .ledger()
+            .expect("the ledger")
+            .last()
+            .expect("the read")
+            .charge
+            .rest_requests;
+        (answered.len(), pages)
+    };
+    for _ in 0..99 {
+        let closed = open(remote.as_ref(), "feature/closed", "main");
+        host.close_unmerged(&closed.id).expect("a person closes it");
+    }
+    assert_eq!(
+        charge("feature/closed"),
+        (0, 1),
+        "99 closed: one short page"
+    );
+    let last = open(remote.as_ref(), "feature/closed", "main");
+    host.merge_by_person(&last.id, PersonMerge::Squash, MERGED_AT, HeadAfter::Kept)
+        .expect("a person merges it");
+    assert_eq!(
+        charge("feature/closed"),
+        (1, 2),
+        "99 closed unmerged and one merged fill a page, so the short page after it is read"
+    );
+    // An open change request is not in the closed listing, and charges nothing.
+    let _still_open = open(remote.as_ref(), "feature/closed", "main");
+    assert_eq!(charge("feature/closed"), (1, 2));
+}
+
+#[test]
 fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let home = Home::new();
     let (host, remote) = host();
@@ -529,6 +736,7 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
 
     let _ = remote.authenticated_user();
     let _ = remote.find_changes("feature/one", "main");
+    let _ = remote.find_merged_changes("feature/one", "main");
     let _ = remote.change_checks(&change);
     let _ = remote.check_log(&change, &check);
     let _ = remote.ready_for_review(&change);

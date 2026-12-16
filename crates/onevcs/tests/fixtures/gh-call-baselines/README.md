@@ -74,3 +74,10 @@ The merge, the draft lift, the merge-state view that carries the closures, `merg
 the `autoMergeAllowed` read and the standings query stay GraphQL, unchanged:
 `watched-merge.log` asked 10 GraphQL requests and 4 REST ones before, and asks 5 and 12
 now.
+
+Both `pr merge` lines now carry `--match-head-commit <head>`: the merge names the exact
+head the publication pinned, screened and pushed, so a branch moved on the host after
+its last read is refused rather than merged. It is the same one request with one more
+argument, asked as often as before; the head is a commit hash, which the comparison
+writes as `{sha}`, so the recorded value is a placeholder. Edited deliberately with that
+change, and nothing else moved.

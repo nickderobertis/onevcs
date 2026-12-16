@@ -12,6 +12,6 @@ pr ready 1 --repo acme-corp/direct
 api repos/acme-corp/direct/pulls/1 --include 
 api repos/acme-corp/direct/commits/{sha}/check-runs?per_page=100 --include 
 api repos/acme-corp/direct/commits/{sha}/status?per_page=100 --include 
-pr merge 1 --repo acme-corp/direct --squash 
+pr merge 1 --repo acme-corp/direct --squash --match-head-commit 0000000000000000000000000000000000000000 
 pr view 1 --repo acme-corp/direct --json state,mergeCommit 
 pr view 1 --repo acme-corp/direct --json mergedAt 

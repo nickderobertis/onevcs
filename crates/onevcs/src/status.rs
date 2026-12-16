@@ -3924,7 +3924,9 @@ pub(crate) fn absorb(
             }
         }
         // Emitted with the change request's URL only where this crate went on to
-        // ask the host to land it; the local merge train emits one without.
+        // ask the host to land it — or was cancelled in the moment before asking, so
+        // it proves a merge queued rather than one the host received; the local merge
+        // train emits one without.
         EventKind::MergeQueued => {
             record.asked_the_host_to_land |= field("url").is_some();
         }
@@ -4216,6 +4218,47 @@ pub(crate) fn pushed_on(token: &str, identity: &str, branch: &str) -> Option<Obj
             *pushed.branch == *branch && scope.as_ref().is_none_or(|scope| scope.admits(identity))
         })
         .map(|(_, pushed)| pushed.head)
+}
+
+/// The change request one session's own stream records opening **and queuing to land**
+/// for `identity` — a `merge-queued` written, or a landing recorded.
+///
+/// A `merge-queued` is written as a publication goes to ask for the merge, before the
+/// caller's cancellation is asked a last time, so it proves the merge was *about to
+/// be* asked for and never that the host received the request. What this answers is
+/// therefore only which change request a publication of that session asks the host
+/// about before it pushes again — a merge the host performed after this host stopped
+/// hearing about it (a lost response, a process that ended) is a delivery, and work on
+/// the branch since is not a second one — and the host's own answer about that change
+/// request is what decides whether it merged. Read from that one stream alone, so a
+/// later session continuing the same branch — a new delivery — never reads an earlier
+/// session's merge as its own.
+pub(crate) fn own_change_queued_to_land(token: &str, identity: &str) -> Option<OpenedChange> {
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: the `.ok()?` swallows
+    // below — a state root with no streams directory, a recorded URL that does not parse,
+    // a recorded base or token that is not a ref or token. A publication reaching here has
+    // just written to this same session's stream under that root, and every build's
+    // `change-opened` carries the URL, base and token it parsed from the host's own answer
+    // (the v0.23.0 golden stream and the recorded crozier stream hold them), so no command
+    // reaches one; a journey would have to hand-write a stream no build wrote. Each answers
+    // "no queued change known", and the publication goes on exactly as it did before this
+    // check existed — the path every first publication's journey takes.
+    let directory = home::streams_dir().ok()?;
+    if !directory.join(format!("{token}.ndjson")).is_file() {
+        return None;
+    }
+    let record = read_stream(&directory, token, &mut Vec::new());
+    if !record.asked_the_host_to_land && record.landing_for(identity).is_none() {
+        return None;
+    }
+    let opened = record.opened_for(identity)?.value;
+    Some(OpenedChange {
+        url: Url::parse(&opened.url).ok()?,
+        id: opened.id.filter(|id| !id.trim().is_empty()).map(ChangeId),
+        base: opened.base.and_then(|base| Ref::try_from(base).ok()),
+        stream: Token::try_from(token.to_owned()).ok(),
+    })
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
 /// Whether this host's streams record a change request opened for one branch of one

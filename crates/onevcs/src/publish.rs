@@ -1405,11 +1405,19 @@ fn publish_resolving(
         // them here — and it re-describes the branch after the queue anyway. Asking now
         // is still what refuses a branch with no usable subject before anything is
         // pushed.
-        Ok(Some(describe(context, &compared)?.0))
+        Ok(Some(describe(context, &compared, &context.branch)?.0))
     })?;
     let Some(subject) = described else {
         return Ok((PublishOutcome::NothingToPublish, target));
     };
+    // The one commit this publication is about, resolved once. The branch is a
+    // reference its worker may still move, so everything below — the boundary check,
+    // the push, the change request's head, the merge and the receipt — names this
+    // commit and never the branch: what was screened is exactly what reaches origin.
+    let head = pinned_head(context)?;
+    if let Some(delivered) = delivered_before(context, stream, &head)? {
+        return Ok((delivered, target));
+    }
 
     let push = match (&replay, &last_seen) {
         (Some(_), Some(replaced)) => Push::Replacing {
@@ -1430,15 +1438,22 @@ fn publish_resolving(
     } else {
         Body::Sanitised
     };
-    let body = hold_to_the_boundary(context, &compared, Some(&subject), body)?;
+    let body = hold_to_the_boundary(context, &compared, &head, Some(&subject), body)?;
     let published = context.with_body(body);
     let context = &published;
     let environment = merge_path::comparison_env("origin", context.target.base());
 
     if context.effective == MergePolicy::LocalDirect {
+        // The LFS objects of the pinned commit's history, never the branch's. No journey
+        // races this: between the pin and the in-process walk of that history no git
+        // process runs (the boundary screen reads in process), so `racing.rs` has no
+        // command to commit at, and holding the walk would take a FUSE-mounted object
+        // store for one argument. The proof is the type instead: this call is handed the
+        // same `ObjectId` the push and the squash take, which the race journeys in
+        // `reconciliation.rs` hold to being the screened commit.
         if let Some(refused) = git::upload_lfs_history(
             &context.worktree,
-            &context.branch,
+            head.as_str(),
             &compared,
             &environment,
             &|| context.cancellation.is_cancelled(),
@@ -1462,10 +1477,151 @@ fn publish_resolving(
     }
 
     let outcome = match context.effective {
-        MergePolicy::LocalDirect => publish_locally(context, stream, &compared, &environment)?,
-        _ => publish_as_change(context, stream, &subject, &environment, push)?,
+        MergePolicy::LocalDirect => {
+            publish_locally(context, stream, &compared, &head, &environment)?
+        }
+        _ => publish_as_change(context, stream, &subject, &head, &environment, push)?,
     };
     Ok((outcome, target))
+}
+
+/// The delivery this session already made, where the host merged its change request
+/// after this host stopped hearing about it — and the branch has commits beyond the
+/// head that merged.
+///
+/// A branch whose whole content the base carries never reaches here: it is
+/// [`PublishOutcome::NothingToPublish`] above, whether its branch is on the origin or
+/// was deleted with the merge. What reaches here is a session whose own stream records
+/// opening a change request and queuing it to land — which a cancellation may have
+/// stopped before any merge reached the host — whose branch still holds something the
+/// base lacks. The host is asked, once, whether that change request merged and from
+/// which head, and its answer alone decides:
+///
+/// - not merged: `None`, and the publication goes on — reusing the open change request.
+/// - merged from a head the branch descends from: the delivery happened, and what the
+///   branch holds beyond it is **not** a second delivery. Nothing is pushed and nothing
+///   is deleted; the answer is [`PublishOutcome::Merged`] at the landing commit, so a
+///   caller never runs delivered work again, and stderr names the change request, its
+///   landing commit, the merged head and every commit beyond it, which stay on the
+///   branch for a fresh branch to publish.
+/// - merged from a head the branch does not descend from: two histories, neither of
+///   which can be told to be the delivery, so the publication is refused.
+/// - a host that could not say: refused rather than read as "not merged" — a
+///   publication that went on would open a second change request for delivered work.
+///   A host with no such read at all answers as it always did.
+fn delivered_before(
+    context: &Context<'_>,
+    stream: &Stream,
+    head: &git::ObjectId,
+) -> Result<Option<PublishOutcome>> {
+    if context.adopt.is_some() || context.effective == MergePolicy::LocalDirect {
+        return Ok(None);
+    }
+    let identity = &context.resolution.key;
+    let Some(opened) = crate::status::own_change_queued_to_land(stream.token(), identity) else {
+        return Ok(None);
+    };
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: a `change-opened` with
+    // no number or no base. Every build's publication writes both (the v0.23.0 golden
+    // stream and the recorded crozier stream carry them), so no command reaches this; a
+    // journey would have to hand-write a stream no build wrote. With nothing to address
+    // the host by, the publication goes on exactly as it did before this check existed,
+    // the path every first publication's journey takes.
+    let (Some(id), Some(base)) = (opened.id, opened.base) else {
+        return Ok(None);
+    };
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+    if base != *context.target.base() {
+        return Ok(None);
+    }
+    let slug = change_host(identity)?;
+    let host = context.hosting.for_repo(&slug)?;
+    let change = ChangeRequest {
+        id,
+        url: opened.url,
+        head_sha: Sha(head.to_string()),
+        base: base.to_string(),
+    };
+    let merged = match host.merged_head(&change) {
+        Ok(Some(merged)) => merged,
+        Ok(None) | Err(Error::NotImplemented { .. }) => return Ok(None),
+        Err(unanswered) => {
+            return Err(Error::Invalid {
+                reason: format!(
+                    "{url} was queued to land, and whether it merged could not be \
+                     read ({unanswered}); publishing {branch:?} now could deliver its work a \
+                     second time, so nothing was pushed. Publish it again once the host answers",
+                    url = change.url,
+                    branch = context.branch,
+                ),
+            })
+        }
+    };
+    let branch = &context.branch;
+    let url = &change.url;
+    let (landing, delivered) = (&merged.commit.0, &merged.head.0);
+    if delivered != head.as_str() && !git::known_to_reach(&context.repo, delivered, head.as_str())?
+    {
+        return Err(Error::SyncConflict {
+            reason: format!(
+                "{url} merged at {landing} from head {delivered}, and {branch:?} at {head} does \
+                 not descend from that head, so which of the two is this session's delivery \
+                 cannot be told. Nothing was pushed and nothing was deleted; compare the two \
+                 histories and publish what is not yet delivered from a fresh branch"
+            ),
+        });
+    }
+    if delivered != head.as_str() {
+        let beyond = git::log_messages(&context.repo, delivered, head.as_str())
+            .map(|commits| {
+                commits
+                    .iter()
+                    .map(|commit| {
+                        let subject = commit.message.lines().next().unwrap_or_default();
+                        format!("  {} {subject}", commit.sha)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: `known_to_reach` has
+            // just walked this same range, so failing to list it needs the repository
+            // damaged between two reads — a journey would corrupt its store mid-call for
+            // one line of stderr. The delivery is a fact either way, and the commits stay
+            // on the branch, which the journey with extra commits proves.
+            .unwrap_or_else(|unlisted| format!("  (they could not be listed: {unlisted})"));
+        // llmlint: ignore-end[changed_behavior_has_e2e]
+        eprintln!(
+            "onevcs: {url} already delivered {branch:?}: it merged at {landing} from head \
+             {delivered}. {branch:?} is at {head}, with commits beyond that head, which are \
+             not a second delivery and were not pushed. They stay on {branch:?} in {repo}; \
+             publishing them takes a fresh branch:\n{beyond}",
+            repo = context.repo.display(),
+        );
+    }
+    Ok(Some(PublishOutcome::Merged(merged.commit)))
+}
+
+/// The commit the branch stands at now, read once: what a publication screens,
+/// pushes, merges and reports.
+///
+/// A branch is a mutable reference — the session's worker may commit to it while the
+/// publication runs — so a publication that named the branch at each step would screen
+/// one commit and upload whatever the branch had moved to by the push.
+fn pinned_head(context: &Context<'_>) -> Result<git::ObjectId> {
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: a worktree that will
+    // not name the tip of the branch it has checked out, the moment after the sync and
+    // the description above both read it. Nothing a journey can do between those reads
+    // makes git forget the branch; the refusal exists so nothing is pushed at no head.
+    git::pinned_commit(&context.worktree, &format!("refs/heads/{}", context.branch)).ok_or_else(
+        || {
+            crate::error::invalid(format!(
+                "{:?} resolves to no commit in {}, so there is nothing to publish",
+                context.branch,
+                context.worktree.display()
+            ))
+        },
+    )
+    // llmlint: ignore-end[changed_behavior_has_e2e]
 }
 
 /// Hold what this publication would write to its destination to the public
@@ -1475,16 +1631,19 @@ fn publish_resolving(
 fn hold_to_the_boundary(
     context: &Context<'_>,
     compared: &str,
+    head: &git::ObjectId,
     title: Option<&str>,
     body: Body,
 ) -> Result<Option<String>> {
-    let tip = context.branch.to_string();
+    let branch = context.branch.to_string();
     let base = git::tip(&context.repo, compared).map(|_| compared);
     let outgoing = crate::boundary::screen::Outgoing {
         repo: &context.repo,
         base,
-        tip: &tip,
-        branch: Some(&tip),
+        // The pinned commit, never the branch's name: the name may have moved by the
+        // time this returns, and only this commit is what the push will upload.
+        tip: head.as_str(),
+        branch: Some(&branch),
         title,
         body: context.body.as_deref(),
     };
@@ -1537,10 +1696,11 @@ pub(crate) fn subject_for(
     repo: &Path,
     compared: &str,
     branch: &str,
+    history: &str,
     title: Option<&str>,
     trailers: &provenance::Trailers,
 ) -> Result<String> {
-    let subject = match provenance::publication_subject(repo, compared, branch, title, trailers)? {
+    let subject = match provenance::publication_subject(repo, compared, history, title, trailers)? {
         Ok(subject) => subject,
         Err(reason) => {
             return Err(Error::Invalid {
@@ -1609,17 +1769,26 @@ fn nothing_to_publish(context: &Context<'_>, compared: &str) -> Result<bool> {
 }
 
 /// The subject one publication commit carries, and what it must carry forward.
-fn describe(context: &Context<'_>, compared: &str) -> Result<(String, Vec<String>)> {
+///
+/// `history` is the revision whose history is read: the branch before a publication
+/// has pinned its head, and the pinned commit after — so a commit made to the branch
+/// once the head was screened can put neither a subject nor a trailer on the base.
+fn describe(context: &Context<'_>, compared: &str, history: &str) -> Result<(String, Vec<String>)> {
     // The subject and the trailers read the same history of the branch; one
     // description is made of one reading of it.
-    git::memoized(|| described(context, compared))
+    git::memoized(|| described(context, compared, history))
 }
 
-fn described(context: &Context<'_>, compared: &str) -> Result<(String, Vec<String>)> {
+fn described(
+    context: &Context<'_>,
+    compared: &str,
+    history: &str,
+) -> Result<(String, Vec<String>)> {
     let subject = subject_for(
         &context.repo,
         compared,
         &context.branch,
+        history,
         context.title.as_deref(),
         &context.provenance,
     )?;
@@ -1627,7 +1796,7 @@ fn described(context: &Context<'_>, compared: &str) -> Result<(String, Vec<Strin
     trailers.extend(provenance::attestation_trailers(
         &context.repo,
         compared,
-        &context.branch,
+        history,
         &context.provenance,
     )?);
     // What this commit lands, named on the base itself. A squash leaves the base
@@ -1637,7 +1806,7 @@ fn described(context: &Context<'_>, compared: &str) -> Result<(String, Vec<Strin
     // the record that answers it instead, and it is written here because this path is
     // the one landing that opens no change request: everything the host lands carries
     // the change request's own number.
-    if let Some(tip) = git::tip(&context.repo, &context.branch) {
+    if let Some(tip) = git::tip(&context.repo, history) {
         trailers.push(format!("{} {tip}", context.provenance.landed()));
     }
     Ok((subject, trailers))
@@ -1859,6 +2028,7 @@ fn publish_locally(
     context: &Context<'_>,
     stream: &mut Stream,
     compared: &str,
+    head: &git::ObjectId,
     environment: &[(String, String)],
 ) -> Result<PublishOutcome> {
     let publication = &context.resolution.publication;
@@ -1895,14 +2065,32 @@ fn publish_locally(
         if git::has_remote(&context.repo, "origin") {
             git::fetch(&context.repo, "origin")?;
         }
+        let mut head = head.to_owned();
         if git::tip(&context.repo, compared) != synced {
             sync(context, stream, compared, None)?;
+            // The re-sync committed a merge onto the branch, so the commit that lands
+            // is a new one: pinned again, and held to the boundary again, before it is
+            // squashed — the screen above was of the commit before it.
+            head = pinned_head(context)?;
+            hold_to_the_boundary(
+                context,
+                compared,
+                &head,
+                context.title.as_deref(),
+                Body::AsGiven,
+            )?;
         }
+        let head = head.as_str();
         // The message, its trailers and the issues it closes, from one reading of the
-        // branch's history: nothing writes between them.
+        // pinned commit's history: nothing writes between them, and a commit made to
+        // the branch since it was screened is in none of them.
         let (subject, trailers, closing) = git::memoized(|| -> Result<_> {
-            let (subject, trailers) = describe(context, compared)?;
-            Ok((subject, trailers, closing_references(context, compared)?))
+            let (subject, trailers) = describe(context, compared, head)?;
+            Ok((
+                subject,
+                trailers,
+                closing_references(context, compared, head)?,
+            ))
         })?;
         let message = compose_squash(&subject, &closing, &trailers);
 
@@ -1911,7 +2099,7 @@ fn publish_locally(
         let scratch = scratch_parent.join("worktree");
         git::worktree_add_detached(&context.repo, &scratch, compared)?;
         let landed = (|| -> Result<PublishOutcome> {
-            let Some(sha) = git::merge_squash(&scratch, &context.branch, &message)? else {
+            let Some(sha) = git::merge_squash(&scratch, head, &message)? else {
                 return Ok(PublishOutcome::NothingToPublish);
             };
             let hooked = gate_run::runs_pre_push(&scratch);
@@ -2235,6 +2423,7 @@ fn publish_as_change(
     context: &Context<'_>,
     stream: &mut Stream,
     subject: &str,
+    head: &git::ObjectId,
     environment: &[(String, String)],
     push: Push,
 ) -> Result<PublishOutcome> {
@@ -2275,7 +2464,7 @@ fn publish_as_change(
     // by publishing again — finds nothing to push: the merge path already ruled on
     // this head, and origin still has it. Pushing again ran the `pre-push` gate a
     // second time and recorded a second `push` for one change.
-    if replacing.is_none() && already_pushed(context) {
+    if replacing.is_none() && already_pushed(context, head) {
         eprintln!(
             "onevcs: {branch:?} is on origin at the head its last accepted push verified, \
              against the same {base:?} and the same verification inputs; it is not pushed again",
@@ -2283,50 +2472,38 @@ fn publish_as_change(
             base = context.target.base(),
         );
     } else {
-        push_the_branch(context, stream, environment, replacing)?;
+        push_the_branch(context, stream, head, environment, replacing)?;
     }
 
     // Everything past here reads the *host*, and the push above has already reached
     // the remote: from this point a failure is a merge path this build could not
-    // read rather than a publication that never landed. The commit is taken from the
-    // tree that was pushed rather than asked of the remote, because asking the remote
-    // is one more read that can fail for the very reason being reported.
-    let pushed_at = git::tip(&context.worktree, &context.branch);
+    // read rather than a publication that never landed. The commit is the one that
+    // was pinned, screened and pushed — never the branch read again, which its worker
+    // may have moved since, and whose new commits nothing screened or pushed.
     // A push the caller's cancellation stopped before the branch reached origin ended
     // the publication above. One that reached it — whether it returned on its own or
     // was stopped after the update landed — is answered here, saying so, before
     // anything on the host is opened or watched.
     if context.cancellation.is_cancelled() {
         return Err(cancelled_while(&format!(
-            "its publishing push ran; {:?} is on origin{}",
+            "its publishing push ran; {:?} is on origin at {head}",
             context.branch,
-            pushed_at
-                .as_deref()
-                .map_or_else(String::new, |sha| format!(" at {sha}")),
         )));
     }
-    // The commit is what the watch below decides *which* of the host's checks are
-    // about this publication, so a tree that will not say what it just pushed is a
-    // merge path this build cannot read rather than one it reads about some other
-    // commit. It reaches the operator as exactly that, through `unverified`.
     if let Some(adopt) = &context.adopt {
         return Ok(land_deferred(context, stream, adopt));
     }
-    match pushed_at.as_deref() {
-        Some(sha) => land_as_change(context, stream, subject, &Sha(sha.to_owned())),
-        None => Err(crate::error::invalid(format!(
-            "{:?} was pushed and this worktree will not say which commit it is at, so which of \
-             the host's checks are about what was just pushed cannot be decided",
-            context.branch
-        ))),
-    }
-    .map_err(|unread| unverified(context, pushed_at.as_deref(), unread))
+    // The commit the watch decides *which* of the host's checks are about this
+    // publication by is the one pinned and pushed, so the branch moving — or vanishing —
+    // in the worktree after the push cannot point the watch at anything else.
+    land_as_change(context, stream, subject, &Sha(head.to_string()))
+        .map_err(|unread| unverified(context, Some(head.as_str()), unread))
 }
 
 /// What verifying the branch at `head` would read now: the base commit it is compared
 /// against and every other input [`crate::verified::inputs`] names. `None` where any of
 /// it cannot be read, which nothing may be taken as matching.
-fn verification_at(context: &Context<'_>, head: &str) -> Option<crate::verified::Pushed> {
+fn verification_at(context: &Context<'_>, head: &git::ObjectId) -> Option<crate::verified::Pushed> {
     let base = context.target.base();
     let base_commit = git::tip(&context.repo, &vcs::base_ref(&context.repo, base))?;
     let inputs = git::configured_hooks(&context.worktree)
@@ -2335,7 +2512,7 @@ fn verification_at(context: &Context<'_>, head: &str) -> Option<crate::verified:
     Some(crate::verified::Pushed {
         identity: context.resolution.key.clone(),
         branch: context.branch.to_string(),
-        tip: Sha(head.to_owned()),
+        tip: Sha(head.to_string()),
         base: base.to_string(),
         base_commit: Sha(base_commit),
         inputs,
@@ -2350,16 +2527,13 @@ fn verification_at(context: &Context<'_>, head: &str) -> Option<crate::verified:
 /// Every way of not knowing answers `false`, which pushes as every publication always
 /// has: no record, a record that differs in anything, inputs that cannot be read, an
 /// origin that will not say where the branch is.
-fn already_pushed(context: &Context<'_>) -> bool {
-    let Some(head) = git::tip(&context.worktree, &format!("refs/heads/{}", context.branch)) else {
-        return false;
-    };
-    if !verification_at(context, &head).is_some_and(|now| now.was_recorded()) {
+fn already_pushed(context: &Context<'_>, head: &git::ObjectId) -> bool {
+    if !verification_at(context, head).is_some_and(|now| now.was_recorded()) {
         return false;
     }
     matches!(
         git::remote_tip(&context.worktree, "origin", &context.branch, &[]),
-        Ok(git::RemoteTip::At(tip)) if tip.as_str() == head
+        Ok(git::RemoteTip::At(tip)) if tip == *head
     )
 }
 
@@ -2372,17 +2546,21 @@ fn already_pushed(context: &Context<'_>) -> bool {
 fn push_the_branch(
     context: &Context<'_>,
     stream: &mut Stream,
+    head: &git::ObjectId,
     environment: &[(String, String)],
     replacing: Option<&str>,
 ) -> Result<()> {
     let hooked = gate_run::runs_pre_push(&context.worktree);
     let started = Moment::now();
+    // The pinned commit onto the branch's name, never the branch itself: git resolves
+    // a branch refspec when the push starts, and a commit made after the screen would
+    // ride along with it.
     let pushed = publishing_push(
         context,
         &context.worktree,
+        &format!("{head}:refs/heads/{}", context.branch),
         &context.branch,
-        &context.branch,
-        git::tip(&context.worktree, &format!("refs/heads/{}", context.branch)).as_deref(),
+        Some(head.as_str()),
         replacing,
         environment,
     )?;
@@ -2394,14 +2572,13 @@ fn push_the_branch(
         &pushed,
         Some(&context.run_root),
         Phase::Development,
-        git::tip(&context.worktree, &format!("refs/heads/{}", context.branch)).as_deref(),
+        Some(head.as_str()),
     )?;
     record_pre_push(stream, hooked, started, ended, &pushed);
     if pushed.accepted() {
         // What this push verified, so a publication of the same branch after a host read
         // that failed does not run the same verification over the same tree again.
-        let head = git::tip(&context.worktree, &format!("refs/heads/{}", context.branch));
-        if let Some(verified) = head.and_then(|head| verification_at(context, &head)) {
+        if let Some(verified) = verification_at(context, head) {
             verified.record();
         }
     }
@@ -2703,6 +2880,15 @@ fn land_as_change(
     let adopted = !existing.is_empty();
     let change = match existing.into_iter().next() {
         Some(change) => change,
+        // Asked immediately before the effect: a publication cancelled while it read the
+        // host opens no change request.
+        None if context.cancellation.is_cancelled() => {
+            return Err(cancelled_while(&format!(
+                "its publishing push ran and {:?} is on origin at {}, and no change request \
+                 was opened",
+                context.branch, pushed.0
+            )))
+        }
         None => host.open_change(ChangeSpec {
             head: context.branch.to_string(),
             base: context.target.base().to_string(),
@@ -2756,7 +2942,23 @@ fn resume_within(
     // Held again, under this resumption's own scope: what it may land under — a title,
     // a body — is new, and the commits are screened once more for the same reason.
     let compared = format!("origin/{}", context.target.base());
-    hold_to_the_boundary(context, &compared, context.title.as_deref(), Body::AsGiven)?;
+    // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: `verified::Boundary`
+    // refuses a record whose tip is not a commit id before any resume reaches here, so
+    // no journey can hand this one; the refusal keeps the screen typed to a commit.
+    let head = git::ObjectId::parse(&pushed.0).ok_or_else(|| {
+        crate::error::invalid(format!(
+            "the verified head {:?} recorded for {:?} is not a commit id",
+            pushed.0, context.branch
+        ))
+    })?;
+    // llmlint: ignore-end[changed_behavior_has_e2e]
+    hold_to_the_boundary(
+        context,
+        &compared,
+        &head,
+        context.title.as_deref(),
+        Body::AsGiven,
+    )?;
     // A first publication's push names the branch and the head on its stream, and that
     // is what resolves its change request's URL and its landing back to the work. A
     // resumed one pushes nothing and its stream may hold nothing else, so it names
@@ -3015,7 +3217,14 @@ impl Landing<'_, '_> {
         let watched = if self.context.effective == MergePolicy::ChangeAuto {
             await_the_merge(&mut watcher, stream)
         } else {
-            merge_or_find_merged(host, change, self.context.effective).map(|merged| match merged {
+            merge_or_find_merged(
+                host,
+                change,
+                &pushed,
+                self.context.effective,
+                self.context.cancellation,
+            )
+            .map(|merged| match merged {
                 MergeOutcome::Merged(sha) => WatchEnded::Landed(sha),
                 MergeOutcome::Queued => {
                     WatchEnded::Ended(PublishOutcome::Queued(change.url.clone()))
@@ -3090,7 +3299,14 @@ impl Landing<'_, '_> {
             skipped: &watcher.skipped_at_elapse,
             queued: self.queues_on_elapse.then(|| self.queued(&turn)),
         };
-        match arm_on_elapse(self.host, self.change, watcher.pushed, stream, elapsed)? {
+        match arm_on_elapse(
+            self.host,
+            self.change,
+            watcher.pushed,
+            stream,
+            elapsed,
+            self.context.cancellation,
+        )? {
             WatchEnded::Landed(sha) => self.landed(stream, &sha, turn).map(Round::Ended),
             WatchEnded::Ended(outcome) => Ok(Round::Ended(outcome)),
             WatchEnded::Resettle => Ok(Round::Again {
@@ -3250,7 +3466,7 @@ impl Landing<'_, '_> {
         // not name the tip of the branch it has checked out, read the moment after `sync`
         // committed to it there. Nothing a journey can do between the two calls makes git
         // forget the branch; the refusal exists so a merge is never asked for at no head.
-        let tip = git::tip(&context.worktree, &format!("refs/heads/{}", context.branch))
+        let tip = git::pinned_commit(&context.worktree, &format!("refs/heads/{}", context.branch))
             .ok_or_else(|| {
                 crate::error::invalid(format!(
                     "{:?} was synced and this worktree will not say which commit it is at",
@@ -3258,19 +3474,22 @@ impl Landing<'_, '_> {
                 ))
             })?;
         // llmlint: ignore-end[changed_behavior_has_e2e]
+        // Held to the boundary whether or not a push follows: a head the host moved to
+        // carries commits somebody else pushed, which this publication is about to ask
+        // the host to merge, and nothing here screened them.
+        hold_to_the_boundary(
+            context,
+            &compared,
+            &tip,
+            context.title.as_deref(),
+            Body::AsGiven,
+        )?;
         let on_origin = git::remote_tip(&context.worktree, "origin", &context.branch, &[])?;
-        if !matches!(&on_origin, git::RemoteTip::At(at) if at.as_str() == tip) {
-            // llmlint: ignore-block[changed_behavior_has_e2e] uncovered: a refusal here. What
-            // a re-sync adds to the branch is a merge of base commits the destination already
-            // carries and a merge commit naming the branch the first screen passed, so no
-            // journey can make this screen refuse what that one did not; it is asked because
-            // every write to a remote is, and its refusals are held by `publication_boundary`.
-            hold_to_the_boundary(context, &compared, context.title.as_deref(), Body::AsGiven)?;
-            // llmlint: ignore-end[changed_behavior_has_e2e]
+        if !matches!(&on_origin, git::RemoteTip::At(at) if *at == tip) {
             let environment = merge_path::comparison_env("origin", context.target.base());
-            push_the_branch(context, stream, &environment, None)?;
+            push_the_branch(context, stream, &tip, &environment, None)?;
         }
-        let pushed = Sha(tip);
+        let pushed = Sha(tip.to_string());
         record_boundary(context, self.change, &pushed);
         Ok(pushed)
     }
@@ -3322,15 +3541,45 @@ impl Landing<'_, '_> {
 fn merge_or_find_merged(
     host: &dyn RemoteHost,
     change: &ChangeRequest,
+    pushed: &Sha,
     policy: MergePolicy,
+    cancellation: &dyn PublicationCancellation,
 ) -> Result<MergeOutcome> {
-    match host.merge(change, policy) {
+    match merge_at(host, change, pushed, policy, cancellation) {
         Ok(outcome) => Ok(outcome),
         Err(refused) => match host.merged_at(change) {
             Ok(Some(sha)) => Ok(MergeOutcome::Merged(sha)),
             _ => Err(refused),
         },
     }
+}
+
+/// Ask the host to merge `change` **at `pushed` and at no other head**, unless the
+/// caller has cancelled.
+///
+/// The head is the commit this publication pinned, screened and pushed, handed to the
+/// host as the one head it may merge: a branch somebody moved on the host after the
+/// last read of it is refused by the host rather than merged, so content no screen
+/// read cannot reach the base through this request. And a cancelled publication asks
+/// for no merge at all — the cancellation is asked immediately before the effect.
+fn merge_at(
+    host: &dyn RemoteHost,
+    change: &ChangeRequest,
+    pushed: &Sha,
+    policy: MergePolicy,
+    cancellation: &dyn PublicationCancellation,
+) -> Result<MergeOutcome> {
+    if cancellation.is_cancelled() {
+        return Err(cancelled_while(&format!(
+            "{} was about to be merged at {}, and no merge was asked for",
+            change.url, pushed.0
+        )));
+    }
+    let at_head = ChangeRequest {
+        head_sha: pushed.clone(),
+        ..change.clone()
+    };
+    host.merge(&at_head, policy)
 }
 
 /// What a watch whose bound elapsed leaves for [`arm_on_elapse`] to decide on.
@@ -3386,6 +3635,7 @@ fn arm_on_elapse(
     pushed: &Sha,
     stream: &mut Stream,
     elapsed: Elapsed<'_>,
+    cancellation: &dyn PublicationCancellation,
 ) -> Result<WatchEnded> {
     let Elapsed {
         reason,
@@ -3437,7 +3687,9 @@ fn arm_on_elapse(
         if let Some(queued) = queued {
             stream.emit(EventKind::MergeQueued, queued);
         }
-        if let MergeOutcome::Merged(sha) = host.merge(change, MergePolicy::ChangeAuto)? {
+        if let MergeOutcome::Merged(sha) =
+            merge_at(host, change, pushed, MergePolicy::ChangeAuto, cancellation)?
+        {
             return Ok(WatchEnded::Landed(sha));
         }
     }
@@ -4824,8 +5076,13 @@ fn await_the_merge(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<Wat
     let declared = watcher.declared();
     loop {
         if !watcher.armed {
-            let armed =
-                merge_or_find_merged(watcher.host, watcher.change, MergePolicy::ChangeAuto)?;
+            let armed = merge_or_find_merged(
+                watcher.host,
+                watcher.change,
+                watcher.pushed,
+                MergePolicy::ChangeAuto,
+                watcher.cancellation,
+            )?;
             watcher.armed = true;
             if let MergeOutcome::Merged(sha) = armed {
                 return Ok(WatchEnded::Landed(sha));
@@ -5294,8 +5551,12 @@ pub fn compose_message(subject: &str, trailers: &[String]) -> String {
 /// Read from the branch's own commits past what it lands on, which after the sync is
 /// exactly the set the squash folds into one; see [`closing`](crate::closing) for why
 /// these lines, and only these, outlive the squash.
-fn closing_references(context: &Context<'_>, compared: &str) -> Result<Vec<Closing>> {
-    let commits = git::log_messages(&context.repo, compared, &context.branch)?;
+fn closing_references(
+    context: &Context<'_>,
+    compared: &str,
+    history: &str,
+) -> Result<Vec<Closing>> {
+    let commits = git::log_messages(&context.repo, compared, history)?;
     Ok(crate::closing::references(
         commits.iter().map(|commit| commit.message.as_str()),
     ))

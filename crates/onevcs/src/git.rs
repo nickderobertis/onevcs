@@ -1692,6 +1692,12 @@ pub fn refs_reach(cwd: &Path, commit: &str) -> bool {
     .is_some_and(|out| out.trimmed() == "0")
 }
 
+/// The commit `reference` names now, as an immutable id: what a verb pins before it
+/// screens and pushes, so nothing downstream can be handed a branch name in its place.
+pub fn pinned_commit(cwd: &Path, reference: &str) -> Option<ObjectId> {
+    tip(cwd, reference).as_deref().and_then(ObjectId::parse)
+}
+
 /// A ref's commit SHA, or `None` when the repository does not have it.
 pub fn tip(cwd: &Path, reference: &str) -> Option<String> {
     if let Some(tip) = crate::native_refs::tip(cwd, reference) {
@@ -5517,7 +5523,12 @@ pub fn push_replacing(
     env: &[(String, String)],
     stop: &dyn Fn() -> bool,
 ) -> Result<Pushing> {
-    let lease = replacing.map(|seen| format!("--force-with-lease={branch}:{seen}"));
+    // The lease is on the ref the push writes: a refspec naming an exact commit as its
+    // source (`<commit>:refs/heads/<branch>`) leases its destination, never the commit.
+    let leased = branch
+        .split_once(':')
+        .map_or(branch, |(_, destination)| destination);
+    let lease = replacing.map(|seen| format!("--force-with-lease={leased}:{seen}"));
     let mut args = vec!["push", "--porcelain", remote, branch];
     if let Some(lease) = lease.as_deref() {
         args.insert(1, lease);
@@ -5560,14 +5571,25 @@ pub fn push_replacing(
 /// stack base lands nothing either, and merges only branches each verified on its
 /// own change request — so this is still the one push that skips the hook, reached
 /// by the two verbs that put a branch on its origin without publishing it.
-pub fn push_preserving(cwd: &Path, branch: &str, remote: &str) -> Result<Pushed> {
+///
+/// What it pushes is `commit`, never the branch's name: a branch is a reference anybody
+/// may move between the read its caller screened and this push, and naming it here
+/// would upload whatever it had come to point at by then. The caller resolves the
+/// commit once, holds exactly that commit to the public boundary, and reports exactly
+/// that commit — so the three can never name different content.
+pub fn push_preserving(
+    cwd: &Path,
+    commit: &ObjectId,
+    branch: &str,
+    remote: &str,
+) -> Result<Pushed> {
     pushed(
         &[
             "push",
             "--porcelain",
             "--no-verify",
             remote,
-            &format!("refs/heads/{branch}:refs/heads/{branch}"),
+            &format!("{}:refs/heads/{branch}", commit.as_str()),
         ],
         cwd,
         &[],
@@ -5842,6 +5864,12 @@ impl ObjectId {
     /// The id as git spells it.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl std::fmt::Display for ObjectId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 

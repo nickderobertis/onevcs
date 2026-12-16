@@ -319,6 +319,15 @@ mod provisioning;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod preserve;
+// Unix only: a shell shim for `git` that commits onto a branch as a verb's own push
+// starts, then runs the real git. Its own header carries the reason in full.
+#[cfg(unix)]
+mod racing;
+// Unix only: it drives the substituted `gh`, a POSIX shell script. Its own header carries
+// the reason in full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod reconciliation;
 // Unix only: it drives real bare origins, real clones, real merges and real `git
 // push`es, real `pre-push` hooks, and the same substituted `gh` as `host.rs` to assert
 // that a stack base opens no change request. Its own header carries the reason in full.

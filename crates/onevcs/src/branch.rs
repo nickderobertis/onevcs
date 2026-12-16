@@ -526,6 +526,7 @@ impl Landing {
             &self.clone,
             &self.compared_change_base,
             &self.branch,
+            &self.branch,
             title.map(|title| &**title),
             &self.trailers,
         )
