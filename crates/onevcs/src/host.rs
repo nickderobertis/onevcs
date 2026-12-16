@@ -136,6 +136,11 @@ pub trait RemoteHost {
     fn check_log(&self, cr: &ChangeRequest, check: &Check) -> Result<ArtifactId>;
 
     /// Merge a change request under a policy.
+    ///
+    /// The merge is of [`head_sha`](ChangeRequest::head_sha) and of no other head: an
+    /// implementation whose host can make the merge conditional on the head asks it
+    /// to, so a branch moved on the host after it was read is refused rather than
+    /// merged with commits its caller never saw.
     fn merge(&self, cr: &ChangeRequest, policy: MergePolicy) -> Result<MergeOutcome>;
 
     /// The commit a change request reached its base at, or `None` while the host
@@ -2444,8 +2449,19 @@ impl RemoteHost for GitHub {
             MergePolicy::LocalDirect | MergePolicy::ChangeOpen => Ok(MergeOutcome::Open),
             MergePolicy::ChangeAuto => {
                 addressable(&cr.id.0, "change request id")?;
+                addressable(&cr.head_sha.0, "change request head")?;
+                // Conditional on the head: the host merges `head_sha` or nothing, so a
+                // branch moved on the host since it was read is refused, not merged.
                 gh::invoke(&[
-                    "pr", "merge", &cr.id.0, "--repo", &self.repo, "--squash", "--auto",
+                    "pr",
+                    "merge",
+                    &cr.id.0,
+                    "--repo",
+                    &self.repo,
+                    "--squash",
+                    "--auto",
+                    "--match-head-commit",
+                    &cr.head_sha.0,
                 ])?;
                 let view = self.merge_view(cr, MERGE_FIELDS)?;
                 Ok(match merged_sha(&view, cr)? {
@@ -2455,7 +2471,17 @@ impl RemoteHost for GitHub {
             }
             MergePolicy::ChangeDirect => {
                 addressable(&cr.id.0, "change request id")?;
-                gh::invoke(&["pr", "merge", &cr.id.0, "--repo", &self.repo, "--squash"])?;
+                addressable(&cr.head_sha.0, "change request head")?;
+                gh::invoke(&[
+                    "pr",
+                    "merge",
+                    &cr.id.0,
+                    "--repo",
+                    &self.repo,
+                    "--squash",
+                    "--match-head-commit",
+                    &cr.head_sha.0,
+                ])?;
                 let view = self.merge_view(cr, MERGE_FIELDS)?;
                 match merged_sha(&view, cr)? {
                     Some(sha) => Ok(MergeOutcome::Merged(sha)),

@@ -254,14 +254,16 @@ pub fn run(registry: &Registry, request: &PreserveRequest) -> Result<Preserved> 
         &crate::boundary::screen::Outgoing {
             repo: &from,
             base: git::tip(&from, &compared).map(|_| compared.as_str()),
-            tip: &reference,
+            // The commit read above, never the branch's name: the branch may move while
+            // this screens, and what reaches the origin is this commit and no other.
+            tip: &commit,
             branch: Some(branch),
             title: None,
             body: None,
         },
         &request.term_scope,
     )?;
-    let pushed = git::push_preserving(&from, branch, ORIGIN)?;
+    let pushed = git::push_preserving(&from, &commit, branch, ORIGIN)?;
     if !pushed.accepted() {
         return Err(refused(&resolution, branch, &remote, &pushed));
     }

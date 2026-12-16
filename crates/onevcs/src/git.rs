@@ -5517,7 +5517,10 @@ pub fn push_replacing(
     env: &[(String, String)],
     stop: &dyn Fn() -> bool,
 ) -> Result<Pushing> {
-    let lease = replacing.map(|seen| format!("--force-with-lease={branch}:{seen}"));
+    // The lease is on the ref the push writes: a refspec naming an exact commit as its
+    // source (`<commit>:refs/heads/<branch>`) leases its destination, never the commit.
+    let leased = branch.split_once(':').map_or(branch, |(_, destination)| destination);
+    let lease = replacing.map(|seen| format!("--force-with-lease={leased}:{seen}"));
     let mut args = vec!["push", "--porcelain", remote, branch];
     if let Some(lease) = lease.as_deref() {
         args.insert(1, lease);
@@ -5560,14 +5563,20 @@ pub fn push_replacing(
 /// stack base lands nothing either, and merges only branches each verified on its
 /// own change request — so this is still the one push that skips the hook, reached
 /// by the two verbs that put a branch on its origin without publishing it.
-pub fn push_preserving(cwd: &Path, branch: &str, remote: &str) -> Result<Pushed> {
+///
+/// What it pushes is `commit`, never the branch's name: a branch is a reference anybody
+/// may move between the read its caller screened and this push, and naming it here
+/// would upload whatever it had come to point at by then. The caller resolves the
+/// commit once, holds exactly that commit to the public boundary, and reports exactly
+/// that commit — so the three can never name different content.
+pub fn push_preserving(cwd: &Path, commit: &str, branch: &str, remote: &str) -> Result<Pushed> {
     pushed(
         &[
             "push",
             "--porcelain",
             "--no-verify",
             remote,
-            &format!("refs/heads/{branch}:refs/heads/{branch}"),
+            &format!("{commit}:refs/heads/{branch}"),
         ],
         cwd,
         &[],

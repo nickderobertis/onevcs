@@ -595,7 +595,14 @@ fn push(
     request: &StackBaseRequest,
 ) -> Result<()> {
     let branch = request.branch.as_str();
-    let reference = format!("refs/heads/{branch}");
+    // One commit, resolved once: what is screened below is exactly what is pushed, so a
+    // branch moved in between cannot upload content nothing held to the boundary.
+    let reference = git::tip(clone, &format!("refs/heads/{branch}")).ok_or_else(|| {
+        crate::error::invalid(format!(
+            "stack base {branch:?} resolves to no commit in {}, so there is nothing to push",
+            clone.display()
+        ))
+    })?;
     let compared = format!("{ORIGIN}/{}", request.root);
     crate::boundary::evidence::guard_publication(
         providers.hosting,
@@ -610,7 +617,7 @@ fn push(
         },
         &TermScope::default(),
     )?;
-    let pushed = git::push_preserving(clone, branch, ORIGIN)?;
+    let pushed = git::push_preserving(clone, &reference, branch, ORIGIN)?;
     if pushed.accepted() {
         return Ok(());
     }
