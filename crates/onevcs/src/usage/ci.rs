@@ -33,7 +33,7 @@ const CLOCK_MARGIN: time::Duration = time::Duration::minutes(5);
 
 /// The most one artifact may unpack to. The busiest job sized for records a few thousand
 /// calls of at most 4 KiB.
-const UNPACKED_LIMIT: u64 = 256 * 1024 * 1024;
+const UNPACKED_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// The hours a report asks CI about, in epoch seconds, `end` excluded.
 #[derive(Debug, Clone, Copy)]
@@ -316,7 +316,10 @@ impl List<'_> {
     fn kept(&self) -> Option<Listing> {
         let text = std::fs::read_to_string(self.path()).ok()?;
         let listing: Listing = serde_json::from_str(&text).ok()?;
-        (listing.schema_version == SCHEMA_VERSION).then_some(listing)
+        let coherent = listing.schema_version == SCHEMA_VERSION
+            && listing.complete_from <= listing.listed_at
+            && listing.next_page.is_none_or(|page| page > 1);
+        coherent.then_some(listing)
     }
 
     fn reaches_back(&self, complete_from: Moment) -> bool {

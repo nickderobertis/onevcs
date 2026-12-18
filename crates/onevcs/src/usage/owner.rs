@@ -53,28 +53,53 @@ fn is_personal(token_type: &str) -> bool {
     matches!(token_type, "classic-pat" | "fine-grained-pat" | "oauth")
 }
 
+/// An account as GitHub names one. Two tokens are joined by its `id`, so one that could
+/// not be GitHub's is refused wherever it is read, from a response or from the store.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "NamedAccount")]
 pub(super) struct Account {
-    pub id: u64,
-    pub login: String,
+    id: u64,
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct NamedAccount {
+    id: u64,
+    login: String,
+}
+
+impl TryFrom<NamedAccount> for Account {
+    type Error = &'static str;
+
+    fn try_from(named: NamedAccount) -> Result<Self, Self::Error> {
+        let NamedAccount { id, login } = named;
+        let is_login = !login.is_empty() && login.bytes().all(|byte| byte.is_ascii_graphic());
+        if id > 0 && is_login {
+            Ok(Self { id, login })
+        } else {
+            Err("an account needs a positive id and a login")
+        }
+    }
 }
 
 /// One `owners/` file, as it is stored.
 #[derive(Debug, Serialize, Deserialize)]
 struct OwnerFile {
     schema_version: u32,
+    #[serde(flatten)]
     state: State,
-    account: Option<Account>,
     attempts: u8,
     last_attempt_at: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// What asking came to. `account` is null but where one is known, which is what a unit
+/// reads and writes as.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
 enum State {
-    Known,
-    None,
-    Pending,
+    Known { account: Account },
+    None { account: () },
+    Pending { account: () },
 }
 
 /// What is known of one token's account.
@@ -129,30 +154,27 @@ fn standing(root: &Path, fingerprint: &str) -> Result<Standing, String> {
     }
     let last = OffsetDateTime::parse(&file.last_attempt_at, &Rfc3339)
         .map_err(|e| unusable(e.to_string()))?;
-    match (file.state, file.account) {
-        (State::Known, Some(account)) => Ok(Standing::Known(account)),
-        (State::None, None) => Ok(Standing::Closed),
-        (State::Pending, None) if file.attempts >= ATTEMPTS => Ok(Standing::Closed),
-        (State::Pending, None) => Ok(Standing::Pending {
+    Ok(match file.state {
+        State::Known { account } => Standing::Known(account),
+        State::None { .. } => Standing::Closed,
+        State::Pending { .. } if file.attempts >= ATTEMPTS => Standing::Closed,
+        State::Pending { .. } => Standing::Pending {
             attempts: file.attempts,
             last,
-        }),
-        (State::Known, None) => Err(unusable("known with no account".to_owned())),
-        (_, Some(_)) => Err(unusable("an account it does not know".to_owned())),
-    }
+        },
+    })
 }
 
 fn store(
     root: &Path,
     fingerprint: &str,
-    (state, account): (State, Option<Account>),
+    state: State,
     attempts: u8,
     at: OffsetDateTime,
 ) -> crate::Result<()> {
     let file = OwnerFile {
         schema_version: SCHEMA_VERSION,
         state,
-        account,
         attempts,
         last_attempt_at: ids::stamp(at),
     };
@@ -274,16 +296,22 @@ fn look_up_one(
         return Ok(());
     };
     let attempts = sent + 1;
-    store(root, fingerprint, (State::Pending, None), attempts, now)?;
+    store(
+        root,
+        fingerprint,
+        State::Pending { account: () },
+        attempts,
+        now,
+    )?;
     let learned = match requests.get(Purpose::Account, "user", Some(token)) {
         Reply::Answered(response) if response.status == Some(200) => {
             match serde_json::from_str::<Account>(&response.body) {
-                Ok(account) => (State::Known, Some(account)),
+                Ok(account) => State::Known { account },
                 // A success naming no account is no answer this build can keep.
                 Err(_) => return Ok(()),
             }
         }
-        Reply::Answered(_) => (State::None, None),
+        Reply::Answered(_) => State::None { account: () },
         Reply::Unanswered(_) => return Ok(()),
         Reply::NotStarted(_) => return put_back(root, fingerprint, &before),
     };
@@ -293,9 +321,13 @@ fn look_up_one(
 /// Undoes the attempt written for a request that never left: it cost GitHub nothing.
 fn put_back(root: &Path, fingerprint: &str, before: &Standing) -> crate::Result<()> {
     match before {
-        Standing::Pending { attempts, last } => {
-            store(root, fingerprint, (State::Pending, None), *attempts, *last)
-        }
+        Standing::Pending { attempts, last } => store(
+            root,
+            fingerprint,
+            State::Pending { account: () },
+            *attempts,
+            *last,
+        ),
         _ => {
             let path = file_of(root, fingerprint);
             std::fs::remove_file(&path).map_err(crate::error::at("remove", &path))

@@ -124,8 +124,8 @@ pub(super) fn answer(
     for window in &mut windows {
         if window.sections.is_empty() && window.other_windows.is_empty() {
             window.nothing_recorded = Some(NothingRecorded {
-                total: None,
-                remainder: None,
+                total: (),
+                remainder: (),
                 because: nothing_recorded(ci.is_some()),
             });
         }

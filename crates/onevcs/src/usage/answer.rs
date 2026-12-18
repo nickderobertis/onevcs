@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use onevcs_usage::{Outcome, RateLimitKind, Record};
+use onevcs_usage::{CostUnit, Outcome, RateLimitKind, Record};
 use serde::Serialize;
 
 use super::ci::CiSources;
@@ -59,8 +59,9 @@ pub(super) struct WindowAnswer {
 /// The answer for a window no record falls in: no reading, so no figure.
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct NothingRecorded {
-    pub total: Option<u32>,
-    pub remainder: Option<u64>,
+    /// Null, as `remainder` is: what is not known is said to be, never left out.
+    pub total: (),
+    pub remainder: (),
     pub because: String,
 }
 
@@ -95,14 +96,13 @@ pub(super) struct Section {
     /// Every token whose calls or readings the section holds.
     pub tokens: Vec<Token>,
     pub resource: String,
-    pub unit: &'static str,
+    pub unit: CostUnit,
     pub from: String,
     pub reset: Option<i64>,
     pub exhausted_at: Option<String>,
-    pub total: Option<Total>,
-    pub total_unknown_because: Option<String>,
+    #[serde(flatten)]
+    pub figures: Figures,
     pub recorded_spend: Amount,
-    pub remainder: Option<RemainderAnswer>,
     pub may_be_one_account_with: Vec<OwnerName>,
     /// What `GET /rate_limit` said beside the window, which sets nothing.
     pub rate_limit_endpoint: Option<EndpointReading>,
@@ -110,6 +110,33 @@ pub(super) struct Section {
     pub fields_truncated: usize,
     pub answered: Split,
     pub after_exhaustion: AfterExhaustion,
+}
+
+/// A total and the remainder it leaves, or why there is neither. Each form writes all
+/// three keys, the ones it has nothing for as null.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub(super) enum Figures {
+    Known {
+        total: Total,
+        total_unknown_because: (),
+        remainder: RemainderAnswer,
+    },
+    Unknown {
+        total: (),
+        total_unknown_because: &'static str,
+        remainder: (),
+    },
+}
+
+impl Figures {
+    fn unknown(because: &'static str) -> Self {
+        Self::Unknown {
+            total: (),
+            total_unknown_because: because,
+            remainder: (),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -206,7 +233,6 @@ impl<'a> Sections<'_, 'a> {
 
     pub fn window(&self, window: &Window<'a>) -> Section {
         let others = window::may_share(window, &self.ledger.windows);
-        let total = window.highest().map(|highest| total(window, highest));
         let mut section = self.unread(&window.owner, &window.resource, &window.calls, {
             let (starts, last) = (window.resets.starts(), window.resets.last);
             (starts, last + SAME_RESET)
@@ -218,17 +244,22 @@ impl<'a> Sections<'_, 'a> {
         section.tokens.dedup();
         section.reset = Some(window.resets.last);
         section.exhausted_at = window.exhausted_at().map(ids::stamp);
-        section.remainder = window::remainder(window, &others).map(|remainder| RemainderAnswer {
-            low: remainder.low,
-            high: remainder.high,
-            at_most: remainder.at_most,
-            is: NOT_READ_HERE,
-        });
+        section.figures = match (window.highest(), window::remainder(window, &others)) {
+            (Some(highest), Some(remainder)) => Figures::Known {
+                total: total(window, highest),
+                total_unknown_because: (),
+                remainder: RemainderAnswer {
+                    low: remainder.low,
+                    high: remainder.high,
+                    at_most: remainder.at_most,
+                    is: NOT_READ_HERE,
+                },
+            },
+            _ => Figures::unknown(
+                "every reading in it may belong to another request of the same burst",
+            ),
+        };
         section.may_be_one_account_with = others.iter().map(|o| self.name(&o.owner)).collect();
-        section.total_unknown_because = total.is_none().then(|| {
-            "every reading in it may belong to another request of the same burst".to_owned()
-        });
-        section.total = total;
         section
     }
 
@@ -287,22 +318,20 @@ impl<'a> Sections<'_, 'a> {
             tokens: tokens.into_iter().collect(),
             resource: resource.to_owned(),
             unit: if resource == "graphql" {
-                "points"
+                CostUnit::Points
             } else {
-                "requests"
+                CostUnit::Requests
             },
             from: ids::stamp(super::at_epoch(span.0)),
             reset: None,
             exhausted_at: None,
-            total: None,
-            total_unknown_because: Some(
-                "none of its recorded calls carried a charged rate-limit reading".to_owned(),
+            figures: Figures::unknown(
+                "none of its recorded calls carried a charged rate-limit reading",
             ),
             recorded_spend: Amount {
                 amount: spend.amount,
                 at_least: spend.at_least,
             },
-            remainder: None,
             may_be_one_account_with: Vec::new(),
             rate_limit_endpoint: self.endpoint(owner, resource, span),
             labels_truncated: calls.iter().filter(|call| call.labels_truncated).count(),

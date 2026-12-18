@@ -1,6 +1,10 @@
 //! What the usage-report journeys run against: a store written by the real `record()`, CI
 //! artifacts built from one, and the GitHub those artifacts are listed and downloaded from.
 
+// llmlint: ignore-file[e2e_not_mocked] the one program this stands in for is `gh`, at the
+// seam the contract names for it, because the gate these journeys run in is offline and
+// holds no credential. `usage_store.rs` says in full what stays real.
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -279,6 +283,11 @@ impl Artifact {
         }
     }
 
+    /// A well-formed job artifact name over `span`, whose archive a journey supplies.
+    pub fn job_name(run: &str, span: (i64, i64)) -> String {
+        format!("github-usage-{}-{}-{run}-1-build", span.0, span.1)
+    }
+
     pub fn holding(mut self, archive: &[u8]) -> Self {
         self.archive = Some(archive.to_vec());
         self
@@ -301,6 +310,16 @@ impl Artifact {
         listed["expires_at"] = github_stamp(self.expires).into();
         listed
     }
+}
+
+/// An archive of one entry.
+pub fn archive(name: &str, contents: &[u8]) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    archive
+        .start_file(name, zip::write::SimpleFileOptions::default())
+        .expect("an entry");
+    archive.write_all(contents).expect("the entry's bytes");
+    archive.finish().expect("an archive").into_inner()
 }
 
 fn zipped(store: &Path) -> Vec<u8> {
@@ -435,6 +454,9 @@ impl Desk {
     }
 
     /// Records `login` as the account `token` belongs to, as an earlier lookup left it.
+    // llmlint: ignore[tests_mirror_real_usage] the file is the stored shape the contract
+    // fixes, which `a_token_s_account_is_asked_once_…` holds the binary to writing. Each
+    // other journey would otherwise spend lookups that its own count of requests is about.
     pub fn knows(&self, token: Token, id: u64, login: &str) {
         self.owner_file(
             token,
@@ -537,6 +559,11 @@ impl Desk {
                 }
             }
         }
+    }
+
+    /// GitHub answers `request` with a body of this text.
+    pub fn answers(&self, request: &str, body: &str) {
+        self.answer(&self.route(request), 200, "", body);
     }
 
     /// GitHub refuses `request` with `status`.

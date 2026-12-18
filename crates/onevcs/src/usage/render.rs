@@ -5,7 +5,8 @@ use std::fmt::{self, Formatter};
 use serde::Serialize;
 
 use super::answer::{
-    Amount, EndpointReading, OtherWindow, OwnerName, Report, Section, Sources, Token, WindowAnswer,
+    Amount, EndpointReading, Figures, OtherWindow, OwnerName, RemainderAnswer, Report, Section,
+    Sources, Token, Total, WindowAnswer,
 };
 use super::group::{JobInstance, Row, Split, Tally, Value};
 use super::requests::REQUEST_CEILING;
@@ -207,7 +208,7 @@ fn owner(f: &mut Formatter<'_>, section: &Section, machine: &str) -> fmt::Result
     if matches!(section.owner, OwnerName::Account { .. }) {
         line(f, "tokens", &token_list(&section.tokens))?;
     }
-    let unit = section.unit;
+    let unit = word(&section.unit);
     let mut resource = format!("{}, counted in {unit}", section.resource);
     if let Some(reset) = section.reset {
         resource.push_str(&format!(", {} to its reset at {reset}", section.from));
@@ -216,7 +217,13 @@ fn owner(f: &mut Formatter<'_>, section: &Section, machine: &str) -> fmt::Result
     if let Some(at) = &section.exhausted_at {
         line(f, "exhausted", at)?;
     }
-    total(f, section)?;
+    match &section.figures {
+        Figures::Known { total: of, .. } => total(f, of)?,
+        Figures::Unknown {
+            total_unknown_because: because,
+            ..
+        } => line(f, "total", &format!("unknown: {because}"))?,
+    }
     let Amount {
         amount: of,
         at_least,
@@ -227,7 +234,14 @@ fn owner(f: &mut Formatter<'_>, section: &Section, machine: &str) -> fmt::Result
         calls(section.answered.tally.calls)
     );
     line(f, "recorded spend", &spent)?;
-    remainder(f, section)?;
+    match &section.figures {
+        Figures::Known { remainder: of, .. } => {
+            remainder(f, of, &section.may_be_one_account_with)?;
+        }
+        Figures::Unknown { .. } => {
+            line(f, "remainder", "unknown: there is no total to take it from")?
+        }
+    }
     if let Some(reading) = &section.rate_limit_endpoint {
         line(f, reading.label, &endpoint(reading))?;
     }
@@ -290,11 +304,7 @@ fn is_default(split: &Split) -> bool {
         .eq(&Dimension::DEFAULTS)
 }
 
-fn total(f: &mut Formatter<'_>, section: &Section) -> fmt::Result {
-    let Some(total) = &section.total else {
-        let because = section.total_unknown_because.as_deref().unwrap_or_default();
-        return line(f, "total", &format!("unknown: {because}"));
-    };
+fn total(f: &mut Formatter<'_>, total: &Total) -> fmt::Result {
     let uncertain = if total.uncertain { ", uncertain" } else { "" };
     let text = format!(
         "{} of {} used, read {}{uncertain}",
@@ -319,10 +329,11 @@ fn total(f: &mut Formatter<'_>, section: &Section) -> fmt::Result {
     Ok(())
 }
 
-fn remainder(f: &mut Formatter<'_>, section: &Section) -> fmt::Result {
-    let Some(remainder) = &section.remainder else {
-        return line(f, "remainder", "unknown: there is no total to take it from");
-    };
+fn remainder(
+    f: &mut Formatter<'_>,
+    remainder: &RemainderAnswer,
+    may_share: &[OwnerName],
+) -> fmt::Result {
     let bound = if remainder.at_most { "at most " } else { "" };
     let figure = if remainder.low == remainder.high {
         count(remainder.high)
@@ -331,9 +342,9 @@ fn remainder(f: &mut Formatter<'_>, section: &Section) -> fmt::Result {
     };
     line(f, "remainder", &format!("{bound}{figure}"))?;
     line(f, "", remainder.is)?;
-    if !section.may_be_one_account_with.is_empty() {
+    if !may_share.is_empty() {
         line(f, "", "may be one account with:")?;
-        for other in &section.may_be_one_account_with {
+        for other in may_share {
             line(f, "", &format!("  {}", owner_name(other)))?;
         }
     }
@@ -381,12 +392,12 @@ fn cell(dimension: &Dimension, value: &Value, machine: &str) -> String {
 
 /// A row's figures: its calls, its share of them, and its spend where a call is not simply
 /// one unit.
-struct Figures {
+struct Columns {
     of: usize,
     with_spend: bool,
 }
 
-impl Figures {
+impl Columns {
     fn new(of: usize, rows: &[&Tally]) -> Self {
         let plain = |tally: &&&Tally| !tally.spend_at_least && tally.spend == tally.calls as u64;
         Self {
@@ -421,7 +432,7 @@ fn dimension_table(
     machine: &str,
 ) -> fmt::Result {
     let tallies: Vec<&Tally> = rows.iter().map(|row| &row.tally).collect();
-    let figures = Figures::new(tallies.iter().map(|tally| tally.calls).sum(), &tallies);
+    let figures = Columns::new(tallies.iter().map(|tally| tally.calls).sum(), &tallies);
     let head = match dimension {
         Dimension::ManagerSession => "MANAGER SESSION / ITS RUNS".to_owned(),
         Dimension::Ci => "CI JOB".to_owned(),
@@ -450,7 +461,7 @@ fn dimension_table(
 fn grouped(f: &mut Formatter<'_>, split: &Split, machine: &str) -> fmt::Result {
     let dimensions: Vec<&Dimension> = split.tables.iter().map(|table| &table.dimension).collect();
     let tallies: Vec<&Tally> = split.groups.iter().map(|group| &group.tally).collect();
-    let figures = Figures::new(split.tally.calls, &tallies);
+    let figures = Columns::new(split.tally.calls, &tallies);
     let heads = dimensions
         .iter()
         .map(|dimension| dimension.to_string().to_uppercase())

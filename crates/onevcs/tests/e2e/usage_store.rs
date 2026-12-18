@@ -18,8 +18,8 @@ mod host;
 mod reading;
 
 use host::{
-    by, call, calls, climbing, core, graphql, job, keep, now, pat, rate_limited, read_json,
-    reading as limit, refused, stamp, token, tree, Artifact, Desk, HOUR, MACHINE,
+    archive, by, call, calls, climbing, core, graphql, job, keep, now, pat, rate_limited,
+    read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk, HOUR, MACHINE,
 };
 use reading::{
     account, account_of, agree, credential, figures, fingerprints, groups, is_credential, list,
@@ -666,18 +666,11 @@ fn ci_fetch_names_what_github_would_not_give_and_answers_without_it() {
     let reset = now() - 5 * HOUR;
     let span = (reset - 3000, reset - 300);
     desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
-    let name = |run: &str| format!("github-usage-{}-{}-{run}-1-build", span.0, span.1);
+    let name = |run: &str| Artifact::job_name(run, span);
     let created = reset - 200;
     // An archive whose entries climb out of the cache, one that is no archive, one GitHub
     // refuses, and one whose name says nothing of when its calls were made.
-    let climbing_out = {
-        let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-        let options = zip::write::SimpleFileOptions::default();
-        archive
-            .start_file("records/../../../../escaped.jsonl", options)
-            .expect("an entry");
-        archive.finish().expect("an archive").into_inner()
-    };
+    let climbing_out = archive("records/../../../../escaped.jsonl", b"");
     desk.lists(
         "acme/alpha",
         &[vec![
@@ -961,6 +954,8 @@ fn an_account_lookup_is_tried_three_times_at_most_and_an_hour_apart() {
         let report = desk.json(&asked);
         (lookups(&desk), report)
     };
+    // llmlint: ignore[tests_mirror_real_usage] the rule is an hour long and the binary has
+    // no clock to hand it, so the one thing changed is when the attempt it wrote was made.
     let hours_ago = |who: host::Token, hours: i64| {
         let mut held = desk.owner(who);
         held["last_attempt_at"] = stamp(now() - hours * HOUR).into();
@@ -1468,4 +1463,240 @@ fn the_json_report_carries_every_field_the_contract_spells() {
     let spelled = reading::shape(&crate::support::documented_usage_report());
     let missing: Vec<&String> = spelled.difference(&carried).collect();
     assert!(missing.is_empty(), "{missing:#?}");
+}
+
+#[test]
+fn a_window_with_no_reading_to_trust_gives_its_calls_and_no_total() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 6 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let ambiguous = |_: usize, record: &mut Record| record.ambiguous = true;
+    desk.keep(&climbing(mine, 5, span, &core(400, reset), ambiguous));
+    // Refusals no writer could say the limit of.
+    desk.keep(&calls(mine, 3, span, |_, record| {
+        rate_limited(record, RateLimitKind::Primary);
+        record.rate_limit_kind = None;
+    }));
+    let window_arg = reset.to_string();
+    let args = ["--window", &window_arg, "--by", "tool"];
+    let report = desk.report(&args);
+    let section = credential(window(&report), mine);
+    assert_eq!(section["total"], Value::Null);
+    assert_eq!(section["remainder"], Value::Null);
+    let because = section["total_unknown_because"].as_str().expect("why");
+    assert!(
+        because.contains("another request of the same burst"),
+        "{because}"
+    );
+    assert_eq!(section["recorded_spend"]["amount"], 5);
+    assert_eq!(section["exhausted_at"], Value::Null);
+    let after = &section["after_exhaustion"];
+    assert_eq!(after["calls"], 3);
+    assert_eq!(rows(&after["unspecified"], "tool"), [row("onevcs", 3)]);
+    let human = desk.human(&args);
+    assert!(
+        human.contains("Refused for a rate limit, limit not named: 3"),
+        "{human}"
+    );
+}
+
+#[test]
+fn a_range_lists_the_calls_made_outside_every_window_it_holds() {
+    let desk = Desk::new();
+    let (mine, other) = (pat("mine"), pat("other"));
+    let reset = now() - 9 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(400, reset), |_, _| {}));
+    // Two hours on, calls nothing read a limit off.
+    let later = (reset + 2 * HOUR, reset + 2 * HOUR + 600);
+    desk.keep(&calls(other, 4, later, |_, record| refused(record)));
+
+    let both = format!("{}..{}", reset - 1800, reset + 3 * HOUR);
+    let report = desk.report(&["--window", &both]);
+    let windows = list(&report["windows"]);
+    assert_eq!(windows.len(), 2);
+    assert_eq!(figures(credential(&windows[0], mine)), exact(400, 10, 390));
+    assert_eq!(list(&windows[0]["sections"]).len(), 1);
+    assert_eq!(windows[1]["reset"], Value::Null);
+    let outside = credential(&windows[1], other);
+    assert_eq!(outside["answered"]["calls"], 4);
+    assert_eq!(outside["total"], Value::Null);
+
+    let alone = format!("{}..{}", reset + HOUR, reset + 3 * HOUR);
+    let report = desk.report(&["--window", &alone]);
+    let section = credential(window(&report), other);
+    assert_eq!(section["answered"], outside["answered"]);
+    assert_eq!(list(&window(&report)["sections"]).len(), 1);
+}
+
+#[test]
+fn ci_fetch_replaces_what_it_kept_and_can_no_longer_read() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 5 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.knows(mine, 1, "dana");
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    let ci = job("acme/alpha", "build", "1");
+    let its = climbing(mine, 5, span, &core(400, reset), |_, _| {});
+    let held = Artifact::of(1, &ci, its, reset - 200);
+    desk.lists("acme/alpha", &[vec![held]]);
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha"];
+    let whole = |report: &Value| {
+        assert_eq!(
+            figures(account(window(report), "dana")),
+            exact(500, 15, 485)
+        );
+    };
+    whole(&desk.json(&asked));
+    desk.served();
+
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    let listing = cache.join("listing.json");
+    let kept = read_json(&listing);
+    let changed = |key: &str, value: Value| {
+        let mut changed = kept.clone();
+        changed[key] = value;
+        changed.to_string()
+    };
+    for unreadable in [
+        "{".to_owned(),
+        changed("schema_version", 2.into()),
+        changed("next_page", 0.into()),
+        changed("complete_from", stamp(now() + 24 * HOUR).into()),
+    ] {
+        std::fs::write(&listing, &unreadable).expect("a damaged listing");
+        whole(&desk.json(&asked));
+        assert_eq!(desk.served(), [page("acme/alpha", 1)], "{unreadable}");
+        let mut again = read_json(&listing);
+        again["listed_at"] = kept["listed_at"].clone();
+        assert_eq!(again, kept, "kept whole again");
+    }
+
+    // An entry without its `artifact.json` was never finished, whatever records it holds.
+    let entry = cache.join("1");
+    for damage in [None, Some(r#"{"schema_version": 2}"#)] {
+        let says = entry.join("artifact.json");
+        match damage {
+            None => std::fs::remove_file(&says).expect("an unfinished entry"),
+            Some(text) => std::fs::write(&says, text).expect("another build's entry"),
+        }
+        std::fs::write(entry.join("records/left-behind"), "").expect("a leftover");
+        whole(&desk.json(&asked));
+        assert_eq!(desk.served(), [zip_of("acme/alpha", 1)]);
+        assert_eq!(read_json(&says)["schema_version"], 1);
+        assert!(!entry.join("records/left-behind").exists());
+    }
+
+    // A listing that cannot be written down still answers, and says so.
+    std::fs::remove_file(&listing).expect("the listing goes");
+    std::fs::create_dir_all(listing.join("in-the-way")).expect("a directory in its place");
+    let report = desk.json(&asked);
+    whole(&report);
+    let because = &report["sources"]["ci"]["not_listed"][0]["because"];
+    let because = because.as_str().expect("why");
+    assert!(because.contains("could not be kept"), "{because}");
+
+    // And a cache that cannot be opened costs its repository alone.
+    std::fs::write(desk.store().join("ci-cache/acme/beta"), "").expect("a file in its place");
+    desk.served();
+    let args = ["--window", &window_arg, "--ci", "acme/beta"];
+    let report = desk.json(&args);
+    assert_eq!(desk.served(), [""; 0]);
+    let unlisted = &report["sources"]["ci"]["not_listed"][0];
+    assert_eq!(unlisted["repository"], "acme/beta");
+    assert_eq!(
+        figures(account(window(&report), "dana")),
+        exact(500, 10, 490)
+    );
+}
+
+#[test]
+fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 5 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    desk.answers(&page("acme/proxy", 1), "<html>sign in</html>");
+    // 80 MiB of nothing, in a few KiB.
+    let bomb = archive("records/2026-01-01/00.jsonl", &vec![0; 80 << 20]);
+    assert!(bomb.len() < 1 << 20);
+    let name = Artifact::job_name("1", span);
+    let held = Artifact::named(1, &name, reset - 200).holding(&bomb);
+    desk.lists("acme/alpha", &[vec![held]]);
+    let window_arg = reset.to_string();
+    let args = ["--window", &window_arg, "--ci", "acme/proxy,acme/alpha"];
+    let report = desk.json(&args);
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 10, 490)
+    );
+    let ci = &report["sources"]["ci"];
+    let why = |missed: &Value| missed["because"].as_str().expect("why").to_owned();
+    let unlisted = why(&ci["not_listed"][0]);
+    assert!(unlisted.contains("not one this build reads"), "{unlisted}");
+    let undone = why(&ci["not_downloaded"][0]);
+    assert!(undone.contains("it unpacks to over"), "{undone}");
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    assert!(tree(&cache).iter().all(|file| !file.ends_with("00.jsonl")));
+}
+
+#[test]
+fn a_lookup_nothing_came_of_is_counted_only_if_it_was_sent() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    desk.set("GH_TOKEN", &mine.value());
+    let window_arg = reset.to_string();
+    let asked = ["--window", window_arg.as_str()];
+    let gh = desk.path().join("bin/gh").display().to_string();
+    let missing = desk.path().join("bin/absent").display().to_string();
+
+    desk.set("ONEVCS_GH", &missing);
+    let report = desk.json(&asked);
+    assert_eq!(report["sources"]["requests"]["sent"], 0);
+    credential(window(&report), mine);
+    assert!(!desk.owner_path(mine).exists(), "nothing was asked");
+
+    // A success that names nobody usable leaves the question open.
+    desk.set("ONEVCS_GH", &gh);
+    for body in [
+        json!({"login": "", "id": 5}),
+        json!({"login": "dana", "id": 0}),
+    ] {
+        let _ = std::fs::remove_file(desk.owner_path(mine));
+        desk.answers_user(mine, 200, &body);
+        credential(window(&desk.json(&asked)), mine);
+        assert_eq!(lookups(&desk), 1);
+        assert_eq!(desk.owner(mine)["state"], "pending");
+        assert_eq!(desk.owner(mine)["account"], Value::Null);
+        assert_eq!(desk.owner(mine)["attempts"], 1);
+    }
+
+    let mut held = desk.owner(mine);
+    held["last_attempt_at"] = stamp(now() - 2 * HOUR).into();
+    desk.owner_file(mine, &held);
+    desk.set("ONEVCS_GH", &missing);
+    desk.json(&asked);
+    assert_eq!(desk.owner(mine), held, "an attempt not sent is not one");
+    desk.set("ONEVCS_GH", &gh);
+    desk.names(mine, 1, "dana");
+    account(window(&desk.json(&asked)), "dana");
+
+    // A kept account that could be nobody's joins nothing.
+    let mut nobody_s = desk.owner(mine);
+    nobody_s["account"]["id"] = 0.into();
+    desk.owner_file(mine, &nobody_s);
+    let report = desk.json(&asked);
+    credential(window(&report), mine);
+    let said = strings(&report["statements"]).join("\n");
+    assert!(
+        said.contains("is not an account file this build reads"),
+        "{said}"
+    );
 }
