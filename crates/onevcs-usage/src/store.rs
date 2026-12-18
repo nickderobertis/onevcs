@@ -71,16 +71,13 @@ fn write_late(directory: &Path, hour: u8, line: &[u8]) -> io::Result<()> {
     let random = RandomState::new().build_hasher().finish();
     let name = format!("{hour:02}.late-{}-{random:016x}", std::process::id());
     let temporary = directory.join(format!(".{name}.tmp"));
-    let written = OpenOptions::new()
+    // One left behind by a write that failed is read by nothing and goes with its day.
+    OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(line))
-        .and_then(|()| std::fs::rename(&temporary, directory.join(format!("{name}.jsonl"))));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temporary);
-    }
-    written
+        .open(&temporary)?
+        .write_all(line)?;
+    std::fs::rename(&temporary, directory.join(format!("{name}.jsonl")))
 }
 
 /// Every record under `root` whose `at` is in `from..to` (`to` excluded), each once, hour
@@ -197,7 +194,9 @@ impl Lines {
     fn open(file: RecordFile) -> Result<Option<Self>> {
         let candidates = match file {
             // Compressed first, so a leftover plain file is never read; and again last, for
-            // an hour compacted between the first two.
+            // an hour compacted between the first two. No test arranges that instant: it is
+            // two system calls wide, and holding a reader inside it would take a mounted
+            // filesystem. Each open alone is driven by the compressed and plain journeys.
             RecordFile::Hour { directory, hour } => {
                 let compressed = directory.join(format!("{hour:02}.jsonl.gz"));
                 let plain = directory.join(format!("{hour:02}.jsonl"));
@@ -268,7 +267,11 @@ fn parse(line: &[u8]) -> std::result::Result<Record, String> {
             versioned.schema_version
         ));
     }
-    serde_json::from_slice(line).map_err(|e| e.to_string())
+    let record: Record = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+    if fit::bound_fields(&mut record.clone()) {
+        return Err("a field is longer than its bound".to_owned());
+    }
+    Ok(record)
 }
 
 impl Iterator for Lines {

@@ -14,8 +14,14 @@ use time::OffsetDateTime;
 ///
 /// Serialised as one JSON object holding exactly these keys. It never holds an
 /// argument, a query value, a body, a token or a credential.
+///
+/// A free-form field is text another program chose, so it is any string here and
+/// `record()` cuts it to its bound. The bound counts the bytes of the serialised string,
+/// escapes included and quotes excluded; a schema's `maxLength` can only count characters,
+/// so it is the looser of the two and `read()` holds a line to the bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Record {
     /// The record shape: 1.
     #[cfg_attr(test, schemars(range(min = 1, max = 1)))]
@@ -47,11 +53,14 @@ pub struct Record {
     pub route: String,
     /// The GraphQL operation name, where the request names one.
     #[cfg_attr(test, schemars(length(max = 64)))]
+    #[serde(deserialize_with = "present")]
     pub operation: Option<String>,
     /// The `owner/name` the path addresses.
     #[cfg_attr(test, schemars(length(max = 100)))]
+    #[serde(deserialize_with = "present")]
     pub repository: Option<String>,
     /// The HTTP status, where there was a response.
+    #[serde(deserialize_with = "present")]
     pub status: Option<u16>,
     /// What became of the request.
     pub outcome: Outcome,
@@ -59,20 +68,26 @@ pub struct Record {
     /// `rate_limit` and `duration_ms` may belong to another of that burst.
     pub ambiguous: bool,
     /// Which limit refused the request; null for any outcome but `rate-limited`.
+    #[serde(deserialize_with = "present")]
     pub rate_limit_kind: Option<RateLimitKind>,
     /// What the request cost.
     pub cost: Cost,
     /// The token the request used, as a fingerprint; null where none could be read.
+    #[serde(deserialize_with = "present")]
     pub credential: Option<Credential>,
     /// What the response's `X-Ratelimit-*` headers said.
+    #[serde(deserialize_with = "present")]
     pub rate_limit: Option<RateLimit>,
     /// How long the request took.
+    #[serde(deserialize_with = "present")]
     pub duration_ms: Option<u64>,
     /// The GitHub Actions job the request was made in; null outside one.
+    #[serde(deserialize_with = "present")]
     pub ci: Option<Ci>,
     /// The top-level agent-harness session the request was made from. `record()` writes
     /// its own answer here, whatever the record given holds.
     #[cfg_attr(test, schemars(length(max = 64)))]
+    #[serde(deserialize_with = "present")]
     pub manager_session: Option<String>,
     /// The effective labels. `record()` writes its own answer here, as above.
     pub labels: BTreeMap<String, String>,
@@ -126,7 +141,8 @@ pub enum RateLimitKind {
 
 /// What a request cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Cost {
     /// What the amount counts.
     pub unit: CostUnit,
@@ -166,7 +182,8 @@ pub enum CostBasis {
 
 /// The token a request used, told apart without revealing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Credential {
     /// Which token.
     pub fingerprint: Fingerprint,
@@ -181,7 +198,7 @@ pub struct Credential {
 /// The first 8 hex digits of the SHA-256 of a token, and no other text: a token handed
 /// here by mistake is refused rather than written.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(extend("pattern" = "^[0-9a-f]{8}$")))]
 #[serde(try_from = "String", into = "String")]
 pub struct Fingerprint(#[cfg_attr(test, schemars(regex(pattern = "^[0-9a-f]{8}$")))] String);
 
@@ -226,7 +243,8 @@ impl std::error::Error for InvalidFingerprint {}
 
 /// A response's `X-Ratelimit-*` headers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct RateLimit {
     /// The window, such as `core` or `graphql`.
     #[cfg_attr(test, schemars(length(max = 32)))]
@@ -257,7 +275,8 @@ pub enum RateLimitSource {
 /// The GitHub Actions job a request was made in. One job instance is identified by every
 /// field but `runner_os` together, never by fewer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema), schemars(deny_unknown_fields))]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct Ci {
     /// `GITHUB_REPOSITORY`.
     #[cfg_attr(test, schemars(length(max = 100)))]
@@ -280,6 +299,16 @@ pub struct Ci {
     /// `RUNNER_OS`.
     #[cfg_attr(test, schemars(length(max = 16)))]
     pub runner_os: String,
+}
+
+/// Reads a nullable key that must still be there: `serde` takes an absent `Option` for a
+/// null one unless a function is named.
+fn present<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(from)
 }
 
 /// RFC 3339 in UTC with exactly three subsecond digits, which `time`'s own RFC 3339

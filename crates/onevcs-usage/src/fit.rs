@@ -68,8 +68,8 @@ fn cut_route(route: &str) -> Option<String> {
     Some(cut(&parts, ROUTE_MAX).unwrap_or(parts))
 }
 
-/// Cuts every free-form field to its bound, and answers whether any was cut.
-fn bound_fields(record: &mut Record) -> bool {
+/// Cuts every free-form field to its bound, and answers whether any was over it.
+pub(crate) fn bound_fields(record: &mut Record) -> bool {
     let mut any = false;
     let mut replace = |field: &mut String, shorter: Option<String>| {
         if let Some(shorter) = shorter {

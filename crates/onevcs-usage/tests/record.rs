@@ -275,8 +275,8 @@ fn expected_labels(
     (kept, removed)
 }
 
-/// `count` labels of `length` characters each, none the same length as another so the
-/// order they are cut in shows.
+/// `count` labels of five nearby lengths, each shared by several of them, so both the
+/// longest-first order and its tie by key show in what is cut.
 fn many_labels(count: usize, length: usize) -> BTreeMap<String, String> {
     (0..count)
         .map(|n| {
@@ -814,6 +814,9 @@ fn the_root_is_the_usage_directory_then_the_onevcs_home_then_the_users() {
             std::env::remove_var(name);
         }
     }
+    std::env::remove_var(user_home);
+    assert_eq!(root(), None, "a process with no home has no store");
+    record(&sample(at));
     for directory in [store.path(), home.path(), user.path()] {
         assert_eq!(files_under(directory).len(), 1);
     }
@@ -1071,6 +1074,78 @@ fn a_record_of_a_compacted_hour_lands_whole_in_a_late_file_of_its_own() {
         (read.len(), callers),
         (3, BTreeSet::from(["late-a", "late-b"]))
     );
+}
+
+#[test]
+fn a_record_is_late_before_its_hour_may_be_compacted() {
+    let store = scratch();
+    // Its hour ended between 47 and 48 hours ago, when compaction may not have run yet but
+    // may before an append lands.
+    let given = sample(hours_ago(48));
+    record(&given);
+    let files = files_under(store.path());
+    assert_eq!(files.len(), 1);
+    let name = files[0].file_name().expect("a name").to_string_lossy();
+    let hour = day_and_hour(given.at).1;
+    assert!(name.starts_with(&format!("{hour}.late-")), "{name}");
+    assert_eq!(read_all(store.path()), [given]);
+}
+
+#[test]
+fn a_line_the_schema_would_refuse_is_not_read_as_a_record() {
+    let store = scratch();
+    let given = sample(hours_ago(1));
+    record(&given);
+    let file = hour_file(store.path(), given.at, ".jsonl");
+    let line: Value = serde_json::from_str(&only_line(store.path())).expect("JSON");
+    let schema: Value =
+        serde_json::from_str(&std::fs::read_to_string(SCHEMA_PATH).expect("the schema"))
+            .expect("the schema is JSON");
+    let schema = jsonschema::validator_for(&schema).expect("a valid schema");
+    schema.validate(&line).expect("the line as written is one");
+
+    let objects = ["", "/cost", "/credential", "/rate_limit", "/ci"];
+    let mut refused = Vec::new();
+    for at in objects {
+        let keys = line
+            .pointer(at)
+            .and_then(Value::as_object)
+            .expect("an object");
+        for key in keys.keys() {
+            let mut without = line.clone();
+            let object = without.pointer_mut(at).and_then(Value::as_object_mut);
+            object.expect("an object").remove(key);
+            refused.push((format!("{at}/{key} missing"), without));
+        }
+        let mut with = line.clone();
+        with.pointer_mut(at).expect("an object")["extra"] = Value::Null;
+        refused.push((format!("{at}/extra added"), with));
+    }
+    for (key, value) in [
+        ("/credential/fingerprint", "ABCDEF01"),
+        ("/machine", &*"m".repeat(65)),
+        ("/outcome", "lost"),
+    ] {
+        let mut changed = line.clone();
+        *changed.pointer_mut(key).expect("a key") = value.into();
+        refused.push((format!("{key} = {value}"), changed));
+    }
+    for (what, value) in &refused {
+        assert!(!schema.is_valid(value), "the schema admits {what}");
+    }
+    // Within the characters a schema can count and over the bytes the bound does.
+    let mut bytes = line.clone();
+    bytes["machine"] = "é".repeat(33).into();
+    refused.push(("/machine over in bytes".into(), bytes));
+
+    for (what, value) in refused {
+        std::fs::write(&file, format!("{value}\n")).expect("a writable store");
+        let answers: Vec<_> = read(store.path(), given.at, given.at + Duration::HOUR).collect();
+        assert!(
+            matches!(&answers[..], [Err(Error::Malformed { line: 1, .. })]),
+            "{what}: {answers:?}"
+        );
+    }
 }
 
 #[test]

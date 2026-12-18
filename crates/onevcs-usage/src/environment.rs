@@ -40,6 +40,10 @@ pub fn machine() -> String {
 
 /// The standard library has no host name to ask for, so this reads what each platform
 /// publishes one as, and starts `hostname` only where none does.
+///
+/// The suite holds this to the host's real name on each platform CI runs. A host whose
+/// `hostname` is missing or fails is not driven: both `published` answers come first
+/// where CI runs on every change, and standing in for them would take a container.
 fn host_name() -> String {
     let published = if cfg!(windows) {
         named("COMPUTERNAME")
@@ -48,7 +52,9 @@ fn host_name() -> String {
     };
     let asked = || {
         let answer = std::process::Command::new("hostname").output().ok()?;
-        String::from_utf8(answer.stdout).ok()
+        String::from_utf8(answer.stdout)
+            .ok()
+            .filter(|_| answer.status.success())
     };
     let usable = |name: String| Some(name.trim().to_owned()).filter(|name| !name.is_empty());
     published

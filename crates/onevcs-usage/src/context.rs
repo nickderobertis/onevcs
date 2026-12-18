@@ -37,6 +37,10 @@ fn is_identifier(text: &str, first: impl Fn(u8) -> bool, rest_max: usize) -> boo
         && text.bytes().all(|b| first(b) || b"._-".contains(&b))
 }
 
+fn is_session_id(id: &str) -> bool {
+    is_identifier(id, |b| b.is_ascii_alphanumeric(), 199)
+}
+
 fn is_label(key: &str, value: &str) -> bool {
     is_identifier(key, |b| b.is_ascii_lowercase() || b.is_ascii_digit(), 63)
         && value.chars().count() <= 256
@@ -103,7 +107,7 @@ pub fn with_labels<T>(labels: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
 /// Sets the manager session this process's records are written under, over anything it
 /// inherited. An id [`manager_session`] does not read as one is passed over.
 pub fn set_process_manager_session(id: &str) {
-    *locked(&PROCESS_SESSION) = Some(id.to_owned());
+    *locked(&PROCESS_SESSION) = Some(id.to_owned()).filter(|id| is_session_id(id));
 }
 
 /// The manager session a record is written under: the top-level agent-harness session a
@@ -120,7 +124,7 @@ pub fn manager_session() -> Option<String> {
     process
         .into_iter()
         .chain(inherited)
-        .find(|id| is_identifier(id, |b| b.is_ascii_alphanumeric(), 199))
+        .find(|id| is_session_id(id))
 }
 
 /// The variables to give a child process so its records carry this one's labels and

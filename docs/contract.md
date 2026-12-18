@@ -8312,8 +8312,8 @@ nothing is appended to a file being replaced. Where the compressed file exists a
 file beside it is a leftover and is ignored; late files are always part of the hour.
 
 `read()` answers each record of `from..to`, `to` excluded, once. What it cannot read — a
-file, a line that is not a record, a record of another `schema_version` — is an `Err` in
-its place, and it goes on after it.
+file, a record of another `schema_version`, a line that does not hold exactly the
+schema's keys within their bounds — is an `Err` in its place, and it goes on after it.
 
 Event kinds added: none.
 
