@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.9](https://github.com/nickderobertis/onevcs/compare/v0.73.8...v0.73.9) - 2026-12-18
+
+### Added
+
+- *(usage)* add the onevcs-usage crate, the one record every GitHub usage writer and reader shares ([#805](https://github.com/nickderobertis/onevcs/pull/805))
+
 ## [0.73.8](https://github.com/nickderobertis/onevcs/compare/v0.73.7...v0.73.8) - 2026-12-16
 
 ### Added
