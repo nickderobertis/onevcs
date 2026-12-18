@@ -260,6 +260,9 @@ fn expected_labels(
         if fits(&kept, 0) {
             return (kept, 0);
         }
+        if serialised_len(value) <= '…'.len_utf8() {
+            continue;
+        }
         let shorter = longest_prefix(value, |text| {
             let mut tried = kept.clone();
             tried.insert(key.clone(), text.to_owned());
@@ -382,6 +385,72 @@ fn labels_that_do_not_fit_cut_are_removed_greatest_key_first() {
     assert!(record.labels.values().all(|value| value.ends_with('…')));
     let expected = expected_labels(&record, &labels);
     assert_eq!((record.labels, record.labels_removed), expected);
+}
+
+#[test]
+fn values_no_longer_than_the_ellipsis_are_kept_whole_and_only_removed() {
+    let _store = scratch();
+    let given = sample(hours_ago(1));
+    let mut labels: BTreeMap<String, String> = ["", "v", "\"", "é", "abc", "€"]
+        .into_iter()
+        .cycle()
+        .take(220)
+        .enumerate()
+        .map(|(n, value)| (format!("onevcs.key-{n:03}"), value.to_owned()))
+        .collect();
+    labels.insert("onevcs.key-000".into(), "long enough to cut".into());
+
+    let (line, record) = written(&given, &labels);
+
+    assert_given_otherwise(&record, &given);
+    assert!(record.labels_truncated && !record.fields_truncated);
+    let removed = usize::from(record.labels_removed);
+    assert!(removed > 0);
+    let mut kept = labels.clone();
+    kept.insert("onevcs.key-000".into(), "…".into());
+    let mut kept = kept.into_iter();
+    assert!(record
+        .labels
+        .clone()
+        .into_iter()
+        .eq(kept.by_ref().take(labels.len() - removed)));
+    let (key, value) = kept.next().expect("the last label removed");
+    let entry = format!(",{}:{}", Value::from(key), Value::from(value));
+    assert!(
+        line.len() + entry.len() > MAX_LINE,
+        "no more are removed than must be: {} bytes",
+        line.len()
+    );
+    let expected = expected_labels(&record, &labels);
+    assert_eq!((record.labels, record.labels_removed), expected);
+}
+
+#[test]
+fn one_byte_over_the_limit_removes_a_label_where_no_value_can_be_cut() {
+    let _store = scratch();
+    let given = sample(hours_ago(1));
+    let mut labels = map(&[("k00", "")]);
+    let (line, _) = written(&given, &labels);
+
+    // Beside its key, `,"":""` is six bytes.
+    let mut room = MAX_LINE - line.len();
+    while room > 0 {
+        let entry = if room <= 70 { room } else { 60 };
+        let key = format!("k{:02}", labels.len());
+        labels.insert(format!("{key:x<width$}", width = entry - 6), String::new());
+        room -= entry;
+    }
+    let (line, record) = written(&given, &labels);
+    assert_eq!(line.len(), MAX_LINE);
+    assert_eq!(record.labels, labels);
+    assert!(!record.labels_truncated);
+
+    labels.insert("k00".into(), "v".into());
+    let (_, record) = written(&given, &labels);
+    assert!(record.labels_truncated);
+    assert_eq!(record.labels_removed, 1);
+    labels.pop_last();
+    assert_eq!(record.labels, labels);
 }
 
 #[test]
@@ -784,6 +853,30 @@ fn each_record_lands_in_its_own_hours_file_under_the_configured_root() {
         [hour_file(elsewhere.path(), times[1], ".jsonl")]
     );
     assert!(only_line(elsewhere.path()).contains(r#"Z","machine""#));
+}
+
+#[test]
+fn a_time_is_stored_with_exactly_three_fractional_digits_and_never_rounded_up() {
+    let _store = scratch();
+    for (at, stored) in [
+        (
+            datetime!(2026-01-02 03:04:05.120_999_999 UTC),
+            "2026-01-02T03:04:05.120Z",
+        ),
+        (
+            datetime!(2026-12-31 23:59:59.999_999_999 UTC),
+            "2026-12-31T23:59:59.999Z",
+        ),
+        (
+            datetime!(2026-01-02 03:04:05 UTC),
+            "2026-01-02T03:04:05.000Z",
+        ),
+    ] {
+        let (line, record) = written(&sample(at), &BTreeMap::new());
+        let value: Value = serde_json::from_str(&line).expect("the line is JSON");
+        assert_eq!(value["at"], stored);
+        assert_eq!(record.at, millis(at));
+    }
 }
 
 #[test]
@@ -1213,6 +1306,32 @@ fn what_is_not_a_record_is_an_error_in_its_place_and_the_rest_is_read() {
     assert!(
         matches!(&one_day[..], [Err(Error::Io { .. })]),
         "{one_day:?}"
+    );
+}
+
+#[test]
+fn a_last_line_without_its_newline_is_read_where_whole_and_an_error_where_torn() {
+    let store = scratch();
+    let given = sample(hours_ago(1));
+    record(&given);
+    let file = hour_file(store.path(), given.at, ".jsonl");
+    let first = only_line(store.path());
+    let last = Record {
+        caller: "last".into(),
+        ..given.clone()
+    };
+    let unended = serde_json::to_string(&last).expect("a record");
+
+    std::fs::write(&file, format!("{first}{unended}")).expect("a writable store");
+    assert_eq!(read_all(store.path()), [given.clone(), last]);
+
+    let torn = &unended[..unended.len() / 2];
+    std::fs::write(&file, format!("{first}{torn}")).expect("a writable store");
+    let answers: Vec<_> = read(store.path(), given.at, given.at + Duration::HOUR).collect();
+    assert!(
+        matches!(&answers[..], [Ok(record), Err(Error::Malformed { line: 2, .. })]
+            if *record == given),
+        "{answers:?}"
     );
 }
 

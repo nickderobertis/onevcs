@@ -134,6 +134,7 @@ fn shorten_labels(labels: &mut BTreeMap<String, String>, without_labels: usize) 
         .filter(|(len, _)| *len > char_len(ELLIPSIS))
         .collect();
     longest_first.sort_by(|(a, a_key), (b, b_key)| (Reverse(a), a_key).cmp(&(Reverse(b), b_key)));
+    let nothing_to_cut = longest_first.is_empty();
     for (position, (len, key)) in longest_first.into_iter().enumerate() {
         // The first value is always cut: the caller's line did not fit, and `true` being a
         // byte shorter than `false` must not by itself make it.
@@ -151,7 +152,9 @@ fn shorten_labels(labels: &mut BTreeMap<String, String>, without_labels: usize) 
     }
 
     let mut removed = 0_u16;
-    while line > MAX_LINE {
+    // That same byte must not leave a record saying it was truncated with every label
+    // whole, so where no value could be cut one label goes whatever the line's length.
+    while line > MAX_LINE || (nothing_to_cut && removed == 0) {
         let Some((key, value)) = labels.pop_last() else {
             break;
         };
