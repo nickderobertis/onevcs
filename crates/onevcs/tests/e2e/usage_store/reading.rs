@@ -226,7 +226,8 @@ fn split_shown(text: &Text, split: &Value) {
         let dimension = table["dimension"].as_str().expect("a dimension");
         for row in list(&table["rows"]) {
             let mut words = row_name(dimension, &row["value"]);
-            words.push(shares(&row["calls"]));
+            let share = row["share"].as_f64().expect("a share") * 100.0;
+            words.push(format!("{} {share:.1}%", thousands(&row["calls"])));
             text.has(&words);
             if row["own"].is_object() {
                 text.has(&["its own calls".to_owned(), shares(&row["own"]["calls"])]);

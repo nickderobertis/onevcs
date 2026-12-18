@@ -269,6 +269,8 @@ fn a_live_window_keeps_its_figures_however_its_calls_are_grouped() {
         [row("mgr-a", 700), row("mgr-b", 200), (Value::Null, 100)]
     );
     let sessions = list(&by_session["tables"][0]["rows"]);
+    let shares: Vec<&Value> = sessions.iter().map(|session| &session["share"]).collect();
+    assert_eq!(shares, [&json!(0.7), &json!(0.2), &json!(0.1)]);
     assert_eq!(sessions[0]["own"]["calls"], 250);
     assert_eq!(sessions[0]["runs"][0]["run_id"], "run-a");
     assert_eq!(sessions[0]["runs"][0]["calls"], 450);
@@ -2215,4 +2217,59 @@ fn a_ci_download_that_could_not_start_is_named_uncounted_and_made_by_the_next_re
         figures(credential(window(&report), mine)),
         exact(500, 10, 490)
     );
+}
+
+#[test]
+fn a_cost_known_only_as_a_floor_marks_every_figure_it_is_in_and_no_other() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let run = |id: &str| format!(r#"{{"onepipeline.run_id":"{id}"}}"#);
+    // Of one session's calls only run-b's had a cost GitHub never reported.
+    for (session, labels, points, basis) in [
+        ("mgr-a", "{}".to_owned(), 5, CostBasis::Reported),
+        ("mgr-a", run("run-a"), 7, CostBasis::Reported),
+        ("mgr-a", run("run-b"), 1, CostBasis::LowerBound),
+        ("mgr-b", "{}".to_owned(), 3, CostBasis::Reported),
+    ] {
+        let mut made = calls(mine, 1, (reset - 900, reset - 60), |_, record| {
+            graphql(record, points, basis);
+        });
+        made[0].rate_limit = Some(limit("graphql", 5000, 300, reset));
+        let env = [
+            (onevcs_usage::MANAGER_SESSION_ENV, session),
+            (onevcs_usage::LABELS_ENV, labels.as_str()),
+        ];
+        keep(&desk.store(), &env, &made);
+    }
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--resource", "graphql"];
+    let asked = [&asked[..], &["--by", "manager-session"]].concat();
+    let report = desk.report(&asked);
+    let split = &window(&report)["sections"][0]["answered"];
+    let floor = |of: &Value| {
+        let spend = of["spend"].as_u64().expect("a spend");
+        (spend, of["spend_at_least"].as_bool().expect("a flag"))
+    };
+    let each = |of: &Value| list(of).iter().map(floor).collect::<Vec<_>>();
+    assert_eq!(floor(split), (16, true));
+    assert_eq!(each(&split["groups"]), [(13, true), (3, false)]);
+    let sessions = &split["tables"][0]["rows"];
+    assert_eq!(each(sessions), [(13, true), (3, false)]);
+    assert_eq!(floor(&sessions[0]["own"]), (5, false));
+    assert_eq!(each(&sessions[0]["runs"]), [(7, false), (1, true)]);
+    assert_eq!(floor(&sessions[1]["own"]), (3, false));
+    let human = desk.human(&asked);
+    let line = |named: &str| {
+        let found = human.lines().find(|line| line.contains(named));
+        found.unwrap_or_else(|| panic!("{named} in:\n{human}"))
+    };
+    for (named, bounded) in [
+        ("mgr-a", true),
+        ("run-a", false),
+        ("run-b", true),
+        ("mgr-b", false),
+    ] {
+        assert_eq!(line(named).contains("at least"), bounded, "{human}");
+    }
 }
