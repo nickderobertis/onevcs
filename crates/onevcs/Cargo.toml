@@ -60,6 +60,9 @@ icu_normalizer = { workspace = true }
 icu_properties = { workspace = true }
 minijinja = { workspace = true }
 onemessagebus = { workspace = true }
+# The one record of a GitHub request every tool of the stack writes, and its store. The
+# version is what the registry resolves; `onevcs-usage` is published first.
+onevcs-usage = { path = "../onevcs-usage", version = "0.1.0" }
 privateterms = { workspace = true }
 schemars = { workspace = true }
 semver = { workspace = true }

@@ -691,6 +691,12 @@ impl Response {
         })
     }
 
+    /// Whether the response's `Link` header names a page after this one.
+    pub(crate) fn names_a_next_page(&self) -> bool {
+        self.header("Link")
+            .is_some_and(|link| link.contains("rel=\"next\""))
+    }
+
     /// Header `name` as a count — a limit, a remainder, seconds, or an epoch — or
     /// nothing where it is absent or not one.
     fn count(&self, name: &str) -> Option<u64> {

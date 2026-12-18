@@ -1,0 +1,633 @@
+//! What the usage-report journeys run against: a store written by the real `record()`, CI
+//! artifacts built from one, and the GitHub those artifacts are listed and downloaded from.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+use onevcs_usage::{
+    Ci, Cost, CostBasis, CostUnit, Credential, Kind, Outcome, RateLimit, RateLimitKind,
+    RateLimitSource, Record,
+};
+use serde_json::{json, Value};
+use sha2::Digest as _;
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use super::reading::{agree, shape};
+use crate::support::onevcs;
+
+pub const HOUR: i64 = 3600;
+/// What this machine is called in every record and report.
+pub const MACHINE: &str = "workbench";
+
+pub fn now() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
+/// `at` as GitHub writes a time.
+fn github_stamp(at: i64) -> String {
+    OffsetDateTime::from_unix_timestamp(at)
+        .expect("a time")
+        .format(&Rfc3339)
+        .expect("a stamp")
+}
+
+/// `at` as the store and a report write a time, to the millisecond.
+pub fn stamp(at: i64) -> String {
+    github_stamp(at).replace('Z', ".000Z")
+}
+
+/// One token a journey's calls are made with.
+#[derive(Debug, Clone, Copy)]
+pub struct Token {
+    name: &'static str,
+    pub kind: &'static str,
+}
+
+pub const fn token(name: &'static str, kind: &'static str) -> Token {
+    Token { name, kind }
+}
+
+pub const fn pat(name: &'static str) -> Token {
+    token(name, "classic-pat")
+}
+
+impl Token {
+    /// The token itself, which no file or output may hold.
+    pub fn value(self) -> String {
+        format!("stand-in-token-{}", self.name)
+    }
+
+    pub fn fingerprint(self) -> String {
+        sha2::Sha256::digest(self.value())
+            .iter()
+            .take(4)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn credential(self) -> Credential {
+        Credential {
+            fingerprint: self.fingerprint().try_into().expect("a fingerprint"),
+            token_type: self.kind.to_owned(),
+        }
+    }
+}
+
+/// One answered, counted REST call by `onevcs` for `onepipeline`, carrying no reading.
+pub fn call(token: Token, at: OffsetDateTime) -> Record {
+    Record {
+        schema_version: onevcs_usage::SCHEMA_VERSION,
+        at,
+        machine: MACHINE.to_owned(),
+        tool: "onevcs".to_owned(),
+        tool_version: "0.0.0".to_owned(),
+        caller: "onepipeline".to_owned(),
+        kind: Kind::Rest,
+        method: "GET".to_owned(),
+        route: "/repos/{owner}/{repo}/pulls".to_owned(),
+        operation: None,
+        repository: Some("acme/alpha".to_owned()),
+        status: Some(200),
+        outcome: Outcome::Answered,
+        ambiguous: false,
+        rate_limit_kind: None,
+        cost: Cost {
+            unit: CostUnit::Requests,
+            amount: 1,
+            basis: CostBasis::Counted,
+        },
+        credential: Some(token.credential()),
+        rate_limit: None,
+        duration_ms: Some(40),
+        ci: None,
+        manager_session: None,
+        labels: BTreeMap::new(),
+        labels_truncated: false,
+        labels_removed: 0,
+        fields_truncated: false,
+    }
+}
+
+/// `n` calls evenly over `from..to`, each edited by what it is.
+pub fn calls(
+    token: Token,
+    n: usize,
+    (from, to): (i64, i64),
+    edit: impl Fn(usize, &mut Record),
+) -> Vec<Record> {
+    let begin = OffsetDateTime::from_unix_timestamp(from).expect("a time");
+    (0..n)
+        .map(|at| {
+            let into = (to - from) * 1000 * at as i64 / n as i64;
+            let mut record = call(token, begin + time::Duration::milliseconds(into));
+            edit(at, &mut record);
+            record
+        })
+        .collect()
+}
+
+/// A charged reading of a 5,000-request `core` window.
+pub fn core(used: u32, reset: i64) -> RateLimit {
+    reading("core", 5000, used, reset)
+}
+
+pub fn reading(resource: &str, limit: u32, used: u32, reset: i64) -> RateLimit {
+    RateLimit {
+        resource: resource.to_owned(),
+        limit,
+        remaining: limit.saturating_sub(used),
+        used,
+        reset: reset.try_into().expect("a reset"),
+        source: RateLimitSource::Charged,
+    }
+}
+
+/// `n` calls whose readings climb one a call, the last of them reading `top`.
+pub fn climbing(
+    token: Token,
+    n: usize,
+    span: (i64, i64),
+    top: &RateLimit,
+    edit: impl Fn(usize, &mut Record),
+) -> Vec<Record> {
+    calls(token, n, span, |at, record| {
+        let behind = (n - 1 - at) as u32;
+        record.rate_limit = Some(RateLimit {
+            used: top.used - behind,
+            remaining: top.remaining + behind,
+            ..top.clone()
+        });
+        edit(at, record);
+    })
+}
+
+/// A 404 whose response this call's tool could not read a limit off.
+pub fn refused(record: &mut Record) {
+    record.outcome = Outcome::Refused;
+    record.status = Some(404);
+    record.rate_limit = None;
+}
+
+pub fn rate_limited(record: &mut Record, kind: RateLimitKind) {
+    record.outcome = Outcome::RateLimited;
+    record.status = Some(403);
+    record.rate_limit_kind = Some(kind);
+    record.cost = Cost {
+        unit: CostUnit::Requests,
+        amount: 0,
+        basis: CostBasis::NotRun,
+    };
+}
+
+pub fn graphql(record: &mut Record, points: u32, basis: CostBasis) {
+    record.kind = Kind::Graphql;
+    record.method = "POST".to_owned();
+    record.route = "/graphql".to_owned();
+    record.repository = None;
+    record.cost = Cost {
+        unit: CostUnit::Points,
+        amount: points,
+        basis,
+    };
+}
+
+pub fn by(record: &mut Record, tool: &str, caller: &str) {
+    record.tool = tool.to_owned();
+    record.caller = caller.to_owned();
+}
+
+/// Writes `records` to the store at `root` as a process started with `env` writes them.
+/// Only safe because `cargo nextest` gives each test its own process.
+pub fn keep(root: &Path, env: &[(&str, &str)], records: &[Record]) {
+    for name in [
+        onevcs_usage::LABELS_ENV,
+        onevcs_usage::MANAGER_SESSION_ENV,
+        onevcs_usage::DISABLE_ENV,
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_SESSION_ID",
+        "CODEX_THREAD_ID",
+        "CODEX_SESSION_ID",
+    ] {
+        std::env::remove_var(name);
+    }
+    std::env::set_var(onevcs_usage::DIR_ENV, root);
+    for (name, value) in env {
+        std::env::set_var(name, value);
+    }
+    records.iter().for_each(onevcs_usage::record);
+    for (name, _) in env {
+        std::env::remove_var(name);
+    }
+}
+
+/// One CI job instance of `repository`.
+pub fn job(repository: &str, name: &str, run_id: &str) -> Ci {
+    Ci {
+        repository: repository.to_owned(),
+        workflow: "ci.yml".to_owned(),
+        job: name.to_owned(),
+        run_id: run_id.to_owned(),
+        run_attempt: "1".to_owned(),
+        instance: String::new(),
+        runner_os: "Linux".to_owned(),
+    }
+}
+
+/// An artifact as GitHub lists and serves it.
+#[derive(Debug, Clone)]
+pub struct Artifact {
+    pub id: u64,
+    pub name: String,
+    pub created: i64,
+    pub expires: i64,
+    archive: Option<Vec<u8>>,
+}
+
+impl Artifact {
+    /// What a job's `records` are kept in, uploaded at `created`.
+    pub fn of(id: u64, ci: &Ci, mut records: Vec<Record>, created: i64) -> Self {
+        for record in &mut records {
+            record.machine = format!("runner-{}", ci.job);
+            record.ci = Some(ci.clone());
+        }
+        let store = tempfile::tempdir().expect("a job's store");
+        keep(store.path(), &[], &records);
+        let at = |record: &Record| record.at.unix_timestamp();
+        let first = records.iter().map(at).min().expect("a first call");
+        let last = records.iter().map(at).max().expect("a last call");
+        Self {
+            archive: Some(zipped(store.path())),
+            ..Self::named(
+                id,
+                &format!("github-usage-{first}-{last}-{}-1-{}", ci.run_id, ci.job),
+                created,
+            )
+        }
+    }
+
+    /// One that holds nothing anybody should ask for.
+    pub fn named(id: u64, name: &str, created: i64) -> Self {
+        Self {
+            id,
+            name: name.to_owned(),
+            created,
+            expires: now() + 30 * 24 * HOUR,
+            archive: None,
+        }
+    }
+
+    pub fn holding(mut self, archive: &[u8]) -> Self {
+        self.archive = Some(archive.to_vec());
+        self
+    }
+
+    pub fn expired(mut self) -> Self {
+        self.expires = now() - HOUR;
+        self
+    }
+
+    fn listed(&self) -> Value {
+        let template = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/usage-windows/artifact.json");
+        let template = std::fs::read_to_string(template).expect("the recorded artifact");
+        let mut listed: Value = serde_json::from_str(&template).expect("an artifact is JSON");
+        listed["id"] = self.id.into();
+        listed["name"] = self.name.clone().into();
+        listed["expired"] = (self.expires <= now()).into();
+        listed["created_at"] = github_stamp(self.created).into();
+        listed["expires_at"] = github_stamp(self.expires).into();
+        listed
+    }
+}
+
+fn zipped(store: &Path) -> Vec<u8> {
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default();
+    for day in children(&store.join("records")) {
+        for file in children(&day) {
+            let name = file.strip_prefix(store).expect("a path in the store");
+            archive
+                .start_file(name.to_string_lossy(), options)
+                .expect("an entry");
+            archive
+                .write_all(&std::fs::read(&file).expect("a record file"))
+                .expect("the entry's bytes");
+        }
+    }
+    archive.finish().expect("an archive").into_inner()
+}
+
+fn children(directory: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.expect("an entry").path())
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    paths
+}
+
+/// Every file under `directory`.
+pub fn tree(directory: &Path) -> Vec<PathBuf> {
+    children(directory)
+        .into_iter()
+        .flat_map(|path| {
+            if path.is_dir() {
+                tree(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+/// The program `ONEVCS_GH` names. `gh auth token` answers as `gh` does: the environment's
+/// token where one is set, else the one it holds for the account. `gh api` serves the
+/// response routed for the path, `user` by whose token asks, and logs every request.
+const DOUBLE: &str = r#"#!/bin/sh
+dir="$(dirname "$0")/.."
+if [ "$1" = auth ]; then
+  [ "$2" = token ] || { echo "stand-in: gh auth $2 asks GitHub" >&2; exit 1; }
+  if [ -n "$GH_TOKEN$GITHUB_TOKEN" ]; then echo "${GH_TOKEN:-$GITHUB_TOKEN}"; exit 0; fi
+  cat "$dir/accounts/$6" 2>/dev/null || { echo "no oauth token found" >&2; exit 1; }
+  exit 0
+fi
+for arg in "$@"; do last="$arg"; done
+printf '%s\n' "$last" >> "$dir/served"
+if [ "$last" = user ]; then
+  answer="$dir/users/$GH_TOKEN"
+  [ -f "$dir/slow" ] && sleep 1
+else
+  answer="$dir/responses/$(printf '%s' "$last" | tr '/?&=' '____')"
+fi
+if [ ! -f "$answer" ]; then
+  echo "error connecting to api.github.com" >&2
+  exit 1
+fi
+cat "$answer"
+if [ -f "$answer.refusal" ]; then cat "$answer.refusal" >&2; exit 1; fi
+"#;
+
+/// One machine, its store and the GitHub it reaches.
+pub struct Desk {
+    dir: tempfile::TempDir,
+    /// Everything any report printed, to be searched for a token.
+    printed: RefCell<String>,
+    /// The variables each report runs with.
+    env: RefCell<BTreeMap<String, String>>,
+}
+
+impl Desk {
+    pub fn new() -> Self {
+        let dir = tempfile::tempdir().expect("a desk");
+        for name in ["bin", "responses", "users", "accounts", "home"] {
+            std::fs::create_dir_all(dir.path().join(name)).expect("a directory");
+        }
+        let program = dir.path().join("bin/gh");
+        std::fs::write(&program, DOUBLE).expect("the double");
+        std::fs::set_permissions(
+            &program,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .expect("an executable double");
+        Self {
+            dir,
+            printed: RefCell::default(),
+            env: RefCell::default(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub fn store(&self) -> PathBuf {
+        self.path().join("home/usage")
+    }
+
+    pub fn keep(&self, records: &[Record]) {
+        keep(&self.store(), &[], records);
+    }
+
+    /// Sets a variable every later report runs with.
+    pub fn set(&self, name: &str, value: &str) {
+        self.env
+            .borrow_mut()
+            .insert(name.to_owned(), value.to_owned());
+    }
+
+    pub fn unset(&self, name: &str) {
+        self.env.borrow_mut().remove(name);
+    }
+
+    /// Records `login` as the account `token` belongs to, as an earlier lookup left it.
+    pub fn knows(&self, token: Token, id: u64, login: &str) {
+        self.owner_file(
+            token,
+            &json!({
+                "schema_version": 1,
+                "state": "known",
+                "account": {"id": id, "login": login},
+                "attempts": 1,
+                "last_attempt_at": stamp(now() - 48 * HOUR),
+            }),
+        );
+    }
+
+    pub fn owner_file(&self, token: Token, holding: &Value) {
+        let owners = self.store().join("owners");
+        std::fs::create_dir_all(&owners).expect("an owners directory");
+        std::fs::write(self.owner_path(token), format!("{holding}\n")).expect("an owner file");
+    }
+
+    pub fn owner_path(&self, token: Token) -> PathBuf {
+        self.store()
+            .join("owners")
+            .join(format!("{}.json", token.fingerprint()))
+    }
+
+    pub fn owner(&self, token: Token) -> Value {
+        read_json(&self.owner_path(token))
+    }
+
+    /// Signs `gh` in to `login` with `token`.
+    pub fn signed_in(&self, login: &str, token: Token) {
+        let config = self.path().join(".config/gh");
+        std::fs::create_dir_all(&config).expect("gh's configuration");
+        std::fs::write(
+            config.join("hosts.yml"),
+            format!("github.com:\n    users:\n        {login}:\n    git_protocol: https\n    user: {login}\n"),
+        )
+        .expect("hosts.yml");
+        let held = self.path().join("accounts").join(login);
+        std::fs::write(held, token.value()).expect("the token gh holds");
+    }
+
+    /// GitHub answers `GET /user` with `token` by naming an account.
+    pub fn names(&self, token: Token, id: u64, login: &str) {
+        self.answers_user(
+            token,
+            200,
+            &json!({"login": login, "id": id, "type": "User"}),
+        );
+    }
+
+    pub fn answers_user(&self, token: Token, status: u16, body: &Value) {
+        let path = self.path().join("users").join(token.value());
+        self.answer(&path, status, "", &body.to_string());
+    }
+
+    fn answer(&self, path: &Path, status: u16, headers: &str, body: &str) {
+        let refusal = PathBuf::from(format!("{}.refusal", path.display()));
+        let _ = std::fs::remove_file(&refusal);
+        std::fs::write(path, format!("HTTP/2.0 {status} .\n{headers}\r\n{body}")).expect("a route");
+        if status >= 400 {
+            std::fs::write(refusal, format!("gh: refused (HTTP {status})\n")).expect("a refusal");
+        }
+    }
+
+    fn route(&self, request: &str) -> PathBuf {
+        let name = request.replace(['/', '?', '&', '='], "_");
+        self.path().join("responses").join(name)
+    }
+
+    /// Serves `repository`'s artifacts as these pages, and each one's archive.
+    pub fn lists(&self, repository: &str, pages: &[Vec<Artifact>]) {
+        let total: usize = pages.iter().map(Vec::len).sum();
+        let listing = format!("repos/{repository}/actions/artifacts");
+        for (at, page) in pages.iter().enumerate() {
+            let query = |number: usize| match number {
+                1 => "per_page=100".to_owned(),
+                number => format!("per_page=100&page={number}"),
+            };
+            let next = if at + 1 < pages.len() {
+                let next = query(at + 2);
+                format!(
+                    "Link: <https://api.github.com/{listing}?{next}>; rel=\"next\", \
+                     <https://api.github.com/{listing}?{}>; rel=\"last\"\r\n",
+                    query(pages.len())
+                )
+            } else {
+                String::new()
+            };
+            let body = json!({
+                "total_count": total,
+                "artifacts": page.iter().map(Artifact::listed).collect::<Vec<_>>(),
+            });
+            let path = self.route(&format!("{listing}?{}", query(at + 1)));
+            self.answer(&path, 200, &next, &body.to_string());
+            for artifact in page {
+                if let Some(archive) = &artifact.archive {
+                    let zip = self.route(&format!("{listing}/{}/zip", artifact.id));
+                    std::fs::write(zip, archive).expect("an archive");
+                }
+            }
+        }
+    }
+
+    /// GitHub refuses `request` with `status`.
+    pub fn refuses(&self, request: &str, status: u16, headers: &str, message: &str) {
+        let body = json!({ "message": message }).to_string();
+        self.answer(&self.route(request), status, headers, &body);
+    }
+
+    /// Registers `repository` the way an operator does, over a real checkout.
+    pub fn registers(&self, repository: &str) {
+        let checkout = self.path().join("src").join(repository);
+        std::fs::create_dir_all(&checkout).expect("a checkout");
+        let made = std::process::Command::new("git")
+            .args(["init", "--quiet", "--initial-branch=main"])
+            .current_dir(&checkout)
+            .status()
+            .expect("git runs");
+        assert!(made.success(), "git made {}", checkout.display());
+        self.onevcs()
+            .arg("register")
+            .arg(&checkout)
+            .args(["--origin", &format!("https://github.com/{repository}.git")])
+            .assert()
+            .success();
+    }
+
+    /// Every request GitHub has served since the last time this was asked.
+    pub fn served(&self) -> Vec<String> {
+        let log = self.path().join("served");
+        let served = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(log);
+        served.lines().map(str::to_owned).collect()
+    }
+
+    /// The real binary with only the variables this desk names.
+    pub fn onevcs(&self) -> assert_cmd::Command {
+        let mut command = onevcs();
+        command
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", self.path())
+            .env("ONEVCS_HOME", self.path().join("home"))
+            .env("ONEVCS_GH", self.path().join("bin/gh"))
+            .env(onevcs_usage::MACHINE_ENV, MACHINE)
+            .envs(self.env.borrow().iter())
+            .current_dir(self.path());
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        command
+    }
+
+    /// What `onevcs usage report` prints, as a person reads it.
+    pub fn human(&self, args: &[&str]) -> String {
+        let output = self
+            .onevcs()
+            .args(["usage", "report"])
+            .args(args)
+            .output()
+            .expect("the binary runs");
+        let stdout = String::from_utf8(output.stdout).expect("UTF-8");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert!(output.status.success(), "{args:?} answers: {stderr}");
+        self.printed.borrow_mut().push_str(&(stderr + &stdout));
+        stdout
+    }
+
+    /// The JSON answer, holding no field the contract does not spell.
+    pub fn json(&self, args: &[&str]) -> Value {
+        let args: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
+        let answer: Value = serde_json::from_str(&self.human(&args)).expect("the answer is JSON");
+        let spelled = shape(&crate::support::documented_usage_report());
+        let unspelled: Vec<String> = shape(&answer).difference(&spelled).cloned().collect();
+        assert_eq!(unspelled, [""; 0], "fields docs/contract.md does not spell");
+        answer
+    }
+
+    /// The JSON answer, once the human one has been held to the same figures.
+    pub fn report(&self, args: &[&str]) -> Value {
+        let answer = self.json(args);
+        agree(&answer, &self.human(args));
+        answer
+    }
+
+    /// Holds every file of the store and everything printed to no token's value.
+    pub fn holds_no_token(&self) {
+        let printed = self.printed.borrow().clone();
+        assert!(!printed.contains("stand-in-token"), "{printed}");
+        let kept = tree(&self.path().join("home"));
+        assert!(!kept.is_empty(), "there is a store to search");
+        for file in kept {
+            let bytes = std::fs::read(&file).expect("a stored file");
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("stand-in-token"), "{}", file.display());
+        }
+    }
+}
+
+pub fn read_json(path: &Path) -> Value {
+    let text =
+        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    serde_json::from_str(&text).expect("a stored file is JSON")
+}

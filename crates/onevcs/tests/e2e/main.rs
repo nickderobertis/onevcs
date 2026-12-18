@@ -483,6 +483,11 @@ mod sweep;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod term_levels;
+// Unix only: the program it installs as `gh` is POSIX shell. Its own header carries the
+// reason for that one substitution in full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod usage_store;
 // Unix only: real sessions over `world.rs`'s POSIX fixture and real git, with a
 // valueless entry written into a real configuration file.
 #[cfg(unix)]

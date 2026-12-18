@@ -3968,6 +3968,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ),
         ("host artifact", operation!(onevcs::host_query::artifact)),
         ("host schema", operation!(onevcs::host_query::host_schema)),
+        ("usage report", operation!(onevcs::usage::report)),
     ]
 }
 
@@ -7633,6 +7634,100 @@ fn only_the_cli_crate_tags_a_bare_version_and_cuts_a_release() {
         assert_eq!(tag, Some(&*format!("{prefix}v{{{{ version }}}}")), "{name}");
         assert_eq!(releases, name == "onevcs", "{name}");
     }
+}
+
+#[test]
+fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_with() {
+    use onevcs::usage::{
+        report, CiRequest, CiScope, Dimension, LabelKey, Listings, Report, ReportRequest,
+        ResourceName, WindowChoice, WindowRange,
+    };
+    // Each public type built field by field and each word read back, so a rename or a
+    // field the amendment does not name stops this compiling or fails it.
+    let _: fn(&ReportRequest) -> onevcs::Result<Report> = report;
+    let range = WindowRange::new(1, 2).expect("a range that ends after it begins");
+    assert_eq!(WindowRange::new(2, 2), None);
+    for (text, choice) in [
+        ("current", WindowChoice::Current),
+        ("last-exhausted", WindowChoice::LastExhausted),
+        ("1797003613", WindowChoice::Reset(1_797_003_613)),
+        ("1..2", WindowChoice::Range(range)),
+    ] {
+        assert_eq!(text.parse(), Ok(choice.clone()));
+        assert_eq!(choice.to_string(), text);
+    }
+    assert_eq!(
+        "1970-01-01T00:00:01Z..1970-01-01T00:00:02Z".parse(),
+        Ok(WindowChoice::Range(range))
+    );
+    let key: LabelKey = "onevcs.branch".parse().expect("a label key");
+    assert_eq!(key.as_str(), "onevcs.branch");
+    let declared = amendment_declaring("pub struct ReportRequest");
+    let doc = contract();
+    let by = [
+        Dimension::Machine,
+        Dimension::ManagerSession,
+        Dimension::Ci,
+        Dimension::Tool,
+        Dimension::Caller,
+        Dimension::Kind,
+        Dimension::Route,
+        Dimension::Repository,
+        Dimension::Outcome,
+        Dimension::Label(key),
+    ];
+    for dimension in &by {
+        let text = dimension.to_string();
+        assert_eq!(text.parse().as_ref(), Ok(dimension));
+        let word = text.split(':').next().unwrap_or(&text).to_owned();
+        assert!(doc.contains(&format!("`{word}")), "{word}");
+    }
+    let defaults: Vec<String> = Dimension::DEFAULTS
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(doc.contains(&format!("`{}` where none is named", defaults.join(","))));
+    let resource: ResourceName = "core".parse().expect("a resource");
+    assert_eq!(resource.as_str(), "core");
+    let asked = ReportRequest {
+        window: WindowChoice::Current,
+        resource: Some(resource),
+        by: by.to_vec(),
+        ci: Some(CiRequest {
+            scope: "acme/alpha,acme/beta".parse().expect("two repositories"),
+            listings: Listings::Refreshed,
+        }),
+    };
+    assert_ne!(Listings::Kept, Listings::Refreshed);
+    assert!(matches!(
+        asked.ci.map(|ci| ci.scope),
+        Some(CiScope::Repositories(named)) if named.len() == 2
+    ));
+    assert_eq!("registered".parse(), Ok(CiScope::Registered));
+
+    let source = repo_file("crates/onevcs/src/usage.rs");
+    let exported: BTreeSet<&str> = source
+        .lines()
+        .filter_map(|line| {
+            let item = line
+                .strip_prefix("pub struct ")
+                .or_else(|| line.strip_prefix("pub enum "))
+                .or_else(|| line.strip_prefix("pub fn "))
+                .or_else(|| line.strip_prefix("pub use answer::"))?;
+            item.split(|c: char| !c.is_alphanumeric()).next()
+        })
+        .collect();
+    let named: BTreeSet<&str> = declared
+        .lines()
+        .filter_map(|line| {
+            let item = line
+                .strip_prefix("pub struct ")
+                .or_else(|| line.strip_prefix("pub enum "))
+                .or_else(|| line.strip_prefix("pub fn "))?;
+            item.split(|c: char| !c.is_alphanumeric()).next()
+        })
+        .collect();
+    assert_eq!(named, exported);
 }
 
 #[test]

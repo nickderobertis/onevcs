@@ -206,6 +206,19 @@ pub fn documented_sweep_report() -> serde_json::Value {
     serde_json::from_str(fixtures[0]).expect("the documented sweep report is JSON")
 }
 
+/// The object `onevcs usage report --json` prints, as the contract's usage-report
+/// amendment spells it: the one block fenced `json usage-report`.
+#[cfg(unix)]
+pub fn documented_usage_report() -> serde_json::Value {
+    let contract = contract();
+    let body = contract
+        .split_once("\n```json usage-report\n")
+        .and_then(|(_, block)| block.split_once("\n```"))
+        .expect("the contract spells the usage report in a block of its own")
+        .0;
+    serde_json::from_str(body).expect("the documented usage report is JSON")
+}
+
 /// The landing event the contract's closures amendment spells: the one json block in
 /// the contract that carries `"closes"`, as `{kind, payload}`.
 ///

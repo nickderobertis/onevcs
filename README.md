@@ -358,7 +358,7 @@ onevcs --help
 verification that failed, a request that was invalid, and a base that moved under
 it.
 
-![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary and export — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
+![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
 
 > Every picture in this README is a real capture of this CLI: the release binary
 > driven against a scratch host of real origins, clones and hooks, with no network

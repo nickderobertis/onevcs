@@ -1,0 +1,424 @@
+//! Which windows a request names, and the order a report reads its sources in: this
+//! machine's records, the account lookups they make due, then the CI jobs asked about.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use onevcs_usage::{Outcome, RateLimitKind, RateLimitSource, Record};
+use time::OffsetDateTime;
+
+use super::answer::{
+    earliest, empty_window, hour_before, NothingRecorded, Report, Sections, Sources, WindowAnswer,
+};
+use super::ci::{self, Hours};
+use super::group::dimensions;
+use super::owner::{self, Accounts, Owner};
+use super::requests::Requests;
+use super::window::{Ledger, Window};
+use super::{records, ReportRequest, Unreadable, WindowChoice, HOUR, SAME_RESET};
+
+/// How far back this machine keeps its records.
+const RETENTION_DAYS: i64 = 30;
+
+/// A window choice with nothing left to find out: what to answer, at what moment.
+#[derive(Debug, Clone, Copy)]
+enum Chosen {
+    Live { now: i64 },
+    Reset(i64),
+    Overlapping { from: i64, to: i64 },
+}
+
+impl Chosen {
+    /// Every moment a record answering this could have been made in: an hour either side
+    /// reaches the whole of any window that overlaps, and its neighbours' readings.
+    fn read_span(self) -> (i64, i64) {
+        match self {
+            Self::Live { now } => (now - 2 * HOUR, now + HOUR),
+            Self::Reset(reset) => (reset - 2 * HOUR, reset + HOUR + SAME_RESET),
+            Self::Overlapping { from, to } => (from - 2 * HOUR, to + 2 * HOUR),
+        }
+    }
+
+    /// The hours a CI job's calls must overlap for the job to be read.
+    fn hours(self) -> Hours {
+        match self {
+            // A live window began within the last hour and has not ended.
+            Self::Live { now } => Hours {
+                begin: now - HOUR,
+                end: now + HOUR,
+            },
+            Self::Reset(reset) => Hours {
+                begin: reset - HOUR,
+                end: reset,
+            },
+            Self::Overlapping { from, to } => Hours {
+                begin: from - HOUR,
+                end: to + HOUR,
+            },
+        }
+    }
+}
+
+pub(super) fn answer(
+    root: &Path,
+    request: &ReportRequest,
+    now: OffsetDateTime,
+) -> crate::Result<Report> {
+    let seconds = now.unix_timestamp();
+    let mut resource = request
+        .resource
+        .as_ref()
+        .map(|name| name.as_str().to_owned());
+    let chosen = match &request.window {
+        WindowChoice::Current => Chosen::Live { now: seconds },
+        WindowChoice::Reset(reset) => Chosen::Reset(i64::from(*reset)),
+        WindowChoice::Range(range) => Chosen::Overlapping {
+            from: i64::from(range.from),
+            to: i64::from(range.to),
+        },
+        WindowChoice::LastExhausted => match last_exhausted(root, resource.as_deref(), seconds) {
+            Some((exhausted, reset)) => {
+                resource = Some(exhausted);
+                Chosen::Reset(reset)
+            }
+            None => return Ok(no_exhausted_window(request)),
+        },
+    };
+    let resource = resource.as_deref();
+
+    let (from, to) = chosen.read_span();
+    let (local, mut unreadable) = records(root, from, to);
+    let mut requests = Requests::default();
+    {
+        let accounts = Accounts::known(root, local.iter());
+        let ledger = Ledger::new(&local, &accounts);
+        let answered = chosen_calls(&ledger, chosen, resource);
+        owner::look_up(root, answered.into_iter(), &mut requests, now)?;
+    }
+
+    let mut statements = Vec::new();
+    let mut all = local;
+    let ci = match &request.ci {
+        None => None,
+        Some(asked) => {
+            let fetched = ci::fetch(root, asked, chosen.hours(), (from, to), &mut requests, now)?;
+            all.extend(fetched.records);
+            unreadable.add(fetched.unreadable);
+            statements.extend(fetched.statements);
+            Some(fetched.sources)
+        }
+    };
+
+    let accounts = Accounts::known(root, all.iter());
+    let ledger = Ledger::new(&all, &accounts);
+    let sections = Sections {
+        ledger: &ledger,
+        accounts: &accounts,
+        by: dimensions(&request.by),
+    };
+    let mut windows = match chosen {
+        Chosen::Live { now } => vec![live(&sections, resource, now)],
+        Chosen::Reset(reset) => vec![resetting(&sections, resource, reset)],
+        Chosen::Overlapping { from, to } => overlapping(&sections, resource, from, to),
+    };
+    for window in &mut windows {
+        if window.sections.is_empty() && window.other_windows.is_empty() {
+            window.nothing_recorded = Some(NothingRecorded {
+                total: None,
+                remainder: None,
+                because: nothing_recorded(ci.is_some()),
+            });
+        }
+    }
+    statements.extend(accounts.warnings.iter().cloned());
+    statements.extend(unread_lines(&unreadable));
+    Ok(Report {
+        schema_version: Report::SCHEMA_VERSION,
+        asked: request.window.to_string(),
+        sources: Sources {
+            machine: onevcs_usage::machine(),
+            ci,
+            requests: requests.sent(),
+            unreadable: unreadable.count,
+        },
+        windows,
+        statements,
+    })
+}
+
+fn nothing_recorded(with_ci: bool) -> String {
+    let who = if with_ci {
+        "this machine recorded no GitHub call in this window, and no CI job read holds one"
+    } else {
+        "this machine recorded no GitHub call in this window"
+    };
+    format!("{who}, so its total and remainder are unknown")
+}
+
+fn unread_lines(unreadable: &Unreadable) -> Option<String> {
+    let first = unreadable.first.as_ref()?;
+    Some(format!(
+        "{} of the records asked for could not be read and are in no figure; the first: {first}",
+        unreadable.count
+    ))
+}
+
+fn no_exhausted_window(request: &ReportRequest) -> Report {
+    Report {
+        schema_version: Report::SCHEMA_VERSION,
+        asked: request.window.to_string(),
+        sources: Sources {
+            machine: onevcs_usage::machine(),
+            ci: None,
+            requests: Requests::default().sent(),
+            unreadable: 0,
+        },
+        windows: Vec::new(),
+        statements: vec![format!(
+            "this machine recorded no exhausted window within its {RETENTION_DAYS}-day retention; \
+             name the window to ask about, --window <the epoch second it resets at> or --window \
+             <from>..<to>, with --ci <owner/name> for its CI jobs"
+        )],
+    }
+}
+
+/// The resource and reset of the latest window this machine recorded running out.
+///
+/// Read backwards an hour at a time, so the usual answer costs a few hours' files rather
+/// than the whole store.
+fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Option<(String, i64)> {
+    let ran_out = |record: &Record| {
+        record.rate_limit_kind == Some(RateLimitKind::Primary)
+            || (record.outcome != Outcome::Cached
+                && record.rate_limit.as_ref().is_some_and(|reading| {
+                    reading.remaining == 0 && reading.source == RateLimitSource::Charged
+                }))
+    };
+    let newest = (now.div_euclid(HOUR) + 1) * HOUR;
+    for hour in 0..=RETENTION_DAYS * 24 {
+        let end = newest - hour * HOUR;
+        if !records(root, end - HOUR, end).0.iter().any(ran_out) {
+            continue;
+        }
+        // Two hours further back holds every window the evidence could belong to, and any
+        // that an hour earlier shows running out with a later reset.
+        let (around, _) = records(root, end - 3 * HOUR, end + HOUR);
+        let accounts = Accounts::known(root, around.iter());
+        let latest = Ledger::new(&around, &accounts)
+            .windows
+            .into_iter()
+            .filter(|window| resource.is_none_or(|resource| window.resource == resource))
+            .filter_map(|window| {
+                let at = window.exhausted_at()?;
+                Some((window.resets.last, at, window.resource))
+            })
+            .max();
+        if let Some((reset, _, resource)) = latest {
+            return Some((resource, reset));
+        }
+    }
+    None
+}
+
+fn asked_for(resource: Option<&str>, of: &str) -> bool {
+    resource.is_none_or(|resource| resource == of)
+}
+
+/// The windows resetting at `reset`: for each owner and resource the nearest within the
+/// bound.
+fn resetting_at<'l, 'a>(
+    ledger: &'l Ledger<'a>,
+    resource: Option<&str>,
+    reset: i64,
+) -> Vec<&'l Window<'a>> {
+    let mut nearest: BTreeMap<(&Owner, &str), &Window<'a>> = BTreeMap::new();
+    for window in &ledger.windows {
+        let distance = window.resets.distance(reset);
+        if distance > SAME_RESET || !asked_for(resource, &window.resource) {
+            continue;
+        }
+        let best = nearest
+            .entry((&window.owner, &window.resource))
+            .or_insert(window);
+        if distance < best.resets.distance(reset) {
+            *best = window;
+        }
+    }
+    nearest.into_values().collect()
+}
+
+type LooseCalls<'l, 'a> = BTreeMap<(&'l Owner, &'a str), Vec<&'a Record>>;
+
+/// Calls in `span` that no window of their owner holds.
+fn loose_in<'l, 'a>(
+    ledger: &'l Ledger<'a>,
+    resource: Option<&str>,
+    span: std::ops::Range<i64>,
+) -> LooseCalls<'l, 'a> {
+    let mut calls = LooseCalls::new();
+    for loose in &ledger.loose {
+        if span.contains(&loose.item.at.unix_timestamp()) && asked_for(resource, loose.resource) {
+            calls
+                .entry((&loose.owner, loose.resource))
+                .or_default()
+                .push(loose.item);
+        }
+    }
+    calls
+}
+
+/// This machine's records of the windows that are about to be answered: what makes a
+/// token's account worth asking about.
+fn chosen_calls<'a>(
+    ledger: &Ledger<'a>,
+    chosen: Chosen,
+    resource: Option<&str>,
+) -> Vec<&'a Record> {
+    let (windows, span) = match chosen {
+        Chosen::Live { now } => (live_windows(ledger, resource, now), now - HOUR..now + HOUR),
+        Chosen::Reset(reset) => (resetting_at(ledger, resource, reset), hour_before(reset)),
+        Chosen::Overlapping { from, to } => {
+            (overlapping_windows(ledger, resource, from, to), from..to)
+        }
+    };
+    let loose = loose_in(ledger, resource, span);
+    windows
+        .into_iter()
+        .flat_map(|window| window.calls.iter().copied())
+        .chain(loose.into_values().flatten())
+        .collect()
+}
+
+fn live_windows<'l, 'a>(
+    ledger: &'l Ledger<'a>,
+    resource: Option<&str>,
+    now: i64,
+) -> Vec<&'l Window<'a>> {
+    ledger
+        .windows
+        .iter()
+        .filter(|window| window.resets.last > now && asked_for(resource, &window.resource))
+        .collect()
+}
+
+fn live(sections: &Sections<'_, '_>, resource: Option<&str>, now: i64) -> WindowAnswer {
+    let windows = live_windows(sections.ledger, resource, now);
+    let mut answer = empty_window(None, now - HOUR, now);
+    answer.sections = windows
+        .iter()
+        .map(|window| sections.window(window))
+        .collect();
+    // A reading taken in the last hour by `GET /rate_limit` names a reset still to come.
+    let span = (now - HOUR, now + HOUR + SAME_RESET);
+    for ((owner, of), calls) in loose_in(sections.ledger, resource, now - HOUR..now + HOUR) {
+        if !windows
+            .iter()
+            .any(|w| w.owner == *owner && w.resource == of)
+        {
+            answer
+                .sections
+                .push(sections.unread(owner, of, &calls, span));
+        }
+    }
+    answer.exhausted_at = earliest(&answer.sections);
+    answer
+}
+
+fn resetting(sections: &Sections<'_, '_>, resource: Option<&str>, reset: i64) -> WindowAnswer {
+    let hour = hour_before(reset);
+    let windows = resetting_at(sections.ledger, resource, reset);
+    let mut answer = empty_window(Some(reset), hour.start, hour.end);
+    answer.sections = windows
+        .iter()
+        .map(|window| sections.window(window))
+        .collect();
+    for window in &sections.ledger.windows {
+        if windows.iter().any(|chosen| std::ptr::eq(*chosen, window))
+            || !asked_for(resource, &window.resource)
+        {
+            continue;
+        }
+        let calls = window
+            .calls
+            .iter()
+            .filter(|call| call.outcome != Outcome::Cached)
+            .filter(|call| hour.contains(&call.at.unix_timestamp()))
+            .count();
+        if calls > 0 {
+            answer.other_windows.push(sections.other(window, calls));
+        }
+    }
+    let span = (hour.start, hour.end + SAME_RESET);
+    for ((owner, of), calls) in loose_in(sections.ledger, resource, hour) {
+        // Beside its own window, such a call is the hour before's: no reading of that
+        // window reaches back to it.
+        if !windows
+            .iter()
+            .any(|w| w.owner == *owner && w.resource == of)
+        {
+            answer
+                .sections
+                .push(sections.unread(owner, of, &calls, span));
+        }
+    }
+    answer.exhausted_at = earliest(&answer.sections);
+    answer
+}
+
+fn overlapping_windows<'l, 'a>(
+    ledger: &'l Ledger<'a>,
+    resource: Option<&str>,
+    from: i64,
+    to: i64,
+) -> Vec<&'l Window<'a>> {
+    ledger
+        .windows
+        .iter()
+        .filter(|window| window.resets.starts() < to && window.resets.last > from)
+        .filter(|window| asked_for(resource, &window.resource))
+        .collect()
+}
+
+/// Each window of time that overlaps the range, answered exactly as naming its reset
+/// answers it, then whatever was called in the range outside all of them.
+fn overlapping(
+    sections: &Sections<'_, '_>,
+    resource: Option<&str>,
+    from: i64,
+    to: i64,
+) -> Vec<WindowAnswer> {
+    let mut resets: Vec<i64> = Vec::new();
+    let mut lasts: Vec<i64> = overlapping_windows(sections.ledger, resource, from, to)
+        .iter()
+        .map(|window| window.resets.last)
+        .collect();
+    lasts.sort_unstable();
+    for last in lasts {
+        if resets.last().is_none_or(|reset| last - reset > SAME_RESET) {
+            resets.push(last);
+        }
+    }
+    let mut answers: Vec<WindowAnswer> = resets
+        .iter()
+        .map(|reset| resetting(sections, resource, *reset))
+        .collect();
+    let mut outside = empty_window(None, from, to);
+    for ((owner, of), calls) in loose_in(sections.ledger, resource, from..to) {
+        let calls: Vec<&Record> = calls
+            .into_iter()
+            .filter(|call| {
+                let at = call.at.unix_timestamp();
+                !resets.iter().any(|reset| hour_before(*reset).contains(&at))
+            })
+            .collect();
+        if !calls.is_empty() {
+            outside
+                .sections
+                .push(sections.unread(owner, of, &calls, (from, to + HOUR)));
+        }
+    }
+    if answers.is_empty() || !outside.sections.is_empty() {
+        answers.push(outside);
+    }
+    answers
+}
