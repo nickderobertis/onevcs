@@ -159,7 +159,11 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
         },
         Command::Export(args) => export(args, providers),
         Command::Usage { command } => match command {
-            crate::cli::UsageCommand::Report(args) => crate::usage_mock::report(args.by.as_deref(), args.ci.as_deref()),
+            crate::cli::UsageCommand::Report(args) => crate::usage_mock::report(
+                args.window.as_deref(),
+                args.by.as_deref(),
+                args.ci.as_deref(),
+            ),
         },
         Command::Host { command } => match command {
             HostCommand::ReleaseChanges(args) => host_release_changes(args),

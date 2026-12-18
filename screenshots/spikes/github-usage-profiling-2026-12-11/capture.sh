@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # SPIKE (github-usage-profiling-2026-12-11/spike-visual) — throwaway, never lands.
 #
-# Re-capture the mock `onevcs usage report`'s three views through the repository's own
+# Re-capture the mock `onevcs usage report`'s four views through the repository's own
 # terminal-screenshot machinery: scripts/screenshots-capture.sh drives the release
-# binary in its scratch host and normalizes every scene (the three usage scenes
+# binary in its scratch host and normalizes every scene (the four usage scenes
 # included), and each usage scene is rendered with the same pinned `freeze` flags and
 # vendored font scripts/screenshots.sh uses — to PNG, since that is what a report
 # document attaches.
@@ -12,6 +12,7 @@
 #   <out-dir>/usage-report.png         the default report of the last exhausted window
 #   <out-dir>/usage-report-by-run.png  the same window by label:onepipeline.run_id
 #   <out-dir>/usage-report-by-manager-session.png  the same window by manager session
+#   <out-dir>/usage-report-no-calls.png  a window this machine recorded no call in
 # out-dir defaults to $ONEPIPELINE_NODE_SCRATCH_DIR/usage-shots.
 set -euo pipefail
 
@@ -23,7 +24,7 @@ trap 'rm -rf "$WORK"' EXIT
 bash "$REPO_ROOT/scripts/screenshots-capture.sh" "$WORK/capture"
 
 mkdir -p "$OUT"
-for scene in usage-report usage-report-by-run usage-report-by-manager-session; do
+for scene in usage-report usage-report-by-run usage-report-by-manager-session usage-report-no-calls; do
   freeze "$WORK/capture/scenes/$scene.txt" \
     --language ansi \
     --font.file "$REPO_ROOT/screenshots/fonts/JetBrainsMono-Regular.ttf" \

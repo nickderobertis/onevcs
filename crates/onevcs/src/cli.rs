@@ -148,6 +148,9 @@ pub enum UsageCommand {
 /// SPIKE: arguments for the mock `onevcs usage report`.
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 pub struct UsageReportArgs {
+    /// Which window: `last-exhausted`, or a `<from>..<to>` range.
+    #[arg(long, value_name = "WINDOW")]
+    pub window: Option<String>,
     /// Group the window's calls by one record key, such as `label:onepipeline.run_id` or `manager-session`.
     #[arg(long, value_name = "KEY")]
     pub by: Option<String>,

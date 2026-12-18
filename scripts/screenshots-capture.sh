@@ -379,11 +379,12 @@ scene status onevcs status "$PLATFORM_TOKEN"
 scene recoverable onevcs recoverable --all
 scene pool-status onevcs pool status widgets
 scene release-targets onevcs release targets widgets
-# SPIKE (github-usage-profiling-2026-12-11/spike-visual): the mock usage report's three
+# SPIKE (github-usage-profiling-2026-12-11/spike-visual): the mock usage report's four
 # views, hard-coded over fixture data. Not for landing.
-scene usage-report onevcs usage report --ci registered
-scene usage-report-by-run onevcs usage report --ci registered --by label:onepipeline.run_id
-scene usage-report-by-manager-session onevcs usage report --ci registered --by manager-session
+scene usage-report onevcs usage report --window last-exhausted --ci registered
+scene usage-report-by-run onevcs usage report --window last-exhausted --ci registered --by label:onepipeline.run_id
+scene usage-report-by-manager-session onevcs usage report --window last-exhausted --ci registered --by manager-session
+scene usage-report-no-calls onevcs usage report --window 2026-12-11T03:00Z..2026-12-11T04:00Z
 
 # `release status` is deliberately NOT a scene. Its whole answer is one line —
 # `released: crate 1.5.0 (automated, probed)` — and a one-line picture says strictly
