@@ -194,7 +194,7 @@ fn read_all(store: &Path) -> Vec<Record> {
     .expect("every line is a record")
 }
 
-// ---- The size rules, recomputed here from the contract's words by trying every prefix
+// The size rules, recomputed here from the contract's words by trying every prefix
 // and measuring with the real serialiser, so the crate's arithmetic is not its own proof.
 
 fn serialised_len(text: &str) -> usize {
@@ -1203,9 +1203,7 @@ fn the_ci_job_is_read_from_the_runner_and_is_nothing_outside_one() {
     assert_eq!(ci(), Some(expected), "one that is unset is empty");
 }
 
-// ---- Other processes: this test binary run again as one that writes.
-
-/// A process that writes `records` to `store` once `go` exists.
+/// This test binary run again, as a process that writes `records` to `store` once `go` exists.
 fn start_writer(scratch: &Path, name: &str, records: &[Record], store: &Path) -> Child {
     let this = std::env::current_exe().expect("this test binary");
     start_writer_as(Command::new(this), scratch, name, records, store)
