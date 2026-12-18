@@ -20,7 +20,7 @@ GitHub usage · core window (REST) · last exhausted
   sources       this machine: dana-wsl (its own store)
                 CI: 3 repositories listed, 2 job artifacts downloaded,
                   5 GitHub requests (a report stops at 60)
-                  sent after this window's reset, so in none of its rows
+                  recorded as this report's own calls, counted below
 
   owner             account dana (tokens 3fa1c09b, 81d2e7f4)
   account total     5,000 of 5,000 used, read 14:27:31 from a recorded call
@@ -61,11 +61,12 @@ Recorded calls before exhaustion: 3,143
   onetaskgraph                 421  13.4%
 
   CALLER                                 CALLS  SHARE
-  onepipeline launch · branch scan       1,112  35.4%
+  onepipeline launch · branch scan       1,107  35.2%
   claude agent shell                       897  28.5%
   onepipeline engine · board write-back    690  22.0%
   just gate                                403  12.8%
   release.yml / release-plz                 41   1.3%
+  onevcs usage report · CI fetch             5   0.2%
 
   CALL KIND                  CALLS  SHARE
   pulls · read                 918  29.2%
