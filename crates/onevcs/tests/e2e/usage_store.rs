@@ -679,8 +679,10 @@ fn ci_fetch_names_what_github_would_not_give_and_answers_without_it() {
     let name = |run: &str| Artifact::job_name(run, "build", span);
     let created = reset - 200;
     // An archive whose entries climb out of the cache, one that is no archive, one GitHub
-    // refuses, and one whose name says nothing of when its calls were made.
+    // refuses, one whose name says nothing of when its calls were made, and an archive
+    // whose entries name no day or hour a store has.
     let climbing_out = archive("records/../../../../escaped.jsonl", b"");
+    let of_no_day = archive("records/2026-99-99/25.jsonl", b"");
     desk.lists(
         "acme/alpha",
         &[vec![
@@ -688,6 +690,7 @@ fn ci_fetch_names_what_github_would_not_give_and_answers_without_it() {
             Artifact::named(2, &name("2"), created).holding(b"no archive"),
             Artifact::named(3, &name("3"), created),
             Artifact::named(4, "github-usage-soon", created),
+            Artifact::named(5, &name("5"), created).holding(&of_no_day),
         ]],
     );
     desk.refuses(&zip_of("acme/alpha", 3), 410, "", "Artifact has expired");
@@ -709,8 +712,9 @@ fn ci_fetch_names_what_github_would_not_give_and_answers_without_it() {
         .iter()
         .map(|job| (&job["artifact"], job["because"].as_str().expect("why")))
         .collect();
-    assert_eq!(missed.len(), 4, "{missed:#?}");
+    assert_eq!(missed.len(), 5, "{missed:#?}");
     for (at, why) in [
+        "it holds no record file",
         "does not say when its calls were made",
         "the download was refused",
         "not an archive of usage records",
@@ -1012,6 +1016,10 @@ fn an_account_lookup_is_tried_three_times_at_most_and_an_hour_apart() {
     std::fs::remove_file(desk.owner_path(nobody)).expect("the file is deleted");
     assert_eq!(ask(nobody).0, 1);
     // And one this build cannot read is never taken for a token nobody has asked about.
+    let mut uncounted = desk.owner(limited);
+    uncounted["attempts"] = 0.into();
+    desk.owner_file(limited, &uncounted);
+    assert_eq!(ask(limited).0, 0);
     desk.owner_file(nobody, &json!({"schema_version": 9}));
     let (sent, report) = ask(nobody);
     assert_eq!(sent, 0);
@@ -1987,4 +1995,52 @@ fn a_name_from_outside_cannot_write_to_the_terminal_that_shows_it() {
     // Each of the caller, the workflow, the artifact and GitHub's message is still shown.
     let shown = human.matches(r"\u{1b}[2Jbuild\n  total  0").count();
     assert!(shown >= 4, "{shown} in {human}");
+}
+
+#[test]
+fn ci_fetch_reads_compressed_records_and_takes_up_a_listing_github_broke_off() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = (now() - 5 * HOUR) / HOUR * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    let held = |id: u64| {
+        let its = climbing(mine, 5, span, &core(400, reset), |_, _| {});
+        let ci = job("acme/alpha", "build", &id.to_string());
+        Artifact::of(id, &ci, its, reset - 200).compressed()
+    };
+    let pages = [vec![held(2)], vec![held(1)]];
+    desk.lists("acme/alpha", &pages);
+    desk.refuses(&page("acme/alpha", 2), 502, "", "Bad Gateway");
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha"];
+    let report = desk.json(&asked);
+    assert_eq!(
+        desk.served(),
+        [
+            page("acme/alpha", 1),
+            page("acme/alpha", 2),
+            zip_of("acme/alpha", 2),
+        ]
+    );
+    let section = credential(window(&report), mine);
+    assert_eq!(figures(section), exact(500, 15, 485));
+    let because = &report["sources"]["ci"]["not_listed"][0]["because"];
+    assert!(because.as_str().expect("why").contains("HTTP 502"));
+
+    desk.lists("acme/alpha", &pages);
+    let report = desk.json(&asked);
+    assert_eq!(
+        desk.served(),
+        [
+            page("acme/alpha", 1),
+            page("acme/alpha", 2),
+            zip_of("acme/alpha", 1),
+        ]
+    );
+    let section = credential(window(&report), mine);
+    assert_eq!(figures(section), exact(500, 20, 480));
+    assert_eq!(report["sources"]["ci"]["not_listed"], json!([]));
+    desk.report(&asked);
+    assert_eq!(desk.served(), [""; 0], "what was read compressed is kept");
 }

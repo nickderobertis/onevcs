@@ -302,6 +302,20 @@ impl Artifact {
         self
     }
 
+    /// The same records, each hour's file compressed as a store's are once old.
+    pub fn compressed(mut self) -> Self {
+        let archive = self.archive.expect("a job's records");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).expect("an archive");
+        assert_eq!(archive.len(), 1, "one hour's records");
+        let mut file = archive.by_index(0).expect("an entry");
+        let name = file.name().expect("a name").into_owned();
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::copy(&mut file, &mut packed).expect("compressed");
+        let packed = packed.finish().expect("compressed");
+        self.archive = Some(self::archive(&format!("{name}.gz"), &packed));
+        self
+    }
+
     pub fn expired(mut self) -> Self {
         self.expires = Some(now() - HOUR);
         self.gone = true;

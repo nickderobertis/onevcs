@@ -12,6 +12,7 @@ use flate2::read::MultiGzDecoder;
 use onevcs_usage::Record;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::format_description::well_known::Rfc3339;
+use time::macros::format_description;
 use time::OffsetDateTime;
 
 use super::answer::job_of;
@@ -612,14 +613,15 @@ fn expanded_length(mut expanding: impl Read) -> u64 {
 fn record_file(name: &str) -> Option<(String, String)> {
     let mut parts = name.split('/');
     let (records, day, file) = (parts.next()?, parts.next()?, parts.next()?);
-    let is_day = day.len() == 10
-        && day.bytes().enumerate().all(|(at, byte)| match at {
-            4 | 7 => byte == b'-',
-            _ => byte.is_ascii_digit(),
-        });
-    let is_records = ids::is_safe_name(file)
-        && file.bytes().take(2).all(|byte| byte.is_ascii_digit())
-        && (file.ends_with(".jsonl") || file.ends_with(".jsonl.gz"));
+    let is_day = time::Date::parse(day, format_description!("[year]-[month]-[day]")).is_ok();
+    let is_hour = |hour: &str| hour.len() == 2 && hour.parse::<u8>().is_ok_and(|hour| hour < 24);
+    let is_records = file.split_once('.').is_some_and(|(hour, kind)| {
+        let late = kind
+            .strip_prefix("late-")
+            .and_then(|late| late.strip_suffix(".jsonl"));
+        is_hour(hour)
+            && (kind == "jsonl" || kind == "jsonl.gz" || late.is_some_and(ids::is_safe_name))
+    });
     (records == "records" && parts.next().is_none() && is_day && is_records)
         .then(|| (day.to_owned(), file.to_owned()))
 }

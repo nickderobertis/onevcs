@@ -152,12 +152,15 @@ fn standing(root: &Path, fingerprint: &str) -> Result<Standing, String> {
     if file.schema_version != SCHEMA_VERSION {
         return Err(unusable(format!("schema_version {}", file.schema_version)));
     }
+    if !(1..=ATTEMPTS).contains(&file.attempts) {
+        return Err(unusable(format!("attempts {}", file.attempts)));
+    }
     let last = OffsetDateTime::parse(&file.last_attempt_at, &Rfc3339)
         .map_err(|e| unusable(e.to_string()))?;
     Ok(match file.state {
         State::Known { account } => Standing::Known(account),
         State::None { .. } => Standing::Closed,
-        State::Pending { .. } if file.attempts >= ATTEMPTS => Standing::Closed,
+        State::Pending { .. } if file.attempts == ATTEMPTS => Standing::Closed,
         State::Pending { .. } => Standing::Pending {
             attempts: file.attempts,
             last,
