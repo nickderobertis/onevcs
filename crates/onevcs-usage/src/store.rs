@@ -229,11 +229,7 @@ fn next_line(reader: &mut dyn BufRead) -> io::Result<Option<Vec<u8>>> {
     let mut line = Vec::new();
     let mut started = false;
     loop {
-        let buffered = match reader.fill_buf() {
-            Ok(buffered) => buffered,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
+        let buffered = reader.fill_buf()?;
         if buffered.is_empty() {
             return Ok(started.then_some(line));
         }

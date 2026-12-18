@@ -45,10 +45,12 @@ pub struct Record {
     /// Which of GitHub's APIs was asked.
     pub kind: Kind,
     /// The HTTP method.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract makes this free-form and bounded by `record()`: a type that refused a method would drop the record of a request that was made.
     #[cfg_attr(test, schemars(length(max = 10)))]
     pub method: String,
     /// The request path with its repository as `{owner}/{repo}`, each all-digit segment as
     /// `{n}`, and its query reduced to sorted keys; `/graphql` for GraphQL.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract makes normalising a path the writer's and bounding it `record()`'s, whose cut routes are themselves no path a normaliser would admit.
     #[cfg_attr(test, schemars(length(max = 128)))]
     pub route: String,
     /// The GraphQL operation name, where the request names one.
@@ -190,6 +192,7 @@ pub struct Credential {
     /// The token's kind, read from its prefix: `classic-pat` (`ghp_`), `fine-grained-pat`
     /// (`github_pat_`), `oauth` (`gho_`), `user-to-server` (`ghu_`), `installation`
     /// (`ghs_`), else `unknown`.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract makes this free-form with a bound of its own, so that a kind GitHub adds later is recorded without a new schema version.
     #[serde(rename = "type")]
     #[cfg_attr(test, schemars(length(max = 24)))]
     pub token_type: String,

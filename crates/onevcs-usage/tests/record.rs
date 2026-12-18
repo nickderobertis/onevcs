@@ -1429,10 +1429,10 @@ fn the_manager_session_is_the_first_that_holds_a_session_id() {
 
 #[test]
 fn only_the_rate_limit_endpoint_reads_its_own_counter() {
-    assert_eq!(
-        rate_limit_source("/rate_limit"),
-        RateLimitSource::RateLimitEndpoint
-    );
+    for route in ["/rate_limit", "/rate_limit?page"] {
+        let source = rate_limit_source(route);
+        assert_eq!(source, RateLimitSource::RateLimitEndpoint, "{route}");
+    }
     for route in [
         "/graphql",
         "/user",

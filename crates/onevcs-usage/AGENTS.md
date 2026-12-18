@@ -15,6 +15,3 @@ Instructions that are true of `crates/onevcs-usage` and nowhere else.
   second time with the derives `cfg(test)` turns on, so `model.rs` names nothing outside
   itself. Before the first release of a version, regenerate with
   `ONEVCS_USAGE_WRITE_SCHEMA=1 just test-one the_committed_schema_is_the_one_the_types_generate`.
-- **`record()` takes no lock because an hour's age has one measure.** Appends to an
-  hour's file stop 47 hours after the hour *ended*; whatever replaces that file waits for
-  48 hours by the same measure, or it can drop a record being appended.
