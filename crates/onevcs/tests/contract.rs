@@ -7705,6 +7705,12 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
     ));
     assert_eq!("registered".parse(), Ok(CiScope::Registered));
 
+    let usage = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs usage report "))
+        .expect("the amendment spells the verb's usage");
+    assert_eq!(spelled_flags(&usage), parser_flags(&["usage", "report"]));
+
     let source = repo_file("crates/onevcs/src/usage.rs");
     let exported: BTreeSet<&str> = source
         .lines()

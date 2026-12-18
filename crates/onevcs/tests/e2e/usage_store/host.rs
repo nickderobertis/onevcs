@@ -268,7 +268,7 @@ impl Artifact {
             archive: Some(zipped(store.path())),
             ..Self::named(
                 id,
-                &format!("github-usage-{first}-{last}-{}-1-{}", ci.run_id, ci.job),
+                &Self::job_name(&ci.run_id, &ci.job, (first, last)),
                 created,
             )
         }
@@ -286,9 +286,15 @@ impl Artifact {
         }
     }
 
-    /// A well-formed job artifact name over `span`, whose archive a journey supplies.
-    pub fn job_name(run: &str, span: (i64, i64)) -> String {
-        format!("github-usage-{}-{}-{run}-1-build", span.0, span.1)
+    /// The name the contract gives the artifact of a job's first attempt.
+    pub fn job_name(run: &str, job: &str, (first, last): (i64, i64)) -> String {
+        crate::support::documented_usage_artifact_name()
+            .replace("<first>", &first.to_string())
+            .replace("<last>", &last.to_string())
+            .replace("<run_id>", run)
+            .replace("<run_attempt>", "1")
+            .replace("<job>", job)
+            .replace("[-<instance>]", "")
     }
 
     pub fn holding(mut self, archive: &[u8]) -> Self {
@@ -392,7 +398,7 @@ if [ "$1" = auth ]; then
     done
   fi
   if [ -n "$GH_TOKEN$GITHUB_TOKEN" ]; then echo "${GH_TOKEN:-$GITHUB_TOKEN}"; exit 0; fi
-  cat "$dir/accounts/$6" 2>/dev/null || { echo "no oauth token found" >&2; exit 1; }
+  cat "$dir/accounts/${6:-active}" 2>/dev/null || { echo "no oauth token found" >&2; exit 1; }
   exit 0
 fi
 for arg in "$@"; do last="$arg"; done
@@ -496,8 +502,12 @@ impl Desk {
 
     /// Signs `gh` in to `login` with `token`.
     pub fn signed_in(&self, login: &str, token: Token) {
-        let config = self.path().join(".config/gh");
-        std::fs::create_dir_all(&config).expect("gh's configuration");
+        self.signed_in_at(&self.path().join(".config/gh"), login, token);
+    }
+
+    /// The same, with `gh`'s configuration in `config`.
+    pub fn signed_in_at(&self, config: &Path, login: &str, token: Token) {
+        std::fs::create_dir_all(config).expect("gh's configuration");
         std::fs::write(
             config.join("hosts.yml"),
             format!("github.com:\n    users:\n        {login}:\n    git_protocol: https\n    user: {login}\n"),
@@ -656,7 +666,7 @@ impl Desk {
     pub fn json(&self, args: &[&str]) -> Value {
         let args: Vec<&str> = args.iter().copied().chain(["--json"]).collect();
         let answer: Value = serde_json::from_str(&self.human(&args)).expect("the answer is JSON");
-        let spelled = shape(&crate::support::documented_usage_report());
+        let spelled = shape(&crate::support::documented_usage("report"));
         let unspelled: Vec<String> = shape(&answer).difference(&spelled).cloned().collect();
         assert_eq!(unspelled, [""; 0], "fields docs/contract.md does not spell");
         answer

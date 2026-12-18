@@ -206,17 +206,28 @@ pub fn documented_sweep_report() -> serde_json::Value {
     serde_json::from_str(fixtures[0]).expect("the documented sweep report is JSON")
 }
 
-/// The object `onevcs usage report --json` prints, as the contract's usage-report
-/// amendment spells it: the one block fenced `json usage-report`.
+/// An object of the contract's usage-report amendment: the one block fenced `json
+/// usage-<name>`, which is `report`, what `--json` prints, or a file the report stores.
 #[cfg(unix)]
-pub fn documented_usage_report() -> serde_json::Value {
+pub fn documented_usage(name: &str) -> serde_json::Value {
     let contract = contract();
     let body = contract
-        .split_once("\n```json usage-report\n")
+        .split_once(&format!("\n```json usage-{name}\n"))
         .and_then(|(_, block)| block.split_once("\n```"))
-        .expect("the contract spells the usage report in a block of its own")
+        .unwrap_or_else(|| panic!("the contract spells usage-{name} in a block of its own"))
         .0;
-    serde_json::from_str(body).expect("the documented usage report is JSON")
+    serde_json::from_str(body).expect("the documented object is JSON")
+}
+
+/// How the contract names a job's usage artifact, its placeholders as written.
+#[cfg(unix)]
+pub fn documented_usage_artifact_name() -> String {
+    let contract = contract();
+    let (_, name) = contract
+        .split_once("`github-usage-<first>")
+        .expect("the contract names the artifact");
+    let (name, _) = name.split_once('`').expect("the name is closed");
+    format!("github-usage-<first>{name}")
 }
 
 /// The landing event the contract's closures amendment spells: the one json block in

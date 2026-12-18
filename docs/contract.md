@@ -8405,7 +8405,7 @@ limit left unread is named, and the next report goes on from it.
 **What it stores**, beside `records/` in the layout above, every object with
 `schema_version` 1 and every time RFC 3339:
 
-```json
+```json usage-owner
 {"schema_version": 1, "state": "known", "account": {"id": 1, "login": "dana"},
  "attempts": 1, "last_attempt_at": "2026-12-18T20:00:00.000Z"}
 ```
@@ -8414,7 +8414,7 @@ limit left unread is named, and the next report goes on from it.
 `pending`, where it did not answer. `account` is null but for `known`. `known` and `none`
 are final, as is `pending` after three `attempts`, until a person deletes the file.
 
-```json
+```json usage-listing
 {"schema_version": 1, "listed_at": "2026-12-18T20:00:00.000Z",
  "complete_from": "2026-12-18T10:00:01.000Z", "next_page": 59,
  "artifacts": [{"id": 1, "name": "github-usage-1797003013-1797003600-77-1-release",
@@ -8425,7 +8425,7 @@ are final, as is `pending` after three `attempts`, until a person deletes the fi
 back to `complete_from`. `next_page` is there only where the 60 cut the listing short, and
 is the page the next report goes on from.
 
-```json
+```json usage-artifact
 {"schema_version": 1, "expires_at": "2027-03-18T10:05:00.000Z"}
 ```
 

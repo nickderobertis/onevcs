@@ -14,6 +14,8 @@
 use onevcs_usage::{CostBasis, RateLimitKind, RateLimitSource, Record};
 use serde_json::{json, Value};
 
+use crate::support::documented_usage;
+
 mod host;
 mod reading;
 
@@ -23,7 +25,7 @@ use host::{
 };
 use reading::{
     account, account_of, agree, credential, figures, fingerprints, groups, is_credential, list,
-    row, rows, sorted, strings, window,
+    row, rows, shape, sorted, strings, window,
 };
 
 const NOT_READ: &str = "spend not read here";
@@ -556,6 +558,12 @@ fn ci_fetch_reads_only_the_pages_and_artifacts_a_window_needs_and_each_once() {
         keys(&listing),
         ["artifacts", "complete_from", "listed_at", "schema_version"]
     );
+    let mut spelled = shape(&documented_usage("listing"));
+    assert!(
+        spelled.remove(".next_page"),
+        "only a listing cut short has one"
+    );
+    assert_eq!(shape(&listing), spelled);
     assert_eq!(listing["schema_version"], 1);
     let complete = listing["complete_from"].as_str().expect("a time");
     assert!(complete <= stamp(begin).as_str(), "{complete}");
@@ -575,6 +583,8 @@ fn ci_fetch_reads_only_the_pages_and_artifacts_a_window_needs_and_each_once() {
     );
     for (id, artifact) in [(90, &pages[0][0]), (70, &pages[1][0]), (60, &pages[2][0])] {
         let entry = cache.join(id.to_string());
+        let says = read_json(&entry.join("artifact.json"));
+        assert_eq!(shape(&says), shape(&documented_usage("artifact")));
         assert_eq!(
             read_json(&entry.join("artifact.json")),
             json!({"schema_version": 1, "expires_at": artifact.expires.map(stamp)})
@@ -666,7 +676,7 @@ fn ci_fetch_names_what_github_would_not_give_and_answers_without_it() {
     let reset = now() - 5 * HOUR;
     let span = (reset - 3000, reset - 300);
     desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
-    let name = |run: &str| Artifact::job_name(run, span);
+    let name = |run: &str| Artifact::job_name(run, "build", span);
     let created = reset - 200;
     // An archive whose entries climb out of the cache, one that is no archive, one GitHub
     // refuses, and one whose name says nothing of when its calls were made.
@@ -878,6 +888,7 @@ fn a_token_s_account_is_asked_once_and_an_unknown_one_turns_remainders_into_rang
             "state"
         ]
     );
+    assert_eq!(shape(&kept), shape(&documented_usage("owner")));
     assert_eq!(kept["state"], "known");
     assert_eq!(kept["account"], json!({"id": 1, "login": "dana"}));
     assert_eq!(kept["attempts"], 1);
@@ -1271,6 +1282,8 @@ fn ci_fetch_stops_at_sixty_requests_names_what_is_left_and_goes_on_next_time() {
         .map(|at| vec![Artifact::named(1000 - at, "logs", now() - 600 - at as i64)])
         .collect();
     pages.push(vec![held("acme/beta", 3)]);
+    let later = Artifact::job_name("9", "later", (now() - 1200, now() - 900));
+    pages[0][0].name = later;
     desk.lists("acme/beta", &pages);
     desk.lists("acme/gamma", &[vec![held("acme/gamma", 4)]]);
     desk.served();
@@ -1301,7 +1314,9 @@ fn ci_fetch_stops_at_sixty_requests_names_what_is_left_and_goes_on_next_time() {
     let undone = of(&ci["not_downloaded"], "artifact");
     assert_eq!(undone.len(), 2);
     let listing = desk.store().join("ci-cache/acme/beta/listing.json");
-    assert_eq!(read_json(&listing)["next_page"], 59);
+    let cut_short = read_json(&listing);
+    assert_eq!(cut_short["next_page"], 59);
+    assert_eq!(shape(&cut_short), shape(&documented_usage("listing")));
 
     // Asked again, only what was not read: beta from where it stopped, gamma, four jobs.
     let human = desk.human(&asked);
@@ -1366,6 +1381,15 @@ fn a_person_is_told_what_the_request_ceiling_left_unread() {
     ] {
         assert!(human.contains(&line), "{line} in {human}");
     }
+
+    // Listed again from the first page, beta goes on from where it stopped once that page
+    // meets what is kept.
+    let refreshed: Vec<&str> = asked.iter().copied().chain(["--refresh"]).collect();
+    desk.human(&refreshed);
+    let mut expected = vec![page("acme/alpha", 1), page("acme/beta", 1)];
+    expected.extend((60..=70).map(|number| page("acme/beta", number)));
+    expected.extend([page("acme/gamma", 1), zip_of("acme/alpha", 1)]);
+    assert_eq!(desk.served(), expected);
 }
 
 #[test]
@@ -1452,9 +1476,9 @@ fn the_json_report_carries_every_field_the_contract_spells() {
     for window in [reset, reset - 48 * HOUR] {
         let window = window.to_string();
         let args: Vec<&str> = args.iter().copied().chain([window.as_str()]).collect();
-        carried.extend(reading::shape(&desk.json(&args)));
+        carried.extend(shape(&desk.json(&args)));
     }
-    let spelled = reading::shape(&crate::support::documented_usage_report());
+    let spelled = shape(&documented_usage("report"));
     let missing: Vec<&String> = spelled.difference(&carried).collect();
     assert!(missing.is_empty(), "{missing:#?}");
 }
@@ -1618,9 +1642,15 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
     // 80 MiB of nothing, in a few KiB.
     let bomb = archive("records/2026-01-01/00.jsonl", &vec![0; 80 << 20]);
     assert!(bomb.len() < 1 << 20);
-    let name = Artifact::job_name("1", span);
-    let held = Artifact::named(1, &name, reset - 200).holding(&bomb);
-    desk.lists("acme/alpha", &[vec![held]]);
+    let mut compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut compressed, &vec![0; 80 << 20]).expect("compressed");
+    let compressed = compressed.finish().expect("compressed");
+    let inner = archive("records/2026-01-01/00.jsonl.gz", &compressed);
+    let held = |id: u64, bytes: &[u8]| {
+        let name = Artifact::job_name(&id.to_string(), "build", span);
+        Artifact::named(id, &name, reset - 200).holding(bytes)
+    };
+    desk.lists("acme/alpha", &[vec![held(1, &bomb), held(2, &inner)]]);
     let window_arg = reset.to_string();
     let args = ["--window", &window_arg, "--ci", "acme/proxy,acme/alpha"];
     let report = desk.json(&args);
@@ -1632,10 +1662,13 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
     let why = |missed: &Value| missed["because"].as_str().expect("why").to_owned();
     let unlisted = why(&ci["not_listed"][0]);
     assert!(unlisted.contains("not one this build reads"), "{unlisted}");
-    let undone = why(&ci["not_downloaded"][0]);
-    assert!(undone.contains("it unpacks to over"), "{undone}");
+    let undone = list(&ci["not_downloaded"]);
+    assert_eq!(undone.len(), 2);
+    for one in undone {
+        assert!(why(one).contains("it unpacks to over"), "{one}");
+    }
     let cache = desk.store().join("ci-cache/acme/alpha");
-    assert!(tree(&cache).iter().all(|file| !file.ends_with("00.jsonl")));
+    assert!(!cache.join("1").exists() && !cache.join("2").exists());
 }
 
 #[test]
@@ -1822,4 +1855,99 @@ fn ci_fetch_stops_downloading_at_a_rate_limit_and_takes_an_artifact_with_no_stat
         let because = one["because"].as_str().expect("why");
         assert!(because.contains("HTTP 429"), "{because}");
     }
+}
+
+#[test]
+fn a_token_gh_holds_is_found_wherever_gh_keeps_its_configuration() {
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let window_arg = reset.to_string();
+    for (variable, directory) in [
+        (Some("GH_CONFIG_DIR"), "elsewhere"),
+        (Some("XDG_CONFIG_HOME"), "xdg"),
+        // No configuration to read the accounts from: gh answers for the active one.
+        (None, ""),
+    ] {
+        let desk = Desk::new();
+        desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+        desk.names(mine, 1, "dana");
+        let directory = desk.path().join(directory);
+        match variable {
+            Some(variable) => {
+                desk.set(variable, &directory.display().to_string());
+                let config = match variable {
+                    "XDG_CONFIG_HOME" => directory.join("gh"),
+                    _ => directory,
+                };
+                desk.signed_in_at(&config, "dana", mine);
+            }
+            None => {
+                let held = desk.path().join("accounts/active");
+                std::fs::write(held, mine.value()).expect("the token gh holds");
+            }
+        }
+        let report = desk.json(&["--window", &window_arg]);
+        account(window(&report), "dana");
+        assert_eq!(lookups(&desk), 1, "{variable:?}");
+    }
+}
+
+#[test]
+fn ci_fetch_of_registered_repositories_says_so_where_there_are_none() {
+    let desk = Desk::new();
+    let report = desk.report(&["--ci", "registered"]);
+    let said = strings(&report["statements"]).join("\n");
+    assert!(
+        said.contains("no GitHub repository is registered"),
+        "{said}"
+    );
+    assert_eq!(desk.served(), [""; 0]);
+}
+
+#[test]
+fn ci_fetch_goes_on_to_the_page_that_may_hold_more_of_the_same_second() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let second = now() - 20 * HOUR;
+    let ci = job("acme/alpha", "build", "1");
+    let reset = second + HOUR;
+    let its = climbing(mine, 5, (second, second + 1), &core(90, reset), |_, _| {});
+    // Two artifacts uploaded in one second, a page boundary between them.
+    let pages = [
+        vec![
+            Artifact::named(3, "logs", second + 2 * HOUR),
+            Artifact::named(2, "logs", second),
+        ],
+        vec![Artifact::of(1, &ci, its, second)],
+    ];
+    desk.lists("acme/alpha", &pages);
+    let ask = |reset: i64| desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    ask(reset + 1);
+    assert_eq!(desk.served(), [page("acme/alpha", 1)]);
+    let report = ask(reset);
+    assert_eq!(
+        desk.served(),
+        [
+            page("acme/alpha", 1),
+            page("acme/alpha", 2),
+            zip_of("acme/alpha", 1),
+        ]
+    );
+    assert_eq!(figures(credential(window(&report), mine)), exact(90, 5, 85));
+}
+
+#[test]
+fn a_total_is_dated_by_the_first_call_that_read_it() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let first = reset - 2000;
+    for at in [first, first + 60] {
+        let top = core(90, reset);
+        desk.keep(&climbing(mine, 1, (at, at + 1), &top, |_, _| {}));
+    }
+    let report = desk.report(&["--window", &reset.to_string()]);
+    let section = credential(window(&report), mine);
+    assert_eq!(section["total"]["read_at"], stamp(first));
 }

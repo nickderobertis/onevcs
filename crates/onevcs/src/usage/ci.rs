@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
+use flate2::read::MultiGzDecoder;
 use onevcs_usage::Record;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::format_description::well_known::Rfc3339;
@@ -31,7 +32,10 @@ const ARTIFACT_PREFIX: &str = "github-usage-";
 /// machine's clock may run ahead of the one GitHub stamps artifacts by.
 const CLOCK_MARGIN: time::Duration = time::Duration::minutes(5);
 
-/// The most one artifact may unpack to. The busiest job sized for records a few thousand
+/// The furthest page a kept listing may name: more than any repository's artifacts fill.
+const LAST_PAGE: u32 = 1_000_000;
+
+/// The most one artifact may unpack to, its compressed record files expanded. The busiest job sized for records a few thousand
 /// calls of at most 4 KiB.
 const UNPACKED_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -194,7 +198,7 @@ pub(super) fn fetch(
             directory: &directory,
             repository: &repository,
             hours,
-            refreshed: asked.listings == Listings::Refreshed,
+            listings: asked.listings,
             now,
         }
         .take(requests);
@@ -296,7 +300,7 @@ struct List<'q> {
     directory: &'q Path,
     repository: &'q RepositorySlug,
     hours: Hours,
-    refreshed: bool,
+    listings: Listings,
     /// The moment the report answers at, which decides what has expired.
     now: OffsetDateTime,
 }
@@ -321,7 +325,9 @@ impl List<'_> {
         let listing: Listing = serde_json::from_str(&text).ok()?;
         let coherent = listing.schema_version == SCHEMA_VERSION
             && listing.complete_from <= listing.listed_at
-            && listing.next_page.is_none_or(|page| page > 1);
+            && listing
+                .next_page
+                .is_none_or(|page| (2..=LAST_PAGE).contains(&page));
         coherent.then_some(listing)
     }
 
@@ -340,9 +346,9 @@ impl List<'_> {
                 incomplete: Some(error.to_string()),
             };
         }
-        let current = kept
-            .as_ref()
-            .filter(|kept| !self.refreshed && kept.listed_at.0.unix_timestamp() >= self.hours.end);
+        let current = kept.as_ref().filter(|kept| {
+            self.listings == Listings::Kept && kept.listed_at.0.unix_timestamp() >= self.hours.end
+        });
         if current.is_some_and(|kept| self.reaches_back(kept.complete_from)) {
             return Taken {
                 listing: kept,
@@ -562,14 +568,22 @@ fn unpack(archive: &[u8], into: &Path) -> Result<(), String> {
             continue;
         };
         let directory = into.join("records").join(day);
-        let path = directory.join(hour);
+        let path = directory.join(&hour);
         let mut contents = Vec::new();
         file.by_ref()
             .take(room + 1)
             .read_to_end(&mut contents)
             .map_err(|e| unusable(e.to_string()))?;
+        let expanded = if hour.ends_with(".gz") {
+            // One that breaks off is the reader's to report: what matters here is how much
+            // it would make that reader hold.
+            let expanding = MultiGzDecoder::new(&contents[..]).take(room + 1);
+            expanded_length(expanding)
+        } else {
+            contents.len() as u64
+        };
         room = room
-            .checked_sub(contents.len() as u64)
+            .checked_sub(expanded.max(contents.len() as u64))
             .ok_or_else(|| unusable(format!("it unpacks to over {UNPACKED_LIMIT} bytes")))?;
         std::fs::create_dir_all(&directory)
             .and_then(|()| std::fs::write(&path, &contents))
@@ -581,6 +595,15 @@ fn unpack(archive: &[u8], into: &Path) -> Result<(), String> {
     } else {
         Err(unusable("it holds no record file".to_owned()))
     }
+}
+
+fn expanded_length(mut expanding: impl Read) -> u64 {
+    let mut length = 0;
+    let mut chunk = [0; 8192];
+    while let Ok(read @ 1..) = expanding.read(&mut chunk) {
+        length += read as u64;
+    }
+    length
 }
 
 /// The day and file of a path the store's layout names a record file by. An archive comes
