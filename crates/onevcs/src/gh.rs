@@ -141,6 +141,36 @@ fn kind_of(args: &[&str]) -> &'static str {
 /// is started: a process that started is counted on the calling thread before its answer
 /// is read, so one that exits non-zero is counted and one that never started is not.
 pub(crate) fn output_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output> {
+    start(args, env)?
+        .wait_with_output()
+        .map_err(error::at("run", &program()))
+}
+
+/// [`output_with_env`] for an answer somebody else sized: `None` where its standard output
+/// runs past `limit` bytes, the process ended there rather than read to its end.
+pub(crate) fn output_within(args: &[&str], limit: u64) -> Result<Option<std::process::Output>> {
+    use std::io::Read as _;
+
+    let mut started = start(args, &[])?;
+    let mut written = Vec::new();
+    let read = match started.stdout.take() {
+        Some(out) => out.take(limit + 1).read_to_end(&mut written),
+        None => Ok(0),
+    };
+    let over = written.len() as u64 > limit;
+    if over {
+        // One that has already exited is the same answer.
+        let _ = started.kill();
+    }
+    let mut output = started
+        .wait_with_output()
+        .map_err(error::at("run", &program()))?;
+    read.map_err(error::at("run", &program()))?;
+    output.stdout = written;
+    Ok((!over).then_some(output))
+}
+
+fn start(args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Child> {
     let started = Command::new(program())
         .args(args)
         .envs(env.iter().copied())
@@ -150,9 +180,7 @@ pub(crate) fn output_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<std
         .spawn()
         .map_err(error::at("run", &program()))?;
     crate::remote_calls::count(kind_of(args));
-    started
-        .wait_with_output()
-        .map_err(error::at("run", &program()))
+    Ok(started)
 }
 
 /// Run one `gh` invocation and return its standard output.

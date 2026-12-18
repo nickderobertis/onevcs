@@ -35,7 +35,7 @@ const CLOCK_MARGIN: time::Duration = time::Duration::minutes(5);
 /// The furthest page a kept listing may name: more than any repository's artifacts fill.
 const LAST_PAGE: u32 = 1_000_000;
 
-/// The most one artifact may unpack to, its compressed record files expanded. The busiest job sized for records a few thousand
+/// The most one artifact may hold, as an archive and unpacked, its compressed record files expanded. The busiest job sized for records a few thousand
 /// calls of at most 4 KiB.
 const UNPACKED_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -528,11 +528,12 @@ fn cached(
         return Ok(entry);
     }
     requests.admits()?;
-    let archive = requests.download(&format!(
+    let path = format!(
         "repos/{}/actions/artifacts/{}/zip",
         repository.as_str(),
         artifact.id
-    ))?;
+    );
+    let archive = requests.download(&path, UNPACKED_LIMIT)?;
     let unkept = |error: std::io::Error| format!("it could not be kept: {error}");
     let unpacked = tempfile::Builder::new()
         .prefix(".unpacking-")

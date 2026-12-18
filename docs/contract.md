@@ -8535,7 +8535,7 @@ and `unspecified` are each shaped as `answered` is.
               }
             ]
           },
-          "after_exhaustion": {
+          "rate_limited": {
             "calls": 0,
             "primary": {"calls": 0, "spend": 0, "spend_at_least": false, "groups": [], "tables": []},
             "secondary": {"calls": 0, "spend": 0, "spend_at_least": false, "groups": [], "tables": []},

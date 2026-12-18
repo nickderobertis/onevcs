@@ -109,7 +109,7 @@ pub(super) struct Section {
     pub labels_truncated: usize,
     pub fields_truncated: usize,
     pub answered: Split,
-    pub after_exhaustion: AfterExhaustion,
+    pub rate_limited: RateLimited,
 }
 
 /// A total and the remainder it leaves, or why there is neither. Each form writes all
@@ -184,7 +184,7 @@ pub(super) struct EndpointReading {
 
 /// The calls GitHub refused for a rate limit, by which limit refused them.
 #[derive(Debug, Clone, Serialize)]
-pub(super) struct AfterExhaustion {
+pub(super) struct RateLimited {
     pub calls: usize,
     pub primary: Split,
     pub secondary: Split,
@@ -337,7 +337,7 @@ impl<'a> Sections<'_, 'a> {
             labels_truncated: calls.iter().filter(|call| call.labels_truncated).count(),
             fields_truncated: calls.iter().filter(|call| call.fields_truncated).count(),
             answered: Split::new(&answered, &self.by),
-            after_exhaustion: AfterExhaustion {
+            rate_limited: RateLimited {
                 calls: refused.len(),
                 primary: refused_by(Some(RateLimitKind::Primary)),
                 secondary: refused_by(Some(RateLimitKind::Secondary)),

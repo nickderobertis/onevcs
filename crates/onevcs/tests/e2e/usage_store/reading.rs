@@ -343,7 +343,7 @@ fn section_shown(text: &Text, section: &Value) {
             thousands(&reading["used"])
         )]);
     }
-    let after = &section["after_exhaustion"];
+    let after = &section["rate_limited"];
     text.has(&[format!("rate limited {} call", thousands(&after["calls"]))]);
     text.has(&[format!(
         "{} primary, {} secondary",

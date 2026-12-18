@@ -139,7 +139,7 @@ fn an_exhausted_window_is_divided_into_recorded_spend_by_caller_and_one_remainde
             (pair("onetaskgraph", "onepipeline"), 260, 200),
         ]
     );
-    let after = &section["after_exhaustion"];
+    let after = &section["rate_limited"];
     assert_eq!(after["calls"], 600);
     assert_eq!(
         groups(&after["primary"], &dimensions),
@@ -232,7 +232,7 @@ fn a_live_window_keeps_its_figures_however_its_calls_are_grouped() {
         let section = credential(window(&report), mine).clone();
         assert_eq!(figures(&section), exact(1200, 1000, 200), "--by {by}");
         assert_eq!(section["answered"]["calls"], 1000);
-        assert_eq!(section["after_exhaustion"]["calls"], 0);
+        assert_eq!(section["rate_limited"]["calls"], 0);
         section["answered"].clone()
     };
     let pair = |tool: &str, caller: &str| vec![tool.to_owned(), caller.to_owned()];
@@ -1509,7 +1509,7 @@ fn a_window_with_no_reading_to_trust_gives_its_calls_and_no_total() {
     );
     assert_eq!(section["recorded_spend"]["amount"], 5);
     assert_eq!(section["exhausted_at"], Value::Null);
-    let after = &section["after_exhaustion"];
+    let after = &section["rate_limited"];
     assert_eq!(after["calls"], 3);
     assert_eq!(rows(&after["unspecified"], "tool"), [row("onevcs", 3)]);
     let human = desk.human(&args);
@@ -1650,7 +1650,12 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
         let name = Artifact::job_name(&id.to_string(), "build", span);
         Artifact::named(id, &name, reset - 200).holding(bytes)
     };
-    desk.lists("acme/alpha", &[vec![held(1, &bomb), held(2, &inner)]]);
+    // And one that is as large as it says.
+    let large = vec![0; (64 << 20) + 1];
+    desk.lists(
+        "acme/alpha",
+        &[vec![held(3, &large), held(2, &inner), held(1, &bomb)]],
+    );
     let window_arg = reset.to_string();
     let args = ["--window", &window_arg, "--ci", "acme/proxy,acme/alpha"];
     let report = desk.json(&args);
@@ -1663,8 +1668,12 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
     let unlisted = why(&ci["not_listed"][0]);
     assert!(unlisted.contains("not one this build reads"), "{unlisted}");
     let undone = list(&ci["not_downloaded"]);
-    assert_eq!(undone.len(), 2);
-    for one in undone {
+    assert_eq!(undone.len(), 3);
+    assert!(
+        why(&undone[0]).contains("the archive is over"),
+        "{undone:#?}"
+    );
+    for one in &undone[1..] {
         assert!(why(one).contains("it unpacks to over"), "{one}");
     }
     let cache = desk.store().join("ci-cache/acme/alpha");

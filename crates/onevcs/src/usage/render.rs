@@ -252,7 +252,7 @@ fn owner(f: &mut Formatter<'_>, section: &Section, machine: &str) -> fmt::Result
         );
         line(f, "truncated", &text)?;
     }
-    let refused = &section.after_exhaustion;
+    let refused = &section.rate_limited;
     line(
         f,
         "rate limited",

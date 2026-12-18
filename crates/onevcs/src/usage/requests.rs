@@ -99,12 +99,15 @@ impl Requests {
     }
 
     /// One artifact archive's bytes. `gh` follows the redirect to the storage the bytes
-    /// are in, which is no GitHub request.
-    pub fn download(&mut self, path: &str) -> Result<Vec<u8>, String> {
+    /// are in, which is no GitHub request. One of over `limit` bytes is refused.
+    pub fn download(&mut self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
         let args = ["api", "--method", "GET", "--hostname", HOST, path];
-        let output = gh::output_with_env(&args, &[]).map_err(|error| error.to_string())?;
+        let answer = gh::output_within(&args, limit).map_err(|error| error.to_string())?;
         self.sent.sent += 1;
         self.sent.downloads += 1;
+        let Some(output) = answer else {
+            return Err(format!("the archive is over {limit} bytes"));
+        };
         if output.status.success() {
             return Ok(output.stdout);
         }
