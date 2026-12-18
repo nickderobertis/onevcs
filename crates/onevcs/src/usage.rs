@@ -9,8 +9,8 @@
 //! - **An owner is proved, never inferred.** Two accounts can share a limit and a reset
 //!   second, so only GitHub naming one account for two tokens joins them, and a token
 //!   whose account is unknown turns every remainder it could change into a range.
-//! - **The report is itself a caller.** Every request goes through [`requests::Requests`],
-//!   which counts it and stops at [`requests::REQUEST_CEILING`].
+//! - **The report is itself a caller.** Every request goes through `requests`,
+//!   which counts it and stops at its `REQUEST_CEILING`.
 
 use std::fmt;
 use std::path::Path;

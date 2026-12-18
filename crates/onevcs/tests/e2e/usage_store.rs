@@ -570,14 +570,14 @@ fn ci_fetch_reads_only_the_pages_and_artifacts_a_window_needs_and_each_once() {
             "id": 90,
             "name": pages[0][0].name,
             "created_at": stamp(pages[0][0].created),
-            "expires_at": stamp(pages[0][0].expires),
+            "expires_at": pages[0][0].expires.map(stamp),
         })
     );
     for (id, artifact) in [(90, &pages[0][0]), (70, &pages[1][0]), (60, &pages[2][0])] {
         let entry = cache.join(id.to_string());
         assert_eq!(
             read_json(&entry.join("artifact.json")),
-            json!({"schema_version": 1, "expires_at": stamp(artifact.expires)})
+            json!({"schema_version": 1, "expires_at": artifact.expires.map(stamp)})
         );
         assert!(!tree(&entry.join("records")).is_empty());
     }
@@ -954,13 +954,7 @@ fn an_account_lookup_is_tried_three_times_at_most_and_an_hour_apart() {
         let report = desk.json(&asked);
         (lookups(&desk), report)
     };
-    // llmlint: ignore[tests_mirror_real_usage] the rule is an hour long and the binary has
-    // no clock to hand it, so the one thing changed is when the attempt it wrote was made.
-    let hours_ago = |who: host::Token, hours: i64| {
-        let mut held = desk.owner(who);
-        held["last_attempt_at"] = stamp(now() - hours * HOUR).into();
-        desk.owner_file(who, &held);
-    };
+    let hours_ago = |who: host::Token, hours: i64| desk.looked_up_hours_ago(who, hours);
     for who in [nobody, limited, dropped, later] {
         desk.keep(&climbing(who, 100, span, &core(350, reset), |_, _| {}));
     }
@@ -1678,9 +1672,8 @@ fn a_lookup_nothing_came_of_is_counted_only_if_it_was_sent() {
         assert_eq!(desk.owner(mine)["attempts"], 1);
     }
 
-    let mut held = desk.owner(mine);
-    held["last_attempt_at"] = stamp(now() - 2 * HOUR).into();
-    desk.owner_file(mine, &held);
+    desk.looked_up_hours_ago(mine, 2);
+    let held = desk.owner(mine);
     desk.set("ONEVCS_GH", &missing);
     desk.json(&asked);
     assert_eq!(desk.owner(mine), held, "an attempt not sent is not one");
@@ -1699,4 +1692,134 @@ fn a_lookup_nothing_came_of_is_counted_only_if_it_was_sent() {
         said.contains("is not an account file this build reads"),
         "{said}"
     );
+}
+
+#[test]
+fn the_window_answered_is_the_nearest_to_the_reset_asked_and_the_latest_to_run_out() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 30 * HOUR;
+    let ended = |resource: &str, used: u32, reset: i64| {
+        let top = limit(resource, 5000, used, reset);
+        let edit = |_: usize, record: &mut Record| {
+            if resource == "graphql" {
+                graphql(record, 1, CostBasis::Reported);
+            }
+        };
+        desk.keep(&climbing(mine, 5, (reset - 900, reset - 300), &top, edit));
+    };
+    // Two windows of one token 100 seconds apart, and a reset asked for between them.
+    ended("core", 5000, reset);
+    ended("core", 700, reset + 100);
+    for (near, used) in [(45, 5000), (55, 700)] {
+        let report = desk.report(&["--window", &(reset + near).to_string()]);
+        assert_eq!(credential(window(&report), mine)["total"]["used"], used);
+    }
+
+    ended("graphql", 5000, reset + 10 * HOUR);
+    ended("core", 4000, reset + 20 * HOUR);
+    let last = |args: &[&str]| {
+        let args: Vec<&str> = ["--window", "last-exhausted"]
+            .iter()
+            .chain(args)
+            .copied()
+            .collect();
+        let report = desk.report(&args);
+        let answered = window(&report);
+        assert_eq!(list(&answered["sections"]).len(), 1);
+        let resource = answered["sections"][0]["resource"].clone();
+        (resource, answered["reset"].as_i64().expect("a reset"))
+    };
+    assert_eq!(last(&[]), (json!("graphql"), reset + 10 * HOUR));
+    assert_eq!(last(&["--resource", "core"]), (json!("core"), reset));
+}
+
+#[test]
+fn a_remainder_joins_no_two_windows_that_could_not_be_one() {
+    let desk = Desk::new();
+    let reset = now() - 6 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let (early, middle, late) = (pat("early"), pat("middle"), pat("late"));
+    for (who, resets) in [(early, reset - 50), (middle, reset), (late, reset + 50)] {
+        desk.keep(&climbing(who, 100, span, &core(350, resets), |_, _| {}));
+    }
+    let report = desk.report(&["--window", &reset.to_string(), "--by", "tool,tool"]);
+    // Each of the others may be one account with the middle one, never both at once:
+    // 350 less two tokens' calls at the least, where all three would leave 50.
+    let section = credential(window(&report), middle);
+    assert_eq!(list(&section["may_be_one_account_with"]).len(), 2);
+    assert_eq!(figures(section), (350, 100, 150, 250));
+    assert_eq!(list(&section["answered"]["tables"]).len(), 1, "asked twice");
+}
+
+#[test]
+fn a_call_whose_borrowed_reading_is_another_api_s_counts_against_the_one_it_asked() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 6 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let points = limit("graphql", 5000, 60, reset);
+    // A burst's headers answer whichever call of it is read last.
+    let mut crossed = climbing(mine, 4, span, &points, |_, record| record.ambiguous = true);
+    crossed.extend(climbing(mine, 3, span, &core(90, reset), |_, record| {
+        graphql(record, 2, CostBasis::Reported);
+        record.ambiguous = true;
+    }));
+    crossed.extend(climbing(mine, 10, span, &core(100, reset), |_, _| {}));
+    crossed.extend(climbing(mine, 1, span, &points, |_, record| {
+        graphql(record, 2, CostBasis::Reported);
+    }));
+    desk.keep(&crossed);
+    desk.knows(mine, 1, "dana");
+    let report = desk.report(&["--window", &reset.to_string()]);
+    let answered = window(&report);
+    assert_eq!(figures(account(answered, "dana")), exact(100, 14, 86));
+    let graphql = account_of(answered, "dana", "graphql");
+    assert_eq!(figures(graphql), exact(60, 8, 52));
+}
+
+#[test]
+fn ci_fetch_stops_downloading_at_a_rate_limit_and_takes_an_artifact_with_no_stated_end() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 5 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    let held = |id: u64| {
+        let its = climbing(mine, 5, span, &core(400, reset), |_, _| {});
+        let ci = job("acme/alpha", "build", &id.to_string());
+        Artifact::of(id, &ci, its, reset - 200)
+    };
+    let gone = held(4).expired().without_expiry();
+    desk.lists(
+        "acme/alpha",
+        &[vec![gone, held(3).without_expiry(), held(2), held(1)]],
+    );
+    desk.refuses(&zip_of("acme/alpha", 2), 429, "", "");
+    desk.prints(&page("acme/proxy", 1), "nothing GitHub says");
+    let window_arg = reset.to_string();
+    let args = ["--window", &window_arg, "--ci", "acme/proxy,acme/alpha"];
+    let report = desk.json(&args);
+    assert_eq!(
+        desk.served(),
+        [
+            page("acme/proxy", 1),
+            page("acme/alpha", 1),
+            zip_of("acme/alpha", 3),
+            zip_of("acme/alpha", 2),
+        ]
+    );
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 15, 485)
+    );
+    let ci = &report["sources"]["ci"];
+    let because = ci["not_listed"][0]["because"].as_str().expect("why");
+    assert!(because.contains("no HTTP response"), "{because}");
+    let undone = list(&ci["not_downloaded"]);
+    assert_eq!(undone.len(), 2);
+    for one in undone {
+        let because = one["because"].as_str().expect("why");
+        assert!(because.contains("HTTP 429"), "{because}");
+    }
 }

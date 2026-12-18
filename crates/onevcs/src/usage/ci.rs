@@ -195,6 +195,7 @@ pub(super) fn fetch(
             repository: &repository,
             hours,
             refreshed: asked.listings == Listings::Refreshed,
+            now,
         }
         .take(requests);
         if let Some(listing) = taken.listing {
@@ -296,6 +297,8 @@ struct List<'q> {
     repository: &'q RepositorySlug,
     hours: Hours,
     refreshed: bool,
+    /// The moment the report answers at, which decides what has expired.
+    now: OffsetDateTime,
 }
 
 /// A listing being read, newest artifact first.
@@ -462,7 +465,7 @@ impl List<'_> {
         }
         let page: Page = serde_json::from_str(&response.body)
             .map_err(|e| format!("GitHub's listing is not one this build reads: {e}"))?;
-        let now = OffsetDateTime::now_utc();
+        let now = Moment(self.now);
         let artifacts = page
             .artifacts
             .into_iter()
@@ -474,8 +477,8 @@ impl List<'_> {
                 // listing keeps has to say whether the artifact is still there.
                 expires_at: match artifact.expires_at {
                     Some(at) if !artifact.expired => at,
-                    Some(at) => at.min(Moment(now)),
-                    None if artifact.expired => Moment(now),
+                    Some(at) => at.min(now),
+                    None if artifact.expired => now,
                     None => Moment(artifact.created_at.0 + time::Duration::days(90)),
                 },
             })

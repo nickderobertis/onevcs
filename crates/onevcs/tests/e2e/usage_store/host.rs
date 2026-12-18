@@ -246,7 +246,9 @@ pub struct Artifact {
     pub id: u64,
     pub name: String,
     pub created: i64,
-    pub expires: i64,
+    /// `None` where GitHub states none.
+    pub expires: Option<i64>,
+    gone: bool,
     archive: Option<Vec<u8>>,
 }
 
@@ -278,7 +280,8 @@ impl Artifact {
             id,
             name: name.to_owned(),
             created,
-            expires: now() + 30 * 24 * HOUR,
+            expires: Some(now() + 30 * 24 * HOUR),
+            gone: false,
             archive: None,
         }
     }
@@ -294,7 +297,14 @@ impl Artifact {
     }
 
     pub fn expired(mut self) -> Self {
-        self.expires = now() - HOUR;
+        self.expires = Some(now() - HOUR);
+        self.gone = true;
+        self
+    }
+
+    /// GitHub states no time it lets the artifact go.
+    pub fn without_expiry(mut self) -> Self {
+        self.expires = None;
         self
     }
 
@@ -305,9 +315,9 @@ impl Artifact {
         let mut listed: Value = serde_json::from_str(&template).expect("an artifact is JSON");
         listed["id"] = self.id.into();
         listed["name"] = self.name.clone().into();
-        listed["expired"] = (self.expires <= now()).into();
+        listed["expired"] = self.gone.into();
         listed["created_at"] = github_stamp(self.created).into();
-        listed["expires_at"] = github_stamp(self.expires).into();
+        listed["expires_at"] = self.expires.map(github_stamp).into();
         listed
     }
 }
@@ -454,9 +464,7 @@ impl Desk {
     }
 
     /// Records `login` as the account `token` belongs to, as an earlier lookup left it.
-    // llmlint: ignore[tests_mirror_real_usage] the file is the stored shape the contract
-    // fixes, which `a_token_s_account_is_asked_once_…` holds the binary to writing. Each
-    // other journey would otherwise spend lookups that its own count of requests is about.
+    // llmlint: ignore[tests_mirror_real_usage] the file is the stored shape the contract fixes and the lookup journeys hold the binary to writing; a real lookup here would change the request counts these journeys assert.
     pub fn knows(&self, token: Token, id: u64, login: &str) {
         self.owner_file(
             token,
@@ -570,6 +578,19 @@ impl Desk {
     pub fn refuses(&self, request: &str, status: u16, headers: &str, message: &str) {
         let body = json!({ "message": message }).to_string();
         self.answer(&self.route(request), status, headers, &body);
+    }
+
+    /// `gh` succeeds at `request` printing `text`, with no status line.
+    pub fn prints(&self, request: &str, text: &str) {
+        std::fs::write(self.route(request), text).expect("a route");
+    }
+
+    /// Writes down that `token`'s last lookup was made `hours` ago.
+    pub fn looked_up_hours_ago(&self, token: Token, hours: i64) {
+        let mut held = self.owner(token);
+        held["last_attempt_at"] = stamp(now() - hours * HOUR).into();
+        // llmlint: ignore[tests_mirror_real_usage] the rule is an hour long and the binary has no clock to hand it, so only the time of the attempt it wrote itself is changed.
+        self.owner_file(token, &held);
     }
 
     /// Registers `repository` the way an operator does, over a real checkout.
