@@ -20,7 +20,7 @@
 //! every journey fails and names the install command.
 //!
 //! Each journey builds a real git repository with this one's release shape — the
-//! workspace's two crates, a `compat/` project outside that workspace linking the
+//! workspace's published crates, a `compat/` project outside that workspace linking the
 //! crate by path, this repository's own `release-plz.toml`, `release-pr-check.sh`
 //! and, where the journey says so, `release-pr-lockfiles.sh`, and the
 //! `release-pr-check` recipe copied out of this repository's justfile. The crates
@@ -128,7 +128,7 @@ impl Repository {
         };
         this.write(
             "Cargo.toml",
-            "[workspace]\nmembers = [\"crates/onevcs\", \"crates/onevcs-testing\"]\nresolver = \"2\"\n",
+            "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n",
         );
         this.write(
             "crates/onevcs/Cargo.toml",
@@ -145,6 +145,13 @@ impl Repository {
              onevcs = { version = \"0.1.0\", path = \"../onevcs\" }\n",
         );
         this.write("crates/onevcs-testing/src/lib.rs", "");
+        // And the one below both, which release-plz.toml configures too.
+        this.write(
+            "crates/onevcs-usage/Cargo.toml",
+            "[package]\nname = \"onevcs-usage\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             license = \"MIT\"\ndescription = \"a stand-in\"\n",
+        );
+        this.write("crates/onevcs-usage/src/lib.rs", "");
         // The shape PR #241 gave compat/: the tree under review, linked by path, in
         // a cargo project of its own.
         this.write(
@@ -457,7 +464,7 @@ fn a_tree_that_carries_its_compat_lock_passes() {
 }
 
 /// This repository's own tree, cloned at its `HEAD` commit and released there: the
-/// tree tagged `v<version>` (and `onevcs-testing-v<version>`) as the release job tags
+/// tree tagged `v<version>` (and `<crate>-v<version>` for each other crate) as the release job tags
 /// a merged release PR, so nothing releasable is pending and each journey below adds
 /// one commit and asks release-plz what it makes of it.
 ///
@@ -496,10 +503,11 @@ impl ThisRepository {
         this.git(&["switch", "--quiet", "--force-create", "main"])
             .succeeds();
         this.version = this.manifest_version("crates/onevcs/Cargo.toml");
-        let testing = this.manifest_version("crates/onevcs-testing/Cargo.toml");
         this.git(&["tag", &format!("v{}", this.version)]).succeeds();
-        this.git(&["tag", &format!("onevcs-testing-v{testing}")])
-            .succeeds();
+        for name in ["onevcs-testing", "onevcs-usage"] {
+            let version = this.manifest_version(&format!("crates/{name}/Cargo.toml"));
+            this.git(&["tag", &format!("{name}-v{version}")]).succeeds();
+        }
         this.released = this.head();
         this
     }

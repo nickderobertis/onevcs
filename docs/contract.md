@@ -8208,6 +8208,115 @@ no workflow, and a caller decides when a delivery has nothing else to be resolve
 
 Event kinds added: none.
 
+## Amendment: the usage record, and the local store it is kept in
+
+Every tool of the stack that calls GitHub writes one record per request, and a report
+adds them up, so the record has one source: `crates/onevcs-usage`, a published crate of
+its own that depends on `serde`, `serde_json`, `time`, `flate2` and nothing of onevcs's.
+Records stay on the machine, or in the CI job, that made the requests. The crate makes
+no request, and nothing in the `onevcs` crate changes.
+
+```rust
+pub const SCHEMA_VERSION: u32 = 1;
+pub const LABELS_ENV: &str = "ONEVCS_USAGE_LABELS";
+pub const DIR_ENV: &str = "ONEVCS_USAGE_DIR";
+pub const MACHINE_ENV: &str = "ONEVCS_USAGE_MACHINE";
+pub const DISABLE_ENV: &str = "ONEVCS_USAGE_DISABLE";
+pub const CI_INSTANCE_ENV: &str = "ONEVCS_USAGE_CI_INSTANCE";
+pub const MANAGER_SESSION_ENV: &str = "ONEVCS_USAGE_MANAGER_SESSION";
+pub fn root() -> Option<PathBuf>
+pub fn machine() -> String
+pub fn ci() -> Option<Ci>
+pub fn rate_limit_source(route: &str) -> RateLimitSource
+pub fn set_process_manager_session(id: &str)
+pub fn manager_session() -> Option<String>
+pub fn labels() -> BTreeMap<String, String>
+pub fn set_process_labels(labels: &[(&str, &str)])
+pub fn with_labels<T>(labels: &[(&str, &str)], f: impl FnOnce() -> T) -> T
+pub fn child_env() -> Vec<(&'static str, String)>
+pub fn record(record: &Record)
+pub fn read(root: &Path, from: OffsetDateTime, to: OffsetDateTime) -> impl Iterator<Item = Result<Record>>
+```
+
+**The rules every writer and reader resolves one way**, each the first that answers:
+
+- `root()`: `ONEVCS_USAGE_DIR`; `$ONEVCS_HOME/usage`; `~/.onevcs/usage`. Either variable
+  set to the empty string answers `None`, as `onevcs` refuses an empty `ONEVCS_HOME`.
+- `machine()`: a non-empty `ONEVCS_USAGE_MACHINE`; the host name; `unknown`.
+- `ci()`: `None` unless `GITHUB_ACTIONS` is `true`; otherwise each field from the runner's
+  own variable and `instance` from `ONEVCS_USAGE_CI_INSTANCE`, an unset one empty.
+- `manager_session()`: what `set_process_manager_session` set;
+  `ONEVCS_USAGE_MANAGER_SESSION`; `CLAUDE_CODE_SESSION_ID`; `CLAUDE_SESSION_ID`;
+  `CODEX_THREAD_ID`; `CODEX_SESSION_ID`. A value not matching
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$` is passed over.
+- `labels()`: the calling thread's `with_labels` scopes over the process's labels over
+  `ONEVCS_USAGE_LABELS`, a JSON object of string to string. A label whose key does not
+  match `^[a-z0-9][a-z0-9._-]{0,63}$`, or whose value is over 256 characters, is passed
+  over.
+
+A credential's fingerprint and type are the writer's to compute. `ONEVCS_USAGE_DISABLE=1`
+writes nothing.
+
+**The record** is one JSON object holding exactly the keys of
+`crates/onevcs-usage/schema/record.v1.json`, generated from the types and held equal to
+them; that file says what each key means. `record()` writes it as given except that:
+
+- `manager_session` and `labels` are the two answers above, whatever the record holds.
+- A free-form field longer than its bound is cut to its longest prefix that, followed by
+  `…`, fits it, and `fields_truncated` is true. A bound counts the bytes of the serialised
+  string, escapes included and quotes excluded. A route over its bound first has each path
+  segment and query key cut to 32.
+- Where the line would then exceed 4,096 bytes, newline included, label values are cut
+  longest first (ties by key) and then labels are removed greatest key first, until it
+  fits; `labels_truncated` is true and `labels_removed` counts the removed.
+
+| Bounded field | Bytes |
+| --- | --- |
+| `machine` | 64 |
+| `tool` | 24 |
+| `tool_version` | 24 |
+| `caller` | 64 |
+| `method` | 10 |
+| `route` | 128 |
+| `operation` | 64 |
+| `repository` | 100 |
+| `manager_session` | 64 |
+| `credential.type` | 24 |
+| `rate_limit.resource` | 32 |
+| `ci.repository` | 100 |
+| `ci.workflow` | 64 |
+| `ci.job` | 64 |
+| `ci.run_id` | 20 |
+| `ci.run_attempt` | 10 |
+| `ci.instance` | 32 |
+| `ci.runner_os` | 16 |
+
+A request is never dropped for its size, and `record()` never fails its caller: an error
+is swallowed. It takes no lock and makes one append-mode write, so concurrent processes
+never interleave a line.
+
+**The store**, under `root()`:
+
+```
+records/<YYYY-MM-DD>/<HH>.jsonl                  that UTC hour's records
+records/<YYYY-MM-DD>/<HH>.jsonl.gz               the same lines, replacing the plain file
+records/<YYYY-MM-DD>/<HH>.late-<unique>.jsonl    one record of that hour, written late
+ci-cache/<owner>/<repo>/<artifact id>/           a fetched CI artifact's records/ tree
+ci-cache/<owner>/<repo>/listing.json             that repository's artifacts as last listed
+owners/<fingerprint>.json                        the account one token belongs to
+```
+
+This crate writes and reads `records/` alone. A record is late from 47 hours after its
+hour **ended**, and an hour's plain file may be replaced from 48 hours after it ended, so
+nothing is appended to a file being replaced. Where the compressed file exists a plain
+file beside it is a leftover and is ignored; late files are always part of the hour.
+
+`read()` answers each record of `from..to`, `to` excluded, once. What it cannot read — a
+file, a line that is not a record, a record of another `schema_version` — is an `Err` in
+its place, and it goes on after it.
+
+Event kinds added: none.
+
 ---
 
 ### Shared event envelope (the shape is `onemessagebus`'s; the words in it are this crate's)

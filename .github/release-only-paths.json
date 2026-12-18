@@ -2,11 +2,13 @@
   "schema_version": 1,
   "changelogs": [
     "CHANGELOG.md",
-    "crates/onevcs-testing/CHANGELOG.md"
+    "crates/onevcs-testing/CHANGELOG.md",
+    "crates/onevcs-usage/CHANGELOG.md"
   ],
   "semantic": [
     "crates/onevcs/Cargo.toml",
     "crates/onevcs-testing/Cargo.toml",
+    "crates/onevcs-usage/Cargo.toml",
     "Cargo.lock",
     "compat/Cargo.lock"
   ]

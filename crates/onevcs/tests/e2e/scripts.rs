@@ -681,6 +681,7 @@ fn the_index_path_a_publish_reads_is_derived_from_the_crates_name() {
         ("abcd", "ab/cd/abcd"),
         ("onevcs", "on/ev/onevcs"),
         ("onevcs-testing", "on/ev/onevcs-testing"),
+        ("onevcs-usage", "on/ev/onevcs-usage"),
         // Asked in whatever case, answered in the one the index is keyed by.
         ("OneVCS", "on/ev/onevcs"),
     ] {
@@ -691,12 +692,14 @@ fn the_index_path_a_publish_reads_is_derived_from_the_crates_name() {
             .answered(path);
     }
 
-    // And the two this workspace publishes are the two the release names.
+    // And the crates this workspace publishes are the ones the release names.
     let workflow = std::fs::read_to_string(workspace_root().join(".github/workflows/release.yml"))
         .expect("the release workflow is readable");
     assert!(
-        workflow.contains("bash crates/onevcs/release/publish-crates.sh onevcs onevcs-testing"),
-        "the release must publish both crates through this script, in dependency order"
+        workflow.contains(
+            "bash crates/onevcs/release/publish-crates.sh onevcs-usage onevcs onevcs-testing"
+        ),
+        "the release must publish every crate through this script, in dependency order"
     );
 }
 

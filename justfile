@@ -232,8 +232,8 @@ _audit-test:
 # scripts, packaging, workflows and project graph rather than the crate: they read
 # `scripts/`, `npm/` and `.github/`, so they are the tier a change there reaches.
 scripts-suites := "test(/^(scripts|packaging|graph|coverage|smoke|state_root|pool_maintenance)::/)"
-# `onevcs:test` — both crates' unit tests and every test binary not named below
-# (`recorded`, `onevcs-testing`'s `journeys`).
+# `onevcs:test` — every crate's unit tests and every test binary not named below
+# (`recorded`, `onevcs-testing`'s `journeys`, `onevcs-usage`'s `record`).
 unit-tier := "not (binary(e2e) | binary(sessionless) | binary(contract) | binary(smoke) | binary(release_pr) | binary(lint_llm_diff) | binary(recovery-workload) | binary(export-workload) | binary(pool-workload))"
 # The GiB decoding bounds keep their own cache edge, with the same binary and
 # source module, so unrelated journeys do not repeat the expensive decoding.

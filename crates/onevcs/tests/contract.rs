@@ -7530,6 +7530,161 @@ fn the_declared_release_targets_are_exactly_what_this_repository_publishes() {
 }
 
 #[test]
+fn the_usage_crate_stands_alone_and_is_published_first() {
+    // Every tool that records its GitHub calls takes this crate so as not to take
+    // `onevcs`, so a dependency on any crate of this repository would be the whole CLI
+    // arriving in each of them, and one published before it could not name it.
+    let run_lines = workflow_run_lines(&repo_file(".github/workflows/release.yml"));
+    let published = run_lines
+        .iter()
+        .find_map(|line| line.split_once("crates/onevcs/release/publish-crates.sh"))
+        .map(|(_, names)| names.split_whitespace().collect::<Vec<_>>())
+        .expect("the release publishes crates");
+    let position = |name: &str| published.iter().position(|published| *published == name);
+    assert!(
+        position("onevcs-usage").expect("published") < position("onevcs").expect("published"),
+        "{published:?}"
+    );
+
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--offline", "--locked"])
+        .current_dir(repo_root())
+        .output()
+        .expect("cargo runs");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let metadata: Value = serde_json::from_slice(&output.stdout).expect("cargo metadata is JSON");
+    let names: BTreeMap<&str, &str> = metadata["packages"]
+        .as_array()
+        .expect("packages")
+        .iter()
+        .filter_map(|package| Some((package["id"].as_str()?, package["name"].as_str()?)))
+        .collect();
+    // What a consumer compiles: normal and build dependencies, never the suite's own.
+    let shipped: BTreeMap<&str, Vec<&str>> = metadata["resolve"]["nodes"]
+        .as_array()
+        .expect("a resolved graph")
+        .iter()
+        .map(|node| {
+            let shipped = node["deps"]
+                .as_array()
+                .expect("a node's dependencies")
+                .iter()
+                .filter(|dep| {
+                    let kinds = dep["dep_kinds"].as_array().expect("dependency kinds");
+                    kinds.iter().any(|kind| kind["kind"] != "dev")
+                })
+                .filter_map(|dep| dep["pkg"].as_str())
+                .collect();
+            (node["id"].as_str().expect("a node's id"), shipped)
+        })
+        .collect();
+    let usage = *names
+        .iter()
+        .find(|(_, name)| **name == "onevcs-usage")
+        .expect("onevcs-usage is a workspace member")
+        .0;
+    let direct: BTreeSet<&str> = shipped[usage].iter().map(|id| names[id]).collect();
+    assert_eq!(
+        direct,
+        BTreeSet::from(["flate2", "serde", "serde_json", "time"])
+    );
+    let mut tree = BTreeSet::new();
+    let mut pending = shipped[usage].clone();
+    while let Some(id) = pending.pop() {
+        if tree.insert(names[id]) {
+            pending.extend(&shipped[id]);
+        }
+    }
+    let ours: Vec<&&str> = tree
+        .iter()
+        .filter(|name| name.starts_with("onevcs"))
+        .collect();
+    assert!(ours.is_empty(), "onevcs-usage depends on {ours:?}");
+}
+
+#[test]
+fn the_usage_record_amendment_declares_the_surface_and_the_bounds_the_crate_has() {
+    let spaceless = |text: &str| {
+        text.split_whitespace()
+            .collect::<String>()
+            .replace(",)", ")")
+    };
+    let source: String = std::fs::read_dir(repo_root().join("crates/onevcs-usage/src"))
+        .expect("the usage crate's sources")
+        .map(|entry| {
+            let path = entry.expect("a readable entry").path();
+            std::fs::read_to_string(path).expect("a readable source")
+        })
+        .collect();
+    let source = spaceless(&source);
+    let declared = amendment_declaring("ONEVCS_USAGE_LABELS");
+    for declaration in declared.lines() {
+        assert!(
+            source.contains(&spaceless(declaration)),
+            "the amendment declares `{declaration}`, which crates/onevcs-usage does not"
+        );
+    }
+    let functions = |text: &str| -> BTreeSet<String> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("pub fn ")?.split(['(', '<']).next())
+            .map(str::to_owned)
+            .collect()
+    };
+    let root = repo_file("crates/onevcs-usage/src/lib.rs");
+    let mut exported = functions(&root);
+    exported.extend(
+        root.split("pub use ")
+            .skip(1)
+            .filter_map(|reexport| reexport.split_once(';'))
+            .flat_map(|(names, _)| {
+                names.split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':')
+            })
+            .filter(|name| !name.contains(':') && name.starts_with(|c: char| c.is_lowercase()))
+            .map(str::to_owned),
+    );
+    assert_eq!(functions(&declared), exported);
+
+    let schema: Value =
+        serde_json::from_str(&repo_file("crates/onevcs-usage/schema/record.v1.json"))
+            .expect("the record schema is JSON");
+    let bounds = |object: &Value, prefix: &str| -> Vec<(String, u64)> {
+        object["properties"]
+            .as_object()
+            .expect("properties")
+            .iter()
+            .filter_map(|(key, value)| {
+                Some((format!("{prefix}{key}"), value["maxLength"].as_u64()?))
+            })
+            .collect()
+    };
+    let mut in_schema: BTreeMap<String, u64> = bounds(&schema, "").into_iter().collect();
+    for (key, definition) in [
+        ("credential", "Credential"),
+        ("rate_limit", "RateLimit"),
+        ("ci", "Ci"),
+    ] {
+        in_schema.extend(bounds(&schema["$defs"][definition], &format!("{key}.")));
+    }
+    let doc = contract();
+    let documented: BTreeMap<String, u64> = doc
+        .split_once("| Bounded field | Bytes |")
+        .expect("the amendment tabulates the bounds")
+        .1
+        .lines()
+        .skip(2)
+        .map_while(|line| {
+            let (field, bytes) = line.strip_prefix("| `")?.split_once("` | ")?;
+            Some((field.to_owned(), bytes.strip_suffix(" |")?.parse().ok()?))
+        })
+        .collect();
+    assert_eq!(documented, in_schema);
+}
+
+#[test]
 fn every_per_platform_npm_package_is_covered_by_the_launcher_target() {
     // The one artifact class that is published and is deliberately *not* a target:
     // a per-platform package exists only so the launcher can resolve it, at the
