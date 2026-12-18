@@ -1960,3 +1960,31 @@ fn a_total_is_dated_by_the_first_call_that_read_it() {
     let section = credential(window(&report), mine);
     assert_eq!(section["total"]["read_at"], stamp(first));
 }
+
+#[test]
+fn a_name_from_outside_cannot_write_to_the_terminal_that_shows_it() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let hostile = "\u{1b}[2Jbuild\n  total  0";
+    desk.keep(&climbing(mine, 10, span, &core(90, reset), |_, record| {
+        record.caller = hostile.to_owned();
+    }));
+    let mut ci = job("acme/alpha", "build", "1");
+    ci.workflow = hostile.to_owned();
+    let its = climbing(mine, 5, span, &core(80, reset), |_, _| {});
+    let held = Artifact::of(1, &ci, its, reset - 200);
+    let named = Artifact::named(2, &format!("github-usage-{hostile}"), reset - 200);
+    desk.lists("acme/alpha", &[vec![held, named]]);
+    desk.refuses(&page("acme/gone", 1), 404, "", hostile);
+    let window_arg = reset.to_string();
+    let args = ["--window", &window_arg, "--ci", "acme/alpha,acme/gone"];
+    let human = desk.human(&args);
+    let controls = human.chars().filter(|c| c.is_control() && *c != '\n');
+    assert_eq!(controls.count(), 0, "{human:?}");
+    assert!(!human.contains("\n  total  0"), "{human}");
+    // Each of the caller, the workflow, the artifact and GitHub's message is still shown.
+    let shown = human.matches(r"\u{1b}[2Jbuild\n  total  0").count();
+    assert!(shown >= 4, "{shown} in {human}");
+}

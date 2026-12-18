@@ -487,7 +487,7 @@ mod term_levels;
 // reason for that one substitution in full.
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] its 32 journeys take five seconds together, and each runs the compiled binary over the store, the registry, `gh.rs` and the locks, so an edge of its own would name the same crate sources and rerun on the same changes.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] its journeys take five seconds together, and each runs the compiled binary over the store, the registry, `gh.rs` and the locks, so an edge of its own would name the same crate sources and rerun on the same changes.
 mod usage_store;
 // Unix only: real sessions over `world.rs`'s POSIX fixture and real git, with a
 // valueless entry written into a real configuration file.

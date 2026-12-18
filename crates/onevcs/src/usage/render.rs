@@ -26,14 +26,26 @@ impl fmt::Display for Report {
             writeln!(f)?;
         }
         for statement in &self.statements {
-            writeln!(f, "  {statement}")?;
+            writeln!(f, "  {}", inert(statement))?;
         }
         Ok(())
     }
 }
 
 fn line(f: &mut Formatter<'_>, label: &str, text: &str) -> fmt::Result {
-    writeln!(f, "  {label:<LABEL$}{text}")
+    writeln!(f, "  {label:<LABEL$}{}", inert(text))
+}
+
+/// `text` with every control character escaped. What a workflow, a record or GitHub named
+/// can hold any, and one printed as it is could rewrite the terminal or forge a line.
+fn inert(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escaped = c.is_control().then(|| c.escape_default());
+            let plain = escaped.is_none().then_some(c);
+            escaped.into_iter().flatten().chain(plain)
+        })
+        .collect()
 }
 
 /// `n` with its thousands separated.
@@ -150,7 +162,7 @@ fn answered(f: &mut Formatter<'_>, window: &WindowAnswer, machine: &str) -> fmt:
     if !window.other_windows.is_empty() {
         writeln!(f, "\nAlso called in this hour, charged to other windows:")?;
         for other in &window.other_windows {
-            writeln!(f, "  {}", other_window(other))?;
+            writeln!(f, "  {}", inert(&other_window(other)))?;
         }
     }
     Ok(())
@@ -483,6 +495,11 @@ type Line = (Vec<String>, Vec<String>);
 
 /// A table whose names align left and whose figures align right.
 fn columns(f: &mut Formatter<'_>, lines: &[Line]) -> fmt::Result {
+    let shown = |cells: &[String]| cells.iter().map(|cell| inert(cell)).collect();
+    let lines: Vec<Line> = lines
+        .iter()
+        .map(|(names, figures)| (shown(names), shown(figures)))
+        .collect();
     let width = |cells: fn(&Line) -> &Vec<String>, at: usize| {
         lines
             .iter()
@@ -492,7 +509,7 @@ fn columns(f: &mut Formatter<'_>, lines: &[Line]) -> fmt::Result {
             .unwrap_or(0)
     };
     writeln!(f)?;
-    for (names, figures) in lines {
+    for (names, figures) in &lines {
         f.write_str(" ")?;
         for (at, name) in names.iter().enumerate() {
             write!(f, " {name:<0$} ", width(|line| &line.0, at))?;
