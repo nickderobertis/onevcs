@@ -86,6 +86,11 @@ pub(super) struct NotDownloaded {
     pub because: String,
 }
 
+/// The epoch seconds a [`Moment`] may be read as, 1970 to 9998: far enough inside what
+/// [`OffsetDateTime`] holds that adding an artifact's lifetime, or taking a margin off,
+/// cannot overflow.
+const MOMENTS: std::ops::Range<i64> = 0..253_370_764_800;
+
 /// A moment as GitHub and the store both write one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Moment(pub OffsetDateTime);
@@ -98,9 +103,12 @@ impl Serialize for Moment {
 
 impl<'de> Deserialize<'de> for Moment {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        OffsetDateTime::parse(&String::deserialize(from)?, &Rfc3339)
-            .map(Self)
-            .map_err(serde::de::Error::custom)
+        let at = OffsetDateTime::parse(&String::deserialize(from)?, &Rfc3339)
+            .map_err(serde::de::Error::custom)?;
+        if !MOMENTS.contains(&at.unix_timestamp()) {
+            return Err(serde::de::Error::custom("a time outside 1970 to 9998"));
+        }
+        Ok(Self(at))
     }
 }
 

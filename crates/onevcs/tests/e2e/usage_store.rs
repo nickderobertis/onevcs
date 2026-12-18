@@ -1591,6 +1591,7 @@ fn ci_fetch_replaces_what_it_kept_and_can_no_longer_read() {
         "{".to_owned(),
         changed("schema_version", 2.into()),
         changed("next_page", 0.into()),
+        changed("listed_at", "0000-01-01T00:00:00Z".into()),
         changed("complete_from", stamp(now() + 24 * HOUR).into()),
     ] {
         std::fs::write(&listing, &unreadable).expect("a damaged listing");
@@ -2091,4 +2092,34 @@ fn a_primary_refusal_exhausts_a_window_and_a_cached_answer_s_reading_defines_non
     assert_eq!(alone["owner"]["account_unknown"], true);
     assert_eq!(figures(alone), (300, 10, 290, 4878));
     assert_eq!(alone["may_be_one_account_with"][0]["login"], "dana");
+}
+
+#[test]
+fn ci_fetch_refuses_a_listing_dated_where_no_artifact_can_be() {
+    let desk = Desk::new();
+    let reset = now() - 5 * HOUR;
+    for (repository, expires_at) in [
+        ("acme/alpha", Value::Null),
+        ("acme/beta", "2026-01-01T00:00:00Z".into()),
+    ] {
+        let last = serde_json::json!({
+            "total_count": 1,
+            "artifacts": [{
+                "id": 1,
+                "name": "github-usage-1-1-build",
+                "expired": false,
+                "created_at": "9999-12-31T23:59:59Z",
+                "expires_at": expires_at,
+            }],
+        });
+        desk.answers(&page(repository, 1), &last.to_string());
+    }
+    let window_arg = reset.to_string();
+    let report = desk.json(&["--window", &window_arg, "--ci", "acme/alpha,acme/beta"]);
+    let unlisted = list(&report["sources"]["ci"]["not_listed"]);
+    assert_eq!(unlisted.len(), 2, "{unlisted:#?}");
+    for one in unlisted {
+        let because = one["because"].as_str().expect("why");
+        assert!(because.contains("outside 1970 to 9998"), "{because}");
+    }
 }
