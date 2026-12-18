@@ -38,18 +38,14 @@ pub fn machine() -> String {
     named(MACHINE_ENV).unwrap_or_else(|| HOST_NAME.get_or_init(host_name).clone())
 }
 
-/// The standard library has no host name to ask for, so this reads what each platform
-/// publishes one as, and starts `hostname` only where none does.
+/// The standard library has no host name to ask for, so this reads the one Linux
+/// publishes and starts `hostname` everywhere else.
 ///
-/// The suite holds this to the host's real name on each platform CI runs. A host whose
-/// `hostname` is missing or fails is not driven: both `published` answers come first
-/// where CI runs on every change, and standing in for them would take a container.
+/// The suite holds both to the host's real name on the platforms CI runs. A `hostname`
+/// that is missing or fails is not driven: it would take a host without one, and all it
+/// would prove is the one-word fallback below.
 fn host_name() -> String {
-    let published = if cfg!(windows) {
-        named("COMPUTERNAME")
-    } else {
-        std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
-    };
+    let published = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
     let asked = || {
         let answer = std::process::Command::new("hostname").output().ok()?;
         String::from_utf8(answer.stdout)
