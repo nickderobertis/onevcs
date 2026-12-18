@@ -1,0 +1,479 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Record",
+  "description": "One GitHub request, as the tool that made it recorded it.\n\nSerialised as one JSON object holding exactly these keys. It never holds an\nargument, a query value, a body, a token or a credential.\n\nA free-form field is text another program chose, so it is any string here and\n`record()` cuts it to its bound. The bound counts the bytes of the serialised string,\nescapes included and quotes excluded; a schema's `maxLength` can only count characters,\nso it is the looser of the two and `read()` holds a line to the bytes.",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "description": "The record shape: 1.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 1,
+      "maximum": 1
+    },
+    "at": {
+      "description": "When the request was sent: RFC 3339 in UTC, to the millisecond.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "machine": {
+      "description": "The machine the request was made from.",
+      "type": "string",
+      "maxLength": 64
+    },
+    "tool": {
+      "description": "The writer, such as `onevcs`.",
+      "type": "string",
+      "maxLength": 24
+    },
+    "tool_version": {
+      "description": "The writer's version.",
+      "type": "string",
+      "maxLength": 24
+    },
+    "caller": {
+      "description": "The executable file name of the process that asked, `unknown` where unreadable.",
+      "type": "string",
+      "maxLength": 64
+    },
+    "kind": {
+      "description": "Which of GitHub's APIs was asked.",
+      "$ref": "#/$defs/Kind"
+    },
+    "method": {
+      "description": "The HTTP method.",
+      "type": "string",
+      "maxLength": 10
+    },
+    "route": {
+      "description": "The request path with its repository as `{owner}/{repo}`, each all-digit segment as\n`{n}`, and its query reduced to sorted keys; `/graphql` for GraphQL.",
+      "type": "string",
+      "maxLength": 128
+    },
+    "operation": {
+      "description": "The GraphQL operation name, where the request names one.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "repository": {
+      "description": "The `owner/name` the path addresses.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 100
+    },
+    "status": {
+      "description": "The HTTP status, where there was a response.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint16",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "outcome": {
+      "description": "What became of the request.",
+      "$ref": "#/$defs/Outcome"
+    },
+    "ambiguous": {
+      "description": "Whether the request was one of several in flight at once, so its `status`,\n`rate_limit` and `duration_ms` may belong to another of that burst.",
+      "type": "boolean"
+    },
+    "rate_limit_kind": {
+      "description": "Which limit refused the request; null for any outcome but `rate-limited`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RateLimitKind"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cost": {
+      "description": "What the request cost.",
+      "$ref": "#/$defs/Cost"
+    },
+    "credential": {
+      "description": "The token the request used, as a fingerprint; null where none could be read.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Credential"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rate_limit": {
+      "description": "What the response's `X-Ratelimit-*` headers said.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RateLimit"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "duration_ms": {
+      "description": "How long the request took.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
+    "ci": {
+      "description": "The GitHub Actions job the request was made in; null outside one.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Ci"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "manager_session": {
+      "description": "The top-level agent-harness session the request was made from. `record()` writes\nits own answer here, whatever the record given holds.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64
+    },
+    "labels": {
+      "description": "The effective labels. `record()` writes its own answer here, as above.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "maxLength": 256
+      },
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+      }
+    },
+    "labels_truncated": {
+      "description": "Whether `record()` shortened or removed labels to fit the size bound.",
+      "type": "boolean"
+    },
+    "labels_removed": {
+      "description": "How many labels `record()` removed whole to fit it.",
+      "type": "integer",
+      "format": "uint16",
+      "minimum": 0,
+      "maximum": 65535
+    },
+    "fields_truncated": {
+      "description": "Whether `record()` cut a field longer than its bound.",
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "at",
+    "machine",
+    "tool",
+    "tool_version",
+    "caller",
+    "kind",
+    "method",
+    "route",
+    "operation",
+    "repository",
+    "status",
+    "outcome",
+    "ambiguous",
+    "rate_limit_kind",
+    "cost",
+    "credential",
+    "rate_limit",
+    "duration_ms",
+    "ci",
+    "manager_session",
+    "labels",
+    "labels_truncated",
+    "labels_removed",
+    "fields_truncated"
+  ],
+  "$defs": {
+    "Kind": {
+      "description": "Which of GitHub's APIs a request asked.",
+      "oneOf": [
+        {
+          "description": "The REST API.",
+          "type": "string",
+          "const": "rest"
+        },
+        {
+          "description": "The GraphQL API.",
+          "type": "string",
+          "const": "graphql"
+        }
+      ]
+    },
+    "Outcome": {
+      "description": "What became of a request.",
+      "oneOf": [
+        {
+          "description": "A 1xx to 3xx response that was not a GraphQL rate-limit refusal.",
+          "type": "string",
+          "const": "answered"
+        },
+        {
+          "description": "Any other status that was not a rate limit.",
+          "type": "string",
+          "const": "refused"
+        },
+        {
+          "description": "A 403 or 429 sent because a window was exhausted, or a GraphQL response, HTTP 200\nincluded, whose `errors` hold an entry of type `RATE_LIMITED`.",
+          "type": "string",
+          "const": "rate-limited"
+        },
+        {
+          "description": "No response.",
+          "type": "string",
+          "const": "unanswered"
+        },
+        {
+          "description": "Served from gh's own disk cache, which GitHub did not charge.",
+          "type": "string",
+          "const": "cached"
+        }
+      ]
+    },
+    "RateLimitKind": {
+      "description": "Which of GitHub's limits refused a request.",
+      "oneOf": [
+        {
+          "description": "An exhausted hourly window.",
+          "type": "string",
+          "const": "primary"
+        },
+        {
+          "description": "A secondary (abuse) limit.",
+          "type": "string",
+          "const": "secondary"
+        }
+      ]
+    },
+    "Cost": {
+      "description": "What a request cost.",
+      "type": "object",
+      "properties": {
+        "unit": {
+          "description": "What the amount counts.",
+          "$ref": "#/$defs/CostUnit"
+        },
+        "amount": {
+          "description": "How many of them.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "basis": {
+          "description": "How the amount is known.",
+          "$ref": "#/$defs/CostBasis"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "unit",
+        "amount",
+        "basis"
+      ]
+    },
+    "CostUnit": {
+      "description": "What a cost counts.",
+      "oneOf": [
+        {
+          "description": "REST requests.",
+          "type": "string",
+          "const": "requests"
+        },
+        {
+          "description": "GraphQL points.",
+          "type": "string",
+          "const": "points"
+        }
+      ]
+    },
+    "CostBasis": {
+      "description": "How a cost is known.",
+      "oneOf": [
+        {
+          "description": "A REST request: 1.",
+          "type": "string",
+          "const": "counted"
+        },
+        {
+          "description": "`GET /rate_limit`, which GitHub documents as not counting: 0.",
+          "type": "string",
+          "const": "uncharged"
+        },
+        {
+          "description": "The `rateLimit.cost` a GraphQL response carried.",
+          "type": "string",
+          "const": "reported"
+        },
+        {
+          "description": "A GraphQL request whose cost GitHub did not report: 1, its documented minimum.",
+          "type": "string",
+          "const": "lower-bound"
+        },
+        {
+          "description": "A rate-limited refusal or a cached answer: 0.",
+          "type": "string",
+          "const": "not-run"
+        }
+      ]
+    },
+    "Credential": {
+      "description": "The token a request used, told apart without revealing it.",
+      "type": "object",
+      "properties": {
+        "fingerprint": {
+          "description": "Which token.",
+          "$ref": "#/$defs/Fingerprint"
+        },
+        "type": {
+          "description": "The token's kind, read from its prefix: `classic-pat` (`ghp_`), `fine-grained-pat`\n(`github_pat_`), `oauth` (`gho_`), `user-to-server` (`ghu_`), `installation`\n(`ghs_`), else `unknown`.",
+          "type": "string",
+          "maxLength": 24
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "fingerprint",
+        "type"
+      ]
+    },
+    "Fingerprint": {
+      "description": "The first 8 hex digits of the SHA-256 of a token, and no other text: a token handed\nhere by mistake is refused rather than written.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}$"
+    },
+    "RateLimit": {
+      "description": "A response's `X-Ratelimit-*` headers.",
+      "type": "object",
+      "properties": {
+        "resource": {
+          "description": "The window, such as `core` or `graphql`.",
+          "type": "string",
+          "maxLength": 32
+        },
+        "limit": {
+          "description": "What the window allows.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "remaining": {
+          "description": "What is left of it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "used": {
+          "description": "What has been spent of it.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reset": {
+          "description": "When it resets, in epoch seconds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "source": {
+          "description": "Which counter these are, as `rate_limit_source` answers.",
+          "$ref": "#/$defs/RateLimitSource"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "resource",
+        "limit",
+        "remaining",
+        "used",
+        "reset",
+        "source"
+      ]
+    },
+    "RateLimitSource": {
+      "description": "Which counter a rate-limit reading came from.",
+      "oneOf": [
+        {
+          "description": "A response to `GET /rate_limit`, whose counter is not trusted as the account total.",
+          "type": "string",
+          "const": "rate-limit-endpoint"
+        },
+        {
+          "description": "Every other response, refusals included.",
+          "type": "string",
+          "const": "charged"
+        }
+      ]
+    },
+    "Ci": {
+      "description": "The GitHub Actions job a request was made in. One job instance is identified by every\nfield but `runner_os` together, never by fewer.",
+      "type": "object",
+      "properties": {
+        "repository": {
+          "description": "`GITHUB_REPOSITORY`.",
+          "type": "string",
+          "maxLength": 100
+        },
+        "workflow": {
+          "description": "`GITHUB_WORKFLOW`.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "job": {
+          "description": "`GITHUB_JOB`.",
+          "type": "string",
+          "maxLength": 64
+        },
+        "run_id": {
+          "description": "`GITHUB_RUN_ID`.",
+          "type": "string",
+          "maxLength": 20
+        },
+        "run_attempt": {
+          "description": "`GITHUB_RUN_ATTEMPT`.",
+          "type": "string",
+          "maxLength": 10
+        },
+        "instance": {
+          "description": "`ONEVCS_USAGE_CI_INSTANCE`, the empty string where it is unset.",
+          "type": "string",
+          "maxLength": 32
+        },
+        "runner_os": {
+          "description": "`RUNNER_OS`.",
+          "type": "string",
+          "maxLength": 16
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "workflow",
+        "job",
+        "run_id",
+        "run_attempt",
+        "instance",
+        "runner_os"
+      ]
+    }
+  }
+}

@@ -1158,12 +1158,12 @@ follow:
   test targets set `parallelism: false`, because two tiers' raw profiles land in one
   directory and could not be told apart.
 
-The split moved no test, and no test runs in two tiers: `unit-tier` holds both
-crates' unit tests, `recorded` and `onevcs-testing`'s `journeys`; `onevcs-e2e` the
-binary's journeys; `onevcs-scripts-e2e` the `e2e` modules about `scripts/`, `npm/`,
-the workflows and the graph; `onevcs-contract` `tests/contract.rs`. Each `test`
-target's inputs in `nx.json` name what its tests read, so a change under `crates/`
-reaches every tier.
+No test runs in two tiers: `unit-tier` holds every crate's unit tests, `recorded`,
+`onevcs-testing`'s `journeys` and `onevcs-usage`'s `record`; `onevcs-e2e` the binary's
+journeys; `onevcs-scripts-e2e` the `e2e` modules about `scripts/`, `npm/`, the
+workflows and the graph; `onevcs-contract` `tests/contract.rs`. Each `test` target's
+inputs in `nx.json` name what its tests read, so a change under `crates/` reaches
+every tier.
 
 ## The tier that talks to GitHub
 

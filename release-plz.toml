@@ -91,3 +91,10 @@ changelog_path = "CHANGELOG.md"
 name = "onevcs-testing"
 git_tag_name = "onevcs-testing-v{{ version }}"
 git_release_enable = false
+
+# The usage record every tool that calls GitHub shares. Its own version, prefixed tag
+# and no GitHub Release, each for the reason given for `onevcs-testing` above.
+[[package]]
+name = "onevcs-usage"
+git_tag_name = "onevcs-usage-v{{ version }}"
+git_release_enable = false

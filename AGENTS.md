@@ -23,6 +23,10 @@ to drive a real `onevcs` without a real GitHub. A separate crate rather than a
 feature, because Cargo features are additive across a dependency graph and a
 feature could switch test implementations on inside somebody's release binary.
 
+`crates/onevcs-usage` is the third: the record every tool of the stack writes for a
+GitHub request, and its local store. It depends on no onevcs crate, so a tool can
+record its calls without taking `onevcs`, and it is published first.
+
 ## The contract comes first, and it is not negotiable in passing
 
 [`docs/contract.md`](docs/contract.md) is the approved contract, committed
@@ -103,8 +107,8 @@ not tell you:
 - **The repo-wide verbs delegate to Nx** (`scripts/nx.sh`), which fans the uniform
   target names across the graph. A target's *body* belongs to its project, never
   to a for-each loop here. The `onevcs` project's `format-check`, `lint` and `doc`
-  run `--workspace`, so they cover `onevcs-testing` too — which is why
-  `crateSource` in `nx.json` names `crates/**/*` rather than only that project's
+  run `--workspace`, so they cover `onevcs-testing` and `onevcs-usage` too — which is
+  why `crateSource` in `nx.json` names `crates/**/*` rather than only that project's
   own root. A second Nx project for the wheel or the npm package would run the same
   `--workspace` commands twice.
 - **Tests are split into Nx projects by what they read, not by crate.**
@@ -227,12 +231,13 @@ not tell you:
   bump already made). `just release-pr-journeys` holds both to the real pinned
   `release-plz`, and like `smoke` it is its own test binary outside `check` and
   `gate`, run by that same CI job.
-- **`onevcs-testing` versions and tags on its own.** It is its own deliverable, so
-  a change to a test provider must not bump the CLI everyone installs. Its tag is
-  `onevcs-testing-vX.Y.Z` (one `git_tag_name` template for two packages would
-  collide) and it cuts no GitHub Release (a Release is what triggers `release.yml`
-  to build the binaries, wheels, and npm packages — none of which it has). Both
-  crates are published by the one `publish-crate` job, in dependency order.
+- **`onevcs-testing` and `onevcs-usage` version and tag on their own.** Each is its
+  own deliverable, so a change to a test provider must not bump the CLI everyone
+  installs. Each tag is `<crate>-vX.Y.Z` (one `git_tag_name` template for several
+  packages would collide) and neither cuts a GitHub Release (a Release is what
+  triggers `release.yml` to build the binaries, wheels, and npm packages — none of
+  which they have). All three crates are published by the one `publish-crate` job, in
+  dependency order, so a bump of either reaches crates.io with the next `onevcs` Release.
 - **A packaging input is a path, and the gate checks it resolves.** The release
   archive's `include` and the npm launcher's `files`/`bin` are copied from the
   checkout root and the package directory respectively, and a path that is not

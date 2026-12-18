@@ -17,6 +17,8 @@ export function history() {
     git("config", "user.email", "test@example.invalid");
     git("config", "user.name", "Policy test");
     mkdirSync(join(dir, "crates/onevcs"), { recursive: true });
+    mkdirSync(join(dir, "crates/onevcs-usage"), { recursive: true });
+    writeFileSync(join(dir, "crates/onevcs-usage/CHANGELOG.md"), "# Changes\n");
     const manifest =
         '[package]\nname = "onevcs"\nversion = "0.1.0"\n[dependencies]\nserde = "1"\n';
     writeFileSync(join(dir, "crates/onevcs/Cargo.toml"), manifest);
@@ -29,7 +31,7 @@ export function history() {
     git("commit", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     const refs = {};
-    for (const kind of ["source", "version", "dependency", "changelog", "registry-dependency"]) {
+    for (const kind of ["source", "version", "dependency", "changelog", "usage-changelog", "registry-dependency"]) {
         git("checkout", "-q", "--detach", base);
         writeFileSync(
             join(dir, "crates/onevcs/Cargo.toml"),
@@ -48,6 +50,11 @@ export function history() {
             writeFileSync(
                 join(dir, "source.rs"),
                 'fn main() { println!("change"); }\n',
+            );
+        if (kind === "usage-changelog")
+            writeFileSync(
+                join(dir, "crates/onevcs-usage/CHANGELOG.md"),
+                "# Changes\n\n## 0.2.0\n- Updated release notes.\n",
             );
         if (kind === "changelog")
             writeFileSync(
@@ -128,6 +135,7 @@ test("real git semantic classifier admits only same-repo release versions", () =
         assert.equal(h.classify("version").isReleaseOnly, true);
         assert.equal(h.classify("changelog").isReleaseOnly, true);
         assert.equal(h.classify("changelog").macosRequired, false);
+        assert.equal(h.classify("usage-changelog").isReleaseOnly, true);
         assert.equal(h.classify("changelog", { fork: true }).macosRequired, true);
         assert.equal(h.classify("changelog", { branch: "feature" }).macosRequired, true);
         assert.equal(

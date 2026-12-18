@@ -58,7 +58,7 @@ probe = "scripts/release-probe.sh"
 id = "crate:onevcs"
 name = "crate"
 what = "The library and the `onevcs` binary, as a Rust dependent takes them."
-published_by = ".github/workflows/release.yml — the publish-crate job, first of the two names it passes crates/onevcs/release/publish-crates.sh, under crates/onevcs/Cargo.toml's [package] name."
+published_by = ".github/workflows/release.yml — the publish-crate job, second of the three names it passes crates/onevcs/release/publish-crates.sh, under crates/onevcs/Cargo.toml's [package] name."
 manifest = "crates/onevcs/Cargo.toml"
 # What a consumer does when this releases, said here because it is ours to say. The
 # three blocks are the ones the schema names — a consumer's own template may
@@ -88,11 +88,11 @@ either is a release of both.\
 id = "crate:onevcs-testing"
 name = "testing-crate"
 what = "The in-memory and file-backed Vcs and RemoteHost implementations, for a consumer's dev-dependencies."
-published_by = ".github/workflows/release.yml — the publish-crate job, second of the two names it passes crates/onevcs/release/publish-crates.sh, under crates/onevcs-testing/Cargo.toml's [package] name."
+published_by = ".github/workflows/release.yml — the publish-crate job, last of the three names it passes crates/onevcs/release/publish-crates.sh, under crates/onevcs-testing/Cargo.toml's [package] name."
 manifest = "crates/onevcs-testing/Cargo.toml"
 # The rule a consumer of this repository has no way to know from the outside, and the
-# reason per-target adoption instructions are worth declaring at all: the two crates
-# here release on two cadences, so a release of this one moves this dev-dependency and
+# reason per-target adoption instructions are worth declaring at all: the crates here
+# release on cadences of their own, so a release of this one moves this dev-dependency and
 # nothing beside it.
 adoption_instructions = """
 {% block adopt %}\
@@ -107,6 +107,16 @@ It versions on its own cadence, so this release does not move the `onevcs` depen
 beside it — leave that pin alone.\
 {% endblock %}
 """
+
+# The record every tool that calls GitHub writes, and the reader of it. A wait of its
+# own because those tools depend on it without depending on `onevcs`, and published
+# before `crate:onevcs`, so that `onevcs` can be one of them.
+[[target]]
+id = "crate:onevcs-usage"
+name = "usage-crate"
+what = "The GitHub usage record every writer and reader shares, and the local store it is kept in."
+published_by = ".github/workflows/release.yml — the publish-crate job, first of the three names it passes crates/onevcs/release/publish-crates.sh, under crates/onevcs-usage/Cargo.toml's [package] name."
+manifest = "crates/onevcs-usage/Cargo.toml"
 
 # The wheels, whose project name is the one in pyproject.toml: the upload step
 # names nothing, because it publishes whatever the wheels declare.

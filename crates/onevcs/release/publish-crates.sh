@@ -16,7 +16,7 @@
 # rule and not something a shell script can ask cargo for. It is therefore restated
 # in `index_path` below and gated rather than trusted: `--index-path NAME` prints
 # what this script would read, and crates/onevcs/tests/e2e/scripts.rs drives that
-# for every length class and for both of this workspace's crates. It is also what an
+# for every length class and for each crate this workspace publishes. It is also what an
 # operator asks when a release skipped a publish they expected.
 
 set -euo pipefail
@@ -198,7 +198,7 @@ fi
 if [ $# -eq 0 ]; then
     usage
     refuse "no crate was named, so there is nothing to publish" \
-        "name every crate to publish, in dependency order: 'publish-crates.sh onevcs onevcs-testing'" 2
+        "name every crate to publish, in dependency order: 'publish-crates.sh onevcs-usage onevcs onevcs-testing'" 2
 fi
 
 for crate in "$@"; do
