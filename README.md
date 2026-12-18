@@ -335,6 +335,30 @@ requests — the failing one included — are counted like an answer's; one refu
 asking anything costs zero. The library's `HostQueryError { pub reason: String, pub cost:
 QueryCost }` carries the same two.
 
+### Where the GitHub quota went
+
+`onevcs usage report` says where a rate-limit window went, from the records the tools of
+this stack keep of their own GitHub calls:
+
+```
+onevcs usage report                                              # each owner's live window
+onevcs usage report --window last-exhausted --by tool,caller
+onevcs usage report --window 1797003613 --ci OWNER/NAME          # the CI jobs' calls too
+```
+
+Each owner of quota — an account, or a token nothing ties to one — gets a section: its total
+as GitHub last stated it, the spend recorded, and the remainder, which is what nothing read
+here accounts for. Nothing is estimated. Two personal tokens are one owner only once GitHub
+has named one account for both, and until then each remainder is a range. `--by` groups by
+`machine`, `manager-session`, `ci`, `tool`, `caller`, `kind`, `route`, `repository`,
+`outcome` or `label:<key>`; `--json` prints the same answer as a versioned object.
+
+It is made to cost almost nothing: without `--ci` the only request it can send is one
+`GET /user` for a token not seen before, three ever at most. `--ci OWNER/NAME,…` or
+`--ci registered` fetches the jobs' usage artifacts that window needs, each once, and stops
+at 60 requests, naming what it did not read; run it again to read on. A CI job is answered
+for only while GitHub keeps its artifact.
+
 ## Install
 
 ```console

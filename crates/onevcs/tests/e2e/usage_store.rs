@@ -1033,25 +1033,13 @@ fn a_lookup_is_not_spent_on_a_token_that_could_not_answer_or_that_nobody_here_us
     let desk = Desk::new();
     desk.keep(&climbing(mine, 10, span, &core(100, reset), |_, _| {}));
     desk.names(mine, 1, "dana");
-    desk.set("GH_TOKEN", &mine.value());
-    std::fs::write(desk.path().join("slow"), "").expect("a slow GitHub");
-    let reports: Vec<Value> = std::thread::scope(|scope| {
-        let mut running = Vec::new();
-        for _ in 0..2 {
-            let mut command = desk.onevcs();
-            command.args(["usage", "report", "--json"]);
-            running.push(scope.spawn(move || command.output().expect("the binary runs")));
-        }
-        running
-            .into_iter()
-            .map(|one| serde_json::from_slice(&one.join().expect("a report").stdout))
-            .collect::<Result<_, _>>()
-            .expect("each report is JSON")
-    });
-    // Whichever came second may answer before the first one's lookup does.
-    for report in &reports {
-        let section = &window(report)["sections"][0];
-        assert_eq!(figures(section), exact(100, 10, 90));
+    desk.signed_in("dana", mine);
+    // One waits for the other's answer rather than asking, or answering without it.
+    for report in desk.both_at_once() {
+        assert_eq!(
+            figures(account(window(&report), "dana")),
+            exact(100, 10, 90)
+        );
     }
     assert_eq!(lookups(&desk), 1);
 
@@ -1107,7 +1095,12 @@ fn a_straddling_job(desk: &Desk) -> host::Token {
     desk.keep(&climbing(mine, 2900, before, &core(5000, FIRST), |_, _| {}));
     desk.keep(&climbing(mine, 600, after, &core(1200, SECOND), |_, _| {}));
     let its_before = (FIRST - 400, FIRST - 5);
-    let mut its = climbing(mine, 100, its_before, &core(4950, FIRST), |_, _| {});
+    let mut its = climbing(mine, 100, its_before, &core(4950, FIRST), |n, record| {
+        // Sent in the first window and answered in the second.
+        if n == 99 {
+            record.rate_limit = Some(core(220, SECOND));
+        }
+    });
     let its_after = (FIRST + 5, FIRST + 300);
     its.extend(climbing(mine, 80, its_after, &core(300, SECOND), |_, _| {}));
     let ci = job("acme/alpha", "release", "77");

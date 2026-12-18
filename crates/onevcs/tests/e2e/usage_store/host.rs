@@ -348,11 +348,20 @@ pub fn tree(directory: &Path) -> Vec<PathBuf> {
 
 /// The program `ONEVCS_GH` names. `gh auth token` answers as `gh` does: the environment's
 /// token where one is set, else the one it holds for the account. `gh api` serves the
-/// response routed for the path, `user` by whose token asks, and logs every request.
+/// response routed for the path, `user` by whose token asks, and logs every request. Two
+/// reports of `Desk::both_at_once` each wait there for the other, so both have found the
+/// same lookup due before either sends it, and GitHub is then slow to answer it.
 const DOUBLE: &str = r#"#!/bin/sh
 dir="$(dirname "$0")/.."
 if [ "$1" = auth ]; then
   [ "$2" = token ] || { echo "stand-in: gh auth $2 asks GitHub" >&2; exit 1; }
+  if [ -d "$dir/meet" ]; then
+    : > "$dir/meet/$$"
+    tries=0
+    while [ "$(ls "$dir/meet" | wc -l)" -lt 2 ] && [ $tries -lt 100 ]; do
+      sleep 0.1; tries=$((tries + 1))
+    done
+  fi
   if [ -n "$GH_TOKEN$GITHUB_TOKEN" ]; then echo "${GH_TOKEN:-$GITHUB_TOKEN}"; exit 0; fi
   cat "$dir/accounts/$6" 2>/dev/null || { echo "no oauth token found" >&2; exit 1; }
   exit 0
@@ -361,7 +370,7 @@ for arg in "$@"; do last="$arg"; done
 printf '%s\n' "$last" >> "$dir/served"
 if [ "$last" = user ]; then
   answer="$dir/users/$GH_TOKEN"
-  [ -f "$dir/slow" ] && sleep 1
+  [ -d "$dir/meet" ] && sleep 1
 else
   answer="$dir/responses/$(printf '%s' "$last" | tr '/?&=' '____')"
 fi
@@ -610,6 +619,25 @@ impl Desk {
         let answer = self.json(args);
         agree(&answer, &self.human(args));
         answer
+    }
+
+    /// Two reports over one token `gh` holds, both asking whose it is at once.
+    pub fn both_at_once(&self) -> Vec<Value> {
+        std::fs::create_dir(self.path().join("meet")).expect("a meeting place");
+        std::thread::scope(|scope| {
+            let running: Vec<_> = (0..2)
+                .map(|_| {
+                    let mut command = self.onevcs();
+                    command.args(["usage", "report", "--json"]);
+                    scope.spawn(move || command.output().expect("the binary runs"))
+                })
+                .collect();
+            running
+                .into_iter()
+                .map(|one| serde_json::from_slice(&one.join().expect("a report").stdout))
+                .collect::<Result<_, _>>()
+                .expect("each report is JSON")
+        })
     }
 
     /// Holds every file of the store and everything printed to no token's value.
