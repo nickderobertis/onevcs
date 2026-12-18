@@ -2044,3 +2044,51 @@ fn ci_fetch_reads_compressed_records_and_takes_up_a_listing_github_broke_off() {
     desk.report(&asked);
     assert_eq!(desk.served(), [""; 0], "what was read compressed is kept");
 }
+
+#[test]
+fn a_primary_refusal_exhausts_a_window_and_a_cached_answer_s_reading_defines_none() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let untyped = token("untyped", "unknown");
+    let reset = now() - 6 * HOUR;
+    let span = (reset - 3000, reset - 900);
+    desk.knows(mine, 1, "dana");
+    let mut made = climbing(mine, 10, span, &core(4900, reset), |_, _| {});
+    // The burst's refusals carried no reading: that GitHub refused them is the evidence.
+    made.extend(calls(mine, 4, (reset - 600, reset - 60), |_, record| {
+        rate_limited(record, RateLimitKind::Primary);
+    }));
+    made.extend(calls(mine, 2, span, |_, record| {
+        record.outcome = onevcs_usage::Outcome::Unanswered;
+        record.status = None;
+    }));
+    // What `gh` kept on disk repeats the headers of the hour it was asked in.
+    for stale in [core(4990, reset), core(5000, reset - 2 * HOUR)] {
+        made.extend(climbing(mine, 1, span, &stale, |_, record| {
+            record.outcome = onevcs_usage::Outcome::Cached;
+            record.cost.amount = 0;
+            record.cost.basis = CostBasis::NotRun;
+        }));
+    }
+    made.extend(climbing(untyped, 10, span, &core(300, reset), |_, _| {}));
+    desk.keep(&made);
+
+    let report = desk.report(&["--window", "last-exhausted", "--by", "outcome"]);
+    let answered = window(&report);
+    assert_eq!(answered["reset"], reset);
+    assert_eq!(answered["exhausted_at"], stamp(reset - 600));
+    let dana = account(answered, "dana");
+    assert_eq!(figures(dana), (4900, 12, 4878, 4888));
+    assert_eq!(
+        rows(&dana["answered"], "outcome"),
+        [row("answered", 10), row("unanswered", 2)]
+    );
+    assert_eq!(
+        rows(&dana["rate_limited"]["primary"], "outcome"),
+        [row("rate-limited", 4)]
+    );
+    let alone = credential(answered, untyped);
+    assert_eq!(alone["owner"]["account_unknown"], true);
+    assert_eq!(figures(alone), (300, 10, 290, 4878));
+    assert_eq!(alone["may_be_one_account_with"][0]["login"], "dana");
+}
