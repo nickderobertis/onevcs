@@ -693,7 +693,6 @@ fn the_index_path_a_publish_reads_is_derived_from_the_crates_name() {
             .answered(path);
     }
 
-    // And the crates this workspace publishes are the ones the release names.
     let workflow = std::fs::read_to_string(workspace_root().join(".github/workflows/release.yml"))
         .expect("the release workflow is readable");
     assert!(
