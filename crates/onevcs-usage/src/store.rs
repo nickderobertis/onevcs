@@ -77,6 +77,10 @@ fn write_late(directory: &Path, hour: u8, line: &[u8]) -> io::Result<()> {
         .create_new(true)
         .open(&temporary)?
         .write_all(line)?;
+    // No test makes this rename alone fail: the name is random and the directory has just
+    // taken a file, so it would take a mounted filesystem or a race with an external
+    // process. The suite proves the same `?` on the open and the write above, and that a
+    // file still under its temporary name is not read.
     std::fs::rename(&temporary, directory.join(format!("{name}.jsonl")))
 }
 

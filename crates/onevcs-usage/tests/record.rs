@@ -710,6 +710,7 @@ fn no_token_reaches_the_store_or_a_child_and_every_line_holds_exactly_the_contra
     };
     let mut lines = 0;
     let mut types = BTreeSet::new();
+    let mut fingerprints = BTreeSet::new();
     for file in files_under(store.path()) {
         let text = std::fs::read_to_string(&file).expect("a readable store");
         for token in &tokens {
@@ -768,12 +769,9 @@ fn no_token_reaches_the_store_or_a_child_and_every_line_holds_exactly_the_contra
             );
             if !line["credential"].is_null() {
                 assert_eq!(keys(&line["credential"]), set(&["fingerprint", "type"]));
-                types.insert(
-                    line["credential"]["type"]
-                        .as_str()
-                        .expect("a type")
-                        .to_owned(),
-                );
+                let text = |key: &str| line["credential"][key].as_str().expect("text").to_owned();
+                types.insert(text("type"));
+                fingerprints.insert(text("fingerprint"));
             }
         }
     }
@@ -787,6 +785,11 @@ fn no_token_reaches_the_store_or_a_child_and_every_line_holds_exactly_the_contra
             "user-to-server",
             "installation"
         ])
+    );
+    let given = prefixes.map(|prefix| credential(prefix, sentinel).fingerprint);
+    assert_eq!(
+        fingerprints,
+        set(&given.each_ref().map(Fingerprint::as_str))
     );
     for (name, value) in child_env() {
         assert!(!value.contains(sentinel), "{name}");
@@ -969,10 +972,21 @@ fn the_ci_job_is_read_from_the_runner_and_is_nothing_outside_one() {
 
 /// A process that writes `records` to `store` once `go` exists.
 fn start_writer(scratch: &Path, name: &str, records: &[Record], store: &Path) -> Child {
+    let this = std::env::current_exe().expect("this test binary");
+    start_writer_as(Command::new(this), scratch, name, records, store)
+}
+
+/// [`start_writer`], for a `command` that runs this test binary some other way.
+fn start_writer_as(
+    mut command: Command,
+    scratch: &Path,
+    name: &str,
+    records: &[Record],
+    store: &Path,
+) -> Child {
     let job = scratch.join(format!("{name}.json"));
     std::fs::write(&job, serde_json::to_vec(records).expect("records")).expect("a writable job");
-    let this = std::env::current_exe().expect("this test binary");
-    Command::new(this)
+    command
         .args([
             "--exact",
             "a_process_writes_the_records_it_is_handed",
@@ -1255,6 +1269,8 @@ fn what_is_not_a_record_is_an_error_in_its_place_and_the_rest_is_read() {
     let broken = hour_file(store.path(), next.at, ".jsonl.gz");
     std::fs::create_dir_all(broken.parent().expect("the day")).expect("a writable store");
     std::fs::write(&broken, "not gzip").expect("a writable store");
+    let after = sample(given.at + Duration::hours(2));
+    record(&after);
 
     let range = (given.at - Duration::hours(1), given.at + Duration::hours(3));
     let answers: Vec<_> = read(store.path(), range.0, range.1).collect();
@@ -1262,14 +1278,15 @@ fn what_is_not_a_record_is_an_error_in_its_place_and_the_rest_is_read() {
     let said: Vec<String> = answers
         .iter()
         .map(|answer| match answer {
+            Ok(record) if *record == given => "record".to_owned(),
             Ok(record) => {
-                assert_eq!(*record, given);
-                "record".to_owned()
+                assert_eq!(*record, after);
+                "the next hour's record".to_owned()
             }
             Err(error) => error.to_string(),
         })
         .collect();
-    assert_eq!(said.len(), 6, "{said:#?}");
+    assert_eq!(said.len(), 7, "{said:#?}");
     assert_eq!((&*said[0], &*said[4]), ("record", "record"));
     for (line, reason) in [
         (2, "EOF"),
@@ -1285,6 +1302,7 @@ fn what_is_not_a_record_is_an_error_in_its_place_and_the_rest_is_read() {
         "{}",
         said[5]
     );
+    assert_eq!(said[6], "the next hour's record");
     assert!(matches!(&answers[5], Err(error @ Error::Io { .. })
         if std::error::Error::source(error).is_some()));
     assert!(matches!(&answers[1], Err(error @ Error::Malformed { .. })
@@ -1302,10 +1320,34 @@ fn what_is_not_a_record_is_an_error_in_its_place_and_the_rest_is_read() {
     let day = stray.path().join("records").join(day_and_hour(given.at).0);
     std::fs::create_dir(stray.path().join("records")).expect("a records directory");
     std::fs::write(&day, "").expect("a stray file");
-    let one_day: Vec<_> = read(stray.path(), given.at, given.at + Duration::minutes(1)).collect();
+    let tomorrow = sample(given.at + Duration::DAY);
+    std::env::set_var(DIR_ENV, stray.path());
+    record(&tomorrow);
+    let both_days: Vec<_> = read(stray.path(), given.at, given.at + Duration::days(2)).collect();
     assert!(
-        matches!(&one_day[..], [Err(Error::Io { .. })]),
-        "{one_day:?}"
+        matches!(&both_days[..], [Err(Error::Io { .. }), Ok(record)] if *record == tomorrow),
+        "{both_days:?}"
+    );
+}
+
+/// A link to itself, which is there and which nobody, root included, can open.
+#[cfg(unix)]
+#[test]
+fn an_hour_that_cannot_be_opened_is_an_error_and_the_next_hour_is_read() {
+    let store = scratch();
+    let at = hours_ago(2);
+    let next = sample(at + Duration::HOUR);
+    record(&next);
+    let shut = hour_file(store.path(), at, ".jsonl");
+    std::fs::create_dir_all(shut.parent().expect("the day")).expect("a writable store");
+    std::os::unix::fs::symlink(&shut, &shut).expect("a link");
+
+    let answers: Vec<_> = read(store.path(), at, at + Duration::hours(2)).collect();
+
+    assert!(
+        matches!(&answers[..], [Err(Error::Io { path, .. }), Ok(record)]
+            if *path == shut && *record == next),
+        "{answers:?}"
     );
 }
 
@@ -1356,8 +1398,101 @@ fn nothing_is_written_when_disabled_or_where_the_store_cannot_be() {
     );
 
     std::env::set_var(DIR_ENV, store.path());
+    record(&sample(datetime!(9999-12-31 23:00 -5)));
+    assert_eq!(files_under(store.path()), [file], "a time with no UTC form");
     record(&sample(hours_ago(1)));
     assert_eq!(read_all(store.path()).len(), 1, "any other value records");
+}
+
+/// One record of a recent hour and one of an hour whose records go into late files.
+#[cfg(unix)]
+fn recent_and_late() -> [Record; 2] {
+    [1, 50].map(|hours| named("before", &sample(hours_ago(hours))))
+}
+
+#[cfg(unix)]
+fn named(caller: &str, given: &Record) -> Record {
+    Record {
+        caller: caller.into(),
+        ..given.clone()
+    }
+}
+
+#[cfg(unix)]
+fn callers(store: &Path) -> Vec<String> {
+    read_all(store).into_iter().map(|r| r.caller).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_whose_file_cannot_be_opened_is_lost_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let store = scratch();
+    for given in recent_and_late() {
+        std::env::set_var(DIR_ENV, store.path().join(given.at.hour().to_string()));
+        let root = root().expect("the root");
+        record(&given);
+        let file = files_under(&root).remove(0);
+        let day = file.parent().expect("the day");
+        let allow = |file_mode, day_mode| {
+            for (path, mode) in [(&*file, file_mode), (day, day_mode)] {
+                let permissions = std::fs::Permissions::from_mode(mode);
+                std::fs::set_permissions(path, permissions).expect("permissions");
+            }
+        };
+
+        allow(0o400, 0o500);
+        record(&named("refused", &given));
+        allow(0o600, 0o700);
+        assert_eq!(callers(&root), ["before"]);
+        assert_eq!(files_under(&root), std::slice::from_ref(&file));
+
+        record(&named("after", &given));
+        let kept: BTreeSet<String> = callers(&root).into_iter().collect();
+        assert_eq!(kept, BTreeSet::from(["before".into(), "after".into()]));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_whose_bytes_cannot_be_written_is_lost_alone() {
+    let store = scratch();
+    let work = tempfile::tempdir().expect("a scratch directory");
+    let given = recent_and_late();
+    given.iter().for_each(record);
+    let before = files_under(store.path());
+    let bytes = |files: &[PathBuf]| -> Vec<Vec<u8>> {
+        let read = |file| std::fs::read(file).expect("a readable store");
+        files.iter().map(read).collect()
+    };
+    let held = bytes(&before);
+
+    // Files open and no byte goes into one, as on a full disk. The signal that limit
+    // raises is ignored, so the write answers an error instead.
+    let mut limited = Command::new("sh");
+    limited
+        .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"])
+        .arg(std::env::current_exe().expect("this test binary"))
+        // An instrumented run would leave an empty profile that fails the merge.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    let lost = given.each_ref().map(|given| named("lost", given));
+    let writer = start_writer_as(limited, work.path(), "limited", &lost, store.path());
+    let_go(work.path(), vec![writer]);
+
+    assert_eq!(bytes(&before), held);
+    let left: Vec<PathBuf> = files_under(store.path())
+        .into_iter()
+        .filter(|file| !before.contains(file))
+        .collect();
+    assert!(
+        matches!(&left[..], [file] if file.extension().is_some_and(|e| e == "tmp")),
+        "only the late record's unfinished file: {left:?}"
+    );
+    assert_eq!(callers(store.path()), ["before", "before"]);
+
+    given.iter().for_each(record);
+    assert_eq!(read_all(store.path()).len(), 4);
 }
 
 fn map(labels: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1408,6 +1543,46 @@ fn scoped_labels_overlay_the_processs_which_overlay_the_inherited() {
         ("d", "scoped"),
     ]);
     assert_eq!(written, [inside, outside]);
+}
+
+/// Records under its name as its thread is torn down.
+struct RecordsWhenDropped(&'static str);
+
+impl Drop for RecordsWhenDropped {
+    fn drop(&mut self) {
+        record(&Record {
+            caller: self.0.into(),
+            ..sample(hours_ago(1))
+        });
+    }
+}
+
+thread_local! {
+    static FIRST: RecordsWhenDropped = const { RecordsWhenDropped("first") };
+    static LAST: RecordsWhenDropped = const { RecordsWhenDropped("last") };
+}
+
+#[test]
+fn a_thread_being_torn_down_still_records_under_the_processs_labels() {
+    let store = scratch();
+    set_process_labels(&[("a", "process")]);
+    std::thread::spawn(|| {
+        // One on each side of the crate's own thread-local, so that whichever order the
+        // platform drops them in, one of them records once that is gone.
+        FIRST.with(|_| ());
+        with_labels(&[("a", "scoped")], || ());
+        LAST.with(|_| ());
+    })
+    .join()
+    .expect("a finished thread");
+
+    let written: BTreeMap<String, _> = read_all(store.path())
+        .into_iter()
+        .map(|r| (r.caller, r.labels))
+        .collect();
+    let process = map(&[("a", "process")]);
+    let expected = ["first", "last"].map(|name| (name.to_owned(), process.clone()));
+    assert_eq!(written, BTreeMap::from(expected));
 }
 
 #[test]
