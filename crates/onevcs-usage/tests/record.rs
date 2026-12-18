@@ -1237,6 +1237,21 @@ fn a_line_the_schema_would_refuse_is_not_read_as_a_record() {
         *changed.pointer_mut(key).expect("a key") = value.into();
         refused.push((format!("{key} = {value}"), changed));
     }
+    let labelled = |key: &str, value: &str| {
+        let mut changed = line.clone();
+        changed["labels"][key] = value.into();
+        changed
+    };
+    let longest = labelled(&"k".repeat(64), &"é".repeat(256));
+    schema.validate(&longest).expect("the longest label is one");
+    for (key, value) in [
+        ("Upper", "x"),
+        ("", "x"),
+        (&*"k".repeat(65), "x"),
+        ("a", &*"é".repeat(257)),
+    ] {
+        refused.push((format!("label {key} = {value}"), labelled(key, value)));
+    }
     for (what, value) in &refused {
         assert!(!schema.is_valid(value), "the schema admits {what}");
     }
@@ -1253,6 +1268,8 @@ fn a_line_the_schema_would_refuse_is_not_read_as_a_record() {
             "{what}: {answers:?}"
         );
     }
+    std::fs::write(&file, format!("{longest}\n")).expect("a writable store");
+    assert_eq!(read_all(store.path())[0].labels.len(), 1);
 }
 
 #[test]

@@ -92,6 +92,11 @@ pub struct Record {
     #[serde(deserialize_with = "present")]
     pub manager_session: Option<String>,
     /// The effective labels. `record()` writes its own answer here, as above.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract hands labels around as this map, as `labels()` answers it; `record()` replaces whatever is here with labels it has checked, and `read()` refuses a line whose labels are not of that shape.
+    #[cfg_attr(test, schemars(extend(
+        "propertyNames" = { "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$" },
+        "additionalProperties" = { "type": "string", "maxLength": 256 },
+    )))]
     pub labels: BTreeMap<String, String>,
     /// Whether `record()` shortened or removed labels to fit the size bound.
     pub labels_truncated: bool,

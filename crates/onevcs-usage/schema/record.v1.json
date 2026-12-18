@@ -153,7 +153,11 @@
       "description": "The effective labels. `record()` writes its own answer here, as above.",
       "type": "object",
       "additionalProperties": {
-        "type": "string"
+        "type": "string",
+        "maxLength": 256
+      },
+      "propertyNames": {
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
       }
     },
     "labels_truncated": {

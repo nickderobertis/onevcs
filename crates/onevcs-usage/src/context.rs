@@ -41,7 +41,8 @@ fn is_session_id(id: &str) -> bool {
     is_identifier(id, |b| b.is_ascii_alphanumeric(), 199)
 }
 
-fn is_label(key: &str, value: &str) -> bool {
+/// Whether a label is of the shape [`LABELS_ENV`] states.
+pub(crate) fn is_label(key: &str, value: &str) -> bool {
     is_identifier(key, |b| b.is_ascii_lowercase() || b.is_ascii_digit(), 63)
         && value.chars().count() <= 256
 }

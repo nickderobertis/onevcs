@@ -271,6 +271,9 @@ fn parse(line: &[u8]) -> std::result::Result<Record, String> {
     if fit::bound_fields(&mut record.clone()) {
         return Err("a field is longer than its bound".to_owned());
     }
+    if !record.labels.iter().all(|(k, v)| context::is_label(k, v)) {
+        return Err("a label is not of the shape labels have".to_owned());
+    }
     Ok(record)
 }
 
