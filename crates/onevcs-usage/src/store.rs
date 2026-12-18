@@ -42,6 +42,9 @@ pub fn record(record: &Record) {
 
 fn write(root: &Path, record: &Record) -> io::Result<()> {
     let line = fit::line(record, context::manager_session(), context::labels())?;
+    // `fit::line` has already refused a time with no UTC form, and every one that has it
+    // formats: neither error below can be reached to be driven. The suite drives that first
+    // refusal, which ends this function through the same `?`.
     let at = record
         .at
         .checked_to_offset(UtcOffset::UTC)
@@ -56,7 +59,9 @@ fn write(root: &Path, record: &Record) -> io::Result<()> {
     if since >= LATE_AFTER_HOURS * HOUR_NANOS {
         return write_late(&directory, hour, &line);
     }
-    // One `write`, never `write_all`: a second call could land after another process's.
+    // One `write`, never `write_all`: a second call could land after another process's. So
+    // a line the system takes only part of, as a filling disk does, stays torn, and the
+    // next append runs on from it: `read` answers one error for the two, then the rest.
     OpenOptions::new()
         .append(true)
         .create(true)
@@ -67,7 +72,9 @@ fn write(root: &Path, record: &Record) -> io::Result<()> {
 
 fn write_late(directory: &Path, hour: u8, line: &[u8]) -> io::Result<()> {
     // `RandomState` is seeded per process and stepped per call, which the pid beside it
-    // cannot promise alone: two containers sharing a store can share a pid.
+    // cannot promise alone: two containers sharing a store can share a pid. No test makes
+    // two names meet, which would take guessing that seed: `create_new` refuses the second
+    // through the `?` the suite drives with a directory that takes no file.
     let random = RandomState::new().build_hasher().finish();
     let name = format!("{hour:02}.late-{}-{random:016x}", std::process::id());
     let temporary = directory.join(format!(".{name}.tmp"));
@@ -128,6 +135,9 @@ enum RecordFile {
 
 /// The names in a directory, or none where it is not there: a store nothing was written
 /// to, or a day compaction deleted.
+///
+/// No test makes a listing fail part-way, which would take a faulty mounted filesystem: it
+/// answers the same `Err` as a directory that cannot be listed at all, which is driven.
 fn names(directory: &Path) -> Result<Vec<String>> {
     let listed = std::fs::read_dir(directory).and_then(|entries| {
         entries

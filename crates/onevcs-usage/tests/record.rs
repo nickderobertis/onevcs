@@ -678,6 +678,156 @@ fn a_route_is_cut_by_segment_before_it_is_cut_whole() {
 }
 
 #[test]
+fn a_route_without_a_query_is_cut_by_segment_too() {
+    let _store = scratch();
+    let long = "s".repeat(60);
+    let mut given = sample(hours_ago(1));
+    given.route = format!("/{long}/{long}/{{n}}/{long}");
+    let (_, record) = written(&given, &BTreeMap::new());
+    let part = format!("{}…", "s".repeat(29));
+    assert_eq!(record.route, format!("/{part}/{part}/{{n}}/{part}"));
+    assert!(record.fields_truncated);
+}
+
+#[test]
+fn every_character_json_escapes_is_counted_as_it_is_written() {
+    let _store = scratch();
+    for c in ('\0'..='\u{1f}').chain(['"', '\\', '/', '\u{7f}', '\u{2028}']) {
+        let text: String = std::iter::repeat_n(c, 70).collect();
+        let mut given = sample(hours_ago(1));
+        given.machine = text.clone();
+        let (_, record) = written(&given, &BTreeMap::new());
+        assert_eq!(record.machine, expected_field(&text, 64), "{c:?}");
+    }
+}
+
+#[test]
+fn a_record_with_nothing_optional_and_each_word_of_the_contract_is_kept() {
+    let store = scratch();
+    let bare = Record {
+        repository: None,
+        status: None,
+        outcome: Outcome::Unanswered,
+        credential: None,
+        rate_limit: None,
+        duration_ms: None,
+        ci: None,
+        ..sample(hours_ago(1))
+    };
+    let mut given = vec![(bare.clone(), "/outcome", "unanswered")];
+    for (outcome, word) in [
+        (Outcome::Answered, "answered"),
+        (Outcome::Refused, "refused"),
+        (Outcome::RateLimited, "rate-limited"),
+        (Outcome::Cached, "cached"),
+    ] {
+        let record = Record {
+            outcome,
+            ..bare.clone()
+        };
+        given.push((record, "/outcome", word));
+    }
+    for (kind, word) in [(Kind::Rest, "rest"), (Kind::Graphql, "graphql")] {
+        let record = Record {
+            kind,
+            ..bare.clone()
+        };
+        given.push((record, "/kind", word));
+    }
+    for (kind, word) in [
+        (RateLimitKind::Primary, "primary"),
+        (RateLimitKind::Secondary, "secondary"),
+    ] {
+        let record = Record {
+            rate_limit_kind: Some(kind),
+            ..bare.clone()
+        };
+        given.push((record, "/rate_limit_kind", word));
+    }
+    for (unit, word) in [
+        (CostUnit::Requests, "requests"),
+        (CostUnit::Points, "points"),
+    ] {
+        let cost = Cost { unit, ..bare.cost };
+        let record = Record {
+            cost,
+            ..bare.clone()
+        };
+        given.push((record, "/cost/unit", word));
+    }
+    for (basis, word) in [
+        (CostBasis::Counted, "counted"),
+        (CostBasis::Uncharged, "uncharged"),
+        (CostBasis::Reported, "reported"),
+        (CostBasis::LowerBound, "lower-bound"),
+        (CostBasis::NotRun, "not-run"),
+    ] {
+        let cost = Cost { basis, ..bare.cost };
+        let record = Record {
+            cost,
+            ..bare.clone()
+        };
+        given.push((record, "/cost/basis", word));
+    }
+    for (source, word) in [
+        (RateLimitSource::RateLimitEndpoint, "rate-limit-endpoint"),
+        (RateLimitSource::Charged, "charged"),
+    ] {
+        let rate_limit = sample(bare.at).rate_limit;
+        let record = Record {
+            rate_limit: rate_limit.map(|reading| RateLimit { source, ..reading }),
+            ambiguous: true,
+            ..bare.clone()
+        };
+        given.push((record, "/rate_limit/source", word));
+    }
+
+    for (given, _, _) in &given {
+        record(given);
+    }
+    let text = std::fs::read_to_string(hour_file(store.path(), bare.at, ".jsonl")).expect("lines");
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a JSON line"))
+        .collect();
+    assert_eq!(lines.len(), given.len());
+    for (line, (_, at, word)) in lines.iter().zip(&given) {
+        assert_eq!(line.pointer(at).and_then(Value::as_str), Some(*word));
+    }
+    for key in [
+        "operation",
+        "repository",
+        "status",
+        "rate_limit_kind",
+        "credential",
+        "rate_limit",
+        "duration_ms",
+        "ci",
+        "manager_session",
+    ] {
+        assert_eq!(lines[0].get(key), Some(&Value::Null), "{key}");
+    }
+    let given: Vec<Record> = given.into_iter().map(|(record, _, _)| record).collect();
+    assert_eq!(read_all(store.path()), given);
+}
+
+#[test]
+fn more_labels_removed_than_can_be_counted_are_counted_as_the_most() {
+    let store = scratch();
+    let labels: BTreeMap<String, String> = (0..70_000)
+        .map(|n| (format!("k{n:05}"), String::new()))
+        .collect();
+    let pairs: Vec<(&str, &str)> = labels.iter().map(|(k, v)| (&**k, &**v)).collect();
+    with_labels(&pairs, || record(&sample(hours_ago(1))));
+    only_line(store.path());
+    let record = read_all(store.path()).remove(0);
+    assert!(record.labels_truncated);
+    assert_eq!(record.labels_removed, u16::MAX);
+    assert!(labels.len() - record.labels.len() > usize::from(u16::MAX));
+    assert!(!record.labels.is_empty());
+}
+
+#[test]
 fn no_token_reaches_the_store_or_a_child_and_every_line_holds_exactly_the_contracts_keys() {
     let store = scratch();
     let sentinel = "SENTINEL0123456789abcdefSENTINEL";
@@ -913,6 +1063,9 @@ fn the_root_is_the_usage_directory_then_the_onevcs_home_then_the_users() {
     std::env::remove_var(user_home);
     assert_eq!(root(), None, "a process with no home has no store");
     record(&sample(at));
+    std::env::set_var(user_home, "");
+    assert_eq!(root(), None, "nor has one whose home is empty");
+    record(&sample(at));
     for directory in [store.path(), home.path(), user.path()] {
         assert_eq!(files_under(directory).len(), 1);
     }
@@ -935,6 +1088,83 @@ fn the_machine_is_the_one_named_then_the_host() {
     assert_eq!(machine(), "build-7");
     std::env::set_var(MACHINE_ENV, "");
     assert_eq!(machine(), host);
+}
+
+/// Where a child process writes the machine it answers.
+#[cfg(unix)]
+const MACHINE_ANSWER_ENV: &str = "ONEVCS_USAGE_TEST_MACHINE_ANSWER";
+
+/// A host name is asked for once a process, so each case is this test run again.
+#[cfg(unix)]
+#[test]
+fn a_host_with_no_usable_name_is_unknown() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if let Some(answer) = std::env::var_os(MACHINE_ANSWER_ENV) {
+        std::fs::write(answer, machine()).expect("a writable answer");
+        return;
+    }
+    let _store = scratch();
+    let published = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|name| name.trim().to_owned())
+        .ok()
+        .filter(|name| !name.is_empty());
+    for (hostname, expected) in [
+        (None, "unknown"),
+        (Some("echo liar; exit 1"), "unknown"),
+        (Some("echo ' '"), "unknown"),
+        (Some(r"printf '\377\n'"), "unknown"),
+        (Some("echo ' named '"), "named"),
+    ] {
+        let path = tempfile::tempdir().expect("a scratch PATH");
+        if let Some(script) = hostname {
+            let program = path.path().join("hostname");
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("a program");
+            let executable = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&program, executable).expect("an executable program");
+        }
+        let answer = path.path().join("answer");
+        let status = Command::new(std::env::current_exe().expect("this test binary"))
+            .args([
+                "--exact",
+                "a_host_with_no_usable_name_is_unknown",
+                "--quiet",
+            ])
+            .env(MACHINE_ANSWER_ENV, &answer)
+            .env("PATH", path.path())
+            .stdout(std::process::Stdio::null())
+            .status()
+            .expect("a child process");
+        assert!(status.success());
+        let answer = std::fs::read_to_string(&answer).expect("the child's answer");
+        // A name the kernel publishes is used without asking.
+        let expected = published.as_deref().unwrap_or(expected);
+        assert_eq!(answer, expected, "{hostname:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_variable_that_is_not_text_is_passed_over() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let _store = scratch();
+    let host = machine();
+    let not_text = std::ffi::OsStr::from_bytes(b"\xff");
+    for name in [
+        MACHINE_ENV,
+        LABELS_ENV,
+        MANAGER_SESSION_ENV,
+        "GITHUB_REPOSITORY",
+    ] {
+        std::env::set_var(name, not_text);
+    }
+    std::env::set_var("CLAUDE_CODE_SESSION_ID", "next");
+    std::env::set_var("GITHUB_ACTIONS", "true");
+    assert_eq!(machine(), host);
+    assert_eq!(labels(), BTreeMap::new());
+    assert_eq!(manager_session().as_deref(), Some("next"));
+    assert_eq!(ci().expect("a CI job").repository, "");
 }
 
 #[test]
@@ -965,7 +1195,12 @@ fn the_ci_job_is_read_from_the_runner_and_is_nothing_outside_one() {
     assert_eq!(ci().as_ref(), Some(&expected));
     std::env::set_var(CI_INSTANCE_ENV, "c555");
     expected.instance = "c555".into();
-    assert_eq!(ci(), Some(expected));
+    assert_eq!(ci().as_ref(), Some(&expected));
+    std::env::remove_var("GITHUB_RUN_ATTEMPT");
+    std::env::remove_var("RUNNER_OS");
+    expected.run_attempt = String::new();
+    expected.runner_os = String::new();
+    assert_eq!(ci(), Some(expected), "one that is unset is empty");
 }
 
 // ---- Other processes: this test binary run again as one that writes.
@@ -1122,6 +1357,8 @@ fn a_range_over_plain_and_compressed_hours_is_read_exactly_once() {
         given[3].at,
     );
     assert_eq!(inside.count(), 0);
+    let backwards = read(store.path(), given[5].at, given[0].at);
+    assert_eq!(backwards.count(), 0, "a range that ends before it starts");
     let nowhere = store.path().join("nowhere");
     assert_eq!(read_all(&nowhere), []);
 }
@@ -1368,6 +1605,117 @@ fn an_hour_that_cannot_be_opened_is_an_error_and_the_next_hour_is_read() {
     );
 }
 
+/// What is listed and then gone when it is opened, as compaction deleting a day leaves it:
+/// a link to nothing.
+#[cfg(unix)]
+#[test]
+fn a_day_or_late_file_gone_since_it_was_listed_holds_nothing() {
+    let store = scratch();
+    let given = sample(hours_ago(1));
+    record(&given);
+    let gone = store.path().join("gone");
+    let late = hour_file(store.path(), given.at, ".late-1-2.jsonl");
+    let day = day_and_hour(given.at - Duration::DAY).0;
+    for link in [late, store.path().join("records").join(day)] {
+        std::os::unix::fs::symlink(&gone, link).expect("a link");
+    }
+    assert_eq!(read_all(store.path()), [given]);
+}
+
+/// Linux alone: Apple's filesystems refuse such a name, and Windows has no bytes to give.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_text_is_no_day_and_no_late_file() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let store = scratch();
+    let given = sample(hours_ago(1));
+    record(&given);
+    let file = hour_file(store.path(), given.at, ".jsonl");
+    let day = file.parent().expect("the day");
+    let mut late = format!("{}.late-", day_and_hour(given.at).1).into_bytes();
+    late.extend(b"\xff.jsonl");
+    for name in [
+        store
+            .path()
+            .join("records")
+            .join(std::ffi::OsStr::from_bytes(b"\xff")),
+        day.join(std::ffi::OsStr::from_bytes(&late)),
+    ] {
+        std::fs::write(name, "not a record\n").expect("a stray file");
+    }
+    assert_eq!(read_all(store.path()), [given]);
+}
+
+#[test]
+fn a_compressed_hour_is_read_across_its_members_and_up_to_where_it_is_cut_short() {
+    let store = scratch();
+    let given = sample(hours_ago(1));
+    let second = Record {
+        caller: "second".into(),
+        ..given.clone()
+    };
+    let members = [&given, &second].map(|given| {
+        record(given);
+        compress(store.path(), given.at)
+    });
+    let file = hour_file(store.path(), given.at, ".jsonl.gz");
+    let both = members.concat();
+    std::fs::write(&file, &both).expect("a writable store");
+    assert_eq!(read_all(store.path()), [given.clone(), second.clone()]);
+
+    // The last member's trailer, so every line is whole and the stream is not.
+    std::fs::write(&file, &both[..both.len() - 8]).expect("a writable store");
+    let answers: Vec<_> = read(store.path(), given.at, given.at + Duration::HOUR).collect();
+    assert!(
+        matches!(&answers[..], [Ok(first), Ok(last), Err(Error::Io { path, .. })]
+            if *first == given && *last == second && *path == file),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn a_line_is_read_at_the_limit_and_refused_one_byte_over_it() {
+    let store = scratch();
+    let given = sample(hours_ago(1));
+    record(&given);
+    let file = hour_file(store.path(), given.at, ".jsonl");
+    let line = only_line(store.path());
+    let line = line.trim_end();
+    // Space after a JSON value is part of the line and not of the value.
+    let padded = |length: usize| format!("{line:<width$}\n", width = length - 1);
+
+    std::fs::write(&file, padded(MAX_LINE)).expect("a writable store");
+    assert_eq!(read_all(store.path()), std::slice::from_ref(&given));
+    std::fs::write(&file, padded(MAX_LINE + 1)).expect("a writable store");
+    let answers: Vec<_> = read(store.path(), given.at, given.at + Duration::HOUR).collect();
+    assert!(
+        matches!(&answers[..], [Err(Error::Malformed { line: 1, .. })]),
+        "{answers:?}"
+    );
+}
+
+#[test]
+fn a_time_is_read_in_any_offset_and_refused_where_it_is_not_one() {
+    let store = scratch();
+    let given = sample(datetime!(2026-01-02 03:04:05.120 UTC));
+    record(&given);
+    let file = files_under(store.path()).remove(0);
+    let line = only_line(store.path());
+    let dated = |at: &str| {
+        let line = line.replace("2026-01-02T03:04:05.120Z", at);
+        std::fs::write(&file, line).expect("a writable store");
+    };
+    dated("2026-01-02T05:34:05.120+02:30");
+    assert_eq!(read_all(store.path()), std::slice::from_ref(&given));
+    dated("yesterday");
+    let answers: Vec<_> = read(store.path(), given.at, given.at + Duration::HOUR).collect();
+    assert!(
+        matches!(&answers[..], [Err(Error::Malformed { line: 1, .. })]),
+        "{answers:?}"
+    );
+}
+
 #[test]
 fn a_last_line_without_its_newline_is_read_where_whole_and_an_error_where_torn() {
     let store = scratch();
@@ -1471,6 +1819,85 @@ fn a_record_whose_file_cannot_be_opened_is_lost_alone() {
     }
 }
 
+/// This test binary run where no file grows past `blocks`, which are 512 bytes or 1,024 by
+/// the shell. The signal that limit raises is ignored, so a write answers instead: what it
+/// wrote where that is some of its bytes, an error where it is none.
+#[cfg(unix)]
+fn limited(blocks: u8) -> Command {
+    let mut limited = Command::new("sh");
+    limited
+        .args(["-c", "trap '' XFSZ; ulimit -f \"$0\"; exec \"$@\""])
+        .arg(blocks.to_string())
+        .arg(std::env::current_exe().expect("this test binary"))
+        // An instrumented run would leave a cut-off profile that fails the merge.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    limited
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_only_partly_written_is_never_finished_and_costs_the_line_it_is_on() {
+    let store = scratch();
+    let work = tempfile::tempdir().expect("a scratch directory");
+    let [recent, late] = recent_and_late();
+    record(&recent);
+    record(&late);
+    let hour = hour_file(store.path(), recent.at, ".jsonl");
+    let before = std::fs::read(&hour).expect("the hour");
+    let whole = files_under(store.path());
+
+    // Two blocks: the line already there fits in the smaller, and the next one, longer
+    // than the larger, is cut inside.
+    assert!(before.len() < 1024, "{} bytes", before.len());
+    let torn = [&recent, &late].map(|given| named("torn", given));
+    let labels = many_labels(8, 250);
+    let mut command = limited(2);
+    command.env(
+        LABELS_ENV,
+        serde_json::to_string(&labels).expect("a JSON object"),
+    );
+    let writer = start_writer_as(command, work.path(), "limited", &torn, store.path());
+    let_go(work.path(), vec![writer]);
+
+    let cut = std::fs::read(&hour).expect("the hour");
+    let part = cut.strip_prefix(&*before).expect("what was there stays");
+    assert!(
+        part.starts_with(b"{") && !part.contains(&b'\n'),
+        "some of the line and not its end: {} bytes",
+        part.len()
+    );
+    let left: Vec<PathBuf> = files_under(store.path())
+        .into_iter()
+        .filter(|file| !whole.contains(file))
+        .collect();
+    assert!(
+        matches!(&left[..], [file] if file.extension().is_some_and(|e| e == "tmp")
+            && file.metadata().is_ok_and(|file| file.len() > 0)),
+        "the late record's unfinished file: {left:?}"
+    );
+
+    // The next append runs on from the cut, and the one after it has a line of its own.
+    record(&named("next", &recent));
+    record(&named("after", &recent));
+    record(&named("after", &late));
+    let appended = std::fs::read(&hour).expect("the hour");
+    assert!(appended.starts_with(&cut), "nothing written is rewritten");
+    let answers: Vec<_> = read(store.path(), recent.at, recent.at + Duration::HOUR).collect();
+    assert!(
+        matches!(&answers[..], [Ok(first), Err(Error::Malformed { line: 2, .. }), Ok(last)]
+            if first.caller == "before" && last.caller == "after"),
+        "{answers:?}"
+    );
+    let late: Vec<_> = read(store.path(), late.at, late.at + Duration::HOUR)
+        .map(|answer| answer.expect("a late record").caller)
+        .collect();
+    assert_eq!(
+        late.iter().map(|c| &**c).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["before", "after"])
+    );
+    assert_eq!(late.len(), 2);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_record_whose_bytes_cannot_be_written_is_lost_alone() {
@@ -1485,16 +1912,9 @@ fn a_record_whose_bytes_cannot_be_written_is_lost_alone() {
     };
     let held = bytes(&before);
 
-    // Files open and no byte goes into one, as on a full disk. The signal that limit
-    // raises is ignored, so the write answers an error instead.
-    let mut limited = Command::new("sh");
-    limited
-        .args(["-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"])
-        .arg(std::env::current_exe().expect("this test binary"))
-        // An instrumented run would leave an empty profile that fails the merge.
-        .env("LLVM_PROFILE_FILE", "/dev/null");
+    // Files open and no byte goes into one, as on a full disk.
     let lost = given.each_ref().map(|given| named("lost", given));
-    let writer = start_writer_as(limited, work.path(), "limited", &lost, store.path());
+    let writer = start_writer_as(limited(0), work.path(), "limited", &lost, store.path());
     let_go(work.path(), vec![writer]);
 
     assert_eq!(bytes(&before), held);

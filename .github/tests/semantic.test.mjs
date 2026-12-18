@@ -67,6 +67,11 @@ test("real semantic boundary admits package/lock versions and rejects other fiel
         compare("compat/Cargo.lock", lock, lock.replace("1.0.0", "2.0.0")),
         false,
     );
+    const usageLock = lock.replaceAll("onevcs", "onevcs-usage");
+    assert.equal(
+        compare("Cargo.lock", usageLock, usageLock.replaceAll("0.1.0", "0.2.0")),
+        true,
+    );
     assert.equal(compare("Cargo.lock", lock, lock.replace("0.1.0", "garbage")), false);
     assert.throws(() => compare("Cargo.lock", lock, "not TOML"));
 });

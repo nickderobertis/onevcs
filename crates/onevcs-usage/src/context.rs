@@ -25,6 +25,9 @@ const HARNESS_SESSION_ENVS: [&str; 4] = [
     "CODEX_SESSION_ID",
 ];
 
+/// What `mutex` holds. No test poisons one, because nothing that can panic runs under
+/// either lock: each is held for one clone or one assignment of a value already built.
+/// Recovering is what keeps `record()` from failing its caller were that to change.
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

@@ -41,9 +41,10 @@ pub fn machine() -> String {
 /// The standard library has no host name to ask for, so this reads the one Linux
 /// publishes and starts `hostname` everywhere else.
 ///
-/// The suite holds both to the host's real name on the platforms CI runs. A `hostname`
-/// that is missing or fails is not driven: it would take a host without one, and all it
-/// would prove is the one-word fallback below.
+/// The suite holds both to the host's real name on the platforms CI runs, and drives a
+/// `hostname` that is missing, fails or answers no name to `unknown`. CI's macOS lane is
+/// where that shows: a Linux that publishes no name would take a mount namespace, so there
+/// `a_host_with_no_usable_name_is_unknown` proves that `hostname` is not asked at all.
 fn host_name() -> String {
     let published = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
     let asked = || {

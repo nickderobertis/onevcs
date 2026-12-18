@@ -7607,6 +7607,35 @@ fn the_usage_crate_stands_alone_and_is_published_first() {
 }
 
 #[test]
+fn only_the_cli_crate_tags_a_bare_version_and_cuts_a_release() {
+    // A second crate tagging `vX.Y.Z` collides with the CLI's tag, and a GitHub Release
+    // for one would start release.yml building the CLI under that crate's version.
+    let settings: toml::Value =
+        toml::from_str(&repo_file("release-plz.toml")).expect("release-plz.toml is TOML");
+    let workspace = &settings["workspace"];
+    let packages = settings["package"].as_array().expect("packages");
+    for name in ["onevcs", "onevcs-testing", "onevcs-usage"] {
+        let package = packages
+            .iter()
+            .find(|package| package["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("release-plz.toml configures {name}"));
+        let tag = package
+            .get("git_tag_name")
+            .unwrap_or(&workspace["git_tag_name"])
+            .as_str();
+        let releases = package
+            .get("git_release_enable")
+            .is_none_or(|enabled| enabled.as_bool() == Some(true));
+        let prefix = match name {
+            "onevcs" => String::new(),
+            _ => format!("{name}-"),
+        };
+        assert_eq!(tag, Some(&*format!("{prefix}v{{{{ version }}}}")), "{name}");
+        assert_eq!(releases, name == "onevcs", "{name}");
+    }
+}
+
+#[test]
 fn the_usage_record_amendment_declares_the_surface_and_the_bounds_the_crate_has() {
     let spaceless = |text: &str| {
         text.split_whitespace()

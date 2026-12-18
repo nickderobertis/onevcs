@@ -143,6 +143,8 @@ fn shorten_labels(labels: &mut BTreeMap<String, String>, without_labels: usize) 
         }
         let excess = line.saturating_sub(MAX_LINE).max(1);
         let max = len.saturating_sub(excess).max(char_len(ELLIPSIS));
+        // Both always match, so there is no other arm to drive: the key came from this map,
+        // and `max` is under `len`, which is over the ellipsis's own length.
         if let Some(value) = labels.get_mut(&key) {
             if let Some(shorter) = cut(value, max) {
                 line = line - len + serialised_len(&shorter);
@@ -155,6 +157,8 @@ fn shorten_labels(labels: &mut BTreeMap<String, String>, without_labels: usize) 
     // That same byte must not leave a record saying it was truncated with every label
     // whole, so where no value could be cut one label goes whatever the line's length.
     while line > MAX_LINE || (nothing_to_cut && removed == 0) {
+        // Never reached, so not driven: a line is over the limit only for its labels. The
+        // suite holds the largest line without any under 1,700 bytes.
         let Some((key, value)) = labels.pop_last() else {
             break;
         };

@@ -639,13 +639,14 @@ const INDEX_WITHOUT_9_9_9: &str = concat!(
     "\n",
 );
 
-/// What the stub `cargo pkgid` answers for this workspace's two published crates,
+/// What the stub `cargo pkgid` answers for this workspace's published crates,
 /// at versions no release has ever cut, so nothing here can match a real one.
 ///
 /// Cargo spells a package id two ways — `<source>#<version>` when the package name
-/// is its directory's, and `<source>#<name>@<version>` when it is not — so one crate
-/// here is each, and both parses are driven by the journeys below.
-const PKGID: &str = "onevcs) printf 'path+file:///w/crates/onevcs#9.9.9\\n' ;;\n\
+/// is its directory's, and `<source>#<name>@<version>` when it is not — so each is
+/// here, and both parses are driven by the journeys below.
+const PKGID: &str = "onevcs-usage) printf 'path+file:///w/crates/onevcs-usage#7.7.7\\n' ;;\n\
+                     \x20   onevcs) printf 'path+file:///w/crates/onevcs#9.9.9\\n' ;;\n\
                      \x20   onevcs-testing) \
                      printf 'path+file:///w/crates/x#onevcs-testing@8.8.8\\n' ;;";
 
@@ -757,9 +758,9 @@ fn a_crate_the_index_knows_at_other_versions_is_published_at_this_one() {
 
 #[test]
 fn a_version_the_index_does_not_serve_is_published_in_the_order_given() {
-    // The index answers nothing for either crate, which is what it does before a
-    // release: both are published, and in the order the caller asked for, because
-    // one names a version of the other.
+    // The index answers nothing for any crate, which is what it does before a
+    // release: all are published, and in the order the release asks for, because
+    // one names a version of another.
     //
     // A registry cannot be asked to withhold a version and then serve it, and a `cargo
     // publish` that ran would push this workspace to crates.io from a test. Both are
@@ -769,16 +770,18 @@ fn a_version_the_index_does_not_serve_is_published_in_the_order_given() {
 
     registry
         .run()
-        .args(["onevcs", "onevcs-testing"])
+        .args(["onevcs-usage", "onevcs", "onevcs-testing"])
         .output()
         .succeeded()
         // Quiet on success: one line per crate, and none of cargo's progress.
+        .printed("onevcs-usage 7.7.7 published to crates.io.")
         .printed("onevcs 9.9.9 published to crates.io.")
         .printed("onevcs-testing 8.8.8 published to crates.io.");
 
     assert_eq!(
         registry.asked(),
         vec![
+            "https://index.crates.io/on/ev/onevcs-usage",
             "https://index.crates.io/on/ev/onevcs",
             "https://index.crates.io/on/ev/onevcs-testing",
         ]
@@ -786,6 +789,7 @@ fn a_version_the_index_does_not_serve_is_published_in_the_order_given() {
     assert_eq!(
         registry.published(),
         vec![
+            "publish --quiet --locked --package onevcs-usage",
             "publish --quiet --locked --package onevcs",
             "publish --quiet --locked --package onevcs-testing",
         ],
@@ -818,7 +822,10 @@ fn publish_crates_called_with_nothing_to_publish_says_how_to_call_it() {
         .output()
         .failed()
         .said("no crate was named, so there is nothing to publish")
-        .said("ACTION: name every crate to publish, in dependency order");
+        .said(
+            "ACTION: name every crate to publish, in dependency order: \
+             'publish-crates.sh onevcs-usage onevcs onevcs-testing'",
+        );
     Run::script("crates/onevcs/release/publish-crates.sh")
         .arg("--index-path")
         .output()
