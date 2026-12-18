@@ -395,6 +395,12 @@ pub fn tree(directory: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// Gives `path` the permissions `mode`.
+pub fn permit(path: &Path, mode: u32) {
+    let permissions = std::os::unix::fs::PermissionsExt::from_mode(mode);
+    std::fs::set_permissions(path, permissions).expect("its permissions");
+}
+
 /// The program `ONEVCS_GH` names. `gh auth token` answers as `gh` does: the environment's
 /// token where one is set, else the one it holds for the account. `gh api` serves the
 /// response routed for the path, `user` by whose token asks, and logs every request. Two
@@ -448,11 +454,7 @@ impl Desk {
         }
         let program = dir.path().join("bin/gh");
         std::fs::write(&program, DOUBLE).expect("the double");
-        std::fs::set_permissions(
-            &program,
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .expect("an executable double");
+        permit(&program, 0o755);
         Self {
             dir,
             printed: RefCell::default(),
@@ -633,6 +635,15 @@ impl Desk {
             .args(["--origin", &format!("https://github.com/{repository}.git")])
             .assert()
             .success();
+    }
+
+    /// Runs `first`, a line of shell, before each of `gh`'s own answers.
+    pub fn before_each_answer(&self, first: &str) {
+        let wrapper = self.path().join("bin/wrapped");
+        let script = format!("#!/bin/sh\n{first}\nexec \"$(dirname \"$0\")/gh\" \"$@\"\n");
+        std::fs::write(&wrapper, script).expect("a wrapper");
+        permit(&wrapper, 0o755);
+        self.set("ONEVCS_GH", &wrapper.display().to_string());
     }
 
     /// Every request GitHub has served since the last time this was asked.

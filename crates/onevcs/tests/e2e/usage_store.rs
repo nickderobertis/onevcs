@@ -20,7 +20,7 @@ mod host;
 mod reading;
 
 use host::{
-    archive, by, call, calls, climbing, core, graphql, job, keep, now, pat, rate_limited,
+    archive, by, call, calls, climbing, core, graphql, job, keep, now, pat, permit, rate_limited,
     read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk, HOUR, MACHINE,
 };
 use reading::{
@@ -2122,4 +2122,97 @@ fn ci_fetch_refuses_a_listing_dated_where_no_artifact_can_be() {
         let because = one["because"].as_str().expect("why");
         assert!(because.contains("outside 1970 to 9998"), "{because}");
     }
+}
+
+#[test]
+fn a_lookup_the_store_cannot_write_down_is_never_sent_and_one_already_sent_is_not_repeated() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    desk.set("GH_TOKEN", &mine.value());
+    desk.names(mine, 1, "dana");
+    let window_arg = reset.to_string();
+    let asked = ["--window", window_arg.as_str()];
+    let refusal = || {
+        let run = desk.onevcs().args(["usage", "report"]).args(asked).output();
+        let run = run.expect("the binary runs");
+        assert!(!run.status.success());
+        String::from_utf8(run.stderr).expect("UTF-8")
+    };
+    let owners = desk.store().join("owners");
+    let lock = owners.join(format!("{}.lock", mine.fingerprint()));
+
+    // No directory for it, then no turn at it, then no way to write the attempt down.
+    permit(&desk.store(), 0o555);
+    let said = refusal();
+    permit(&desk.store(), 0o755);
+    assert!(said.contains("usage/owners"), "{said}");
+    std::fs::create_dir_all(&lock).expect("a directory where the lock goes");
+    let said = refusal();
+    std::fs::remove_dir(&lock).expect("the lock's place is cleared");
+    assert!(said.contains(".lock"), "{said}");
+    std::fs::write(&lock, "").expect("a lock somebody took before");
+    permit(&owners, 0o555);
+    let said = refusal();
+    assert!(said.contains("usage/owners"), "{said}");
+    assert_eq!(desk.served(), [""; 0], "nothing was asked unrecorded");
+    assert!(!desk.owner_path(mine).exists());
+    permit(&owners, 0o755);
+
+    // An answer that cannot be kept leaves the attempt that bought it standing.
+    desk.before_each_answer(&format!(
+        "[ \"$1\" = api ] && chmod 555 '{}'",
+        owners.display()
+    ));
+    let said = refusal();
+    permit(&owners, 0o755);
+    assert!(said.contains("usage/owners"), "{said}");
+    assert_eq!(lookups(&desk), 1);
+    assert_eq!(desk.owner(mine)["state"], "pending");
+    assert_eq!(desk.owner(mine)["attempts"], 1);
+    desk.before_each_answer("");
+    credential(window(&desk.report(&asked)), mine);
+    assert_eq!(lookups(&desk), 0, "not again within the hour");
+    desk.looked_up_hours_ago(mine, 2);
+    account(window(&desk.report(&asked)), "dana");
+    assert_eq!(lookups(&desk), 1);
+}
+
+#[test]
+fn a_ci_download_that_could_not_start_is_named_uncounted_and_made_by_the_next_report() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 5 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let made = climbing(mine, 10, span, &core(500, reset), |_, _| {});
+    let ci = job("acme/alpha", "build", "77");
+    desk.lists(
+        "acme/alpha",
+        &[vec![Artifact::of(7, &ci, made, reset - 200)]],
+    );
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha"];
+
+    // `gh` goes away once it has answered the listing.
+    desk.before_each_answer("rm \"$0\"");
+    let report = desk.json(&asked);
+    let sources = &report["sources"];
+    assert_eq!(desk.served(), [page("acme/alpha", 1)]);
+    assert_eq!(sources["requests"]["sent"], 1);
+    assert_eq!(sources["requests"]["downloads"], 0);
+    let undone = list(&sources["ci"]["not_downloaded"]);
+    assert_eq!(undone.len(), 1);
+    let because = undone[0]["because"].as_str().expect("why");
+    assert!(because.contains("wrapped"), "{because}");
+
+    desk.before_each_answer("");
+    let report = desk.json(&asked);
+    assert_eq!(desk.served(), [zip_of("acme/alpha", 7)]);
+    assert_eq!(report["sources"]["requests"]["downloads"], 1);
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 10, 490)
+    );
 }
