@@ -11,8 +11,7 @@ use super::group::{JobInstance, Split};
 use super::owner::{Accounts, Owner, Token, TokenId};
 use super::requests::Sent;
 use super::window::{self, Ledger, Reading, Window};
-use super::{Dimension, HOUR, SAME_RESET};
-use crate::ids;
+use super::{stamp, Dimension, HOUR, SAME_RESET};
 
 /// What a remainder is, said wherever one is printed.
 pub(super) const NOT_READ_HERE: &str =
@@ -232,7 +231,7 @@ impl<'a> Sections<'_, 'a> {
         section.tokens.sort();
         section.tokens.dedup();
         section.reset = Some(window.resets.last);
-        section.exhausted_at = window.exhausted_at().map(ids::stamp);
+        section.exhausted_at = window.exhausted_at().map(stamp);
         section.figures = match (window.highest(), window::remainder(window, &others)) {
             (Some(highest), Some(remainder)) => Figures::Known {
                 total: total(window, highest),
@@ -291,7 +290,7 @@ impl<'a> Sections<'_, 'a> {
             } else {
                 CostUnit::Requests
             },
-            from: ids::stamp(super::at_epoch(span.0)),
+            from: stamp(super::at_epoch(span.0)),
             reset: None,
             exhausted_at: None,
             figures: Figures::unknown(
@@ -335,7 +334,7 @@ impl<'a> Sections<'_, 'a> {
             used: highest.used,
             limit: highest.limit,
             reset: highest.reset,
-            read_at: ids::stamp(highest.at),
+            read_at: stamp(highest.at),
             readings: beside.len(),
         })
     }
@@ -349,7 +348,7 @@ impl<'a> Sections<'_, 'a> {
             calls,
             highest_used: highest.map(|reading| reading.used),
             limit: highest.map(|reading| reading.limit),
-            read_at: highest.map(|reading| ids::stamp(reading.at)),
+            read_at: highest.map(|reading| stamp(reading.at)),
         }
     }
 }
@@ -370,7 +369,7 @@ fn total(window: &Window<'_>, highest: &Reading) -> Total {
             Some(Sequence {
                 reset,
                 highest_used: highest.used,
-                read_at: ids::stamp(highest.at),
+                read_at: stamp(highest.at),
                 fingerprints: fingerprints.into_iter().collect(),
             })
         })
@@ -378,7 +377,7 @@ fn total(window: &Window<'_>, highest: &Reading) -> Total {
     Total {
         used: highest.used,
         limit: highest.limit,
-        read_at: ids::stamp(highest.at),
+        read_at: stamp(highest.at),
         uncertain: sequences.len() > 1,
         sequences,
     }
@@ -386,11 +385,11 @@ fn total(window: &Window<'_>, highest: &Reading) -> Total {
 
 /// The window of time `from` to `to`, before anything is said to have happened in it.
 pub(super) fn empty_window(reset: Option<i64>, from: i64, to: i64) -> WindowAnswer {
-    let stamp = |seconds| ids::stamp(super::at_epoch(seconds));
+    let moment = |seconds| stamp(super::at_epoch(seconds));
     WindowAnswer {
         reset,
-        from: stamp(from),
-        to: stamp(to),
+        from: moment(from),
+        to: moment(to),
         exhausted_at: None,
         sections: Vec::new(),
         other_windows: Vec::new(),

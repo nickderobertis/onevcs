@@ -1148,6 +1148,7 @@ dependencies = [
  "onemessagebus",
  "onevcs-testing",
  "onevcs-usage",
+ "onevcs-usage-report",
  "predicates",
  "privateterms",
  "quote",
@@ -1213,6 +1214,20 @@ dependencies = [
  "sha2",
  "tempfile",
  "time",
+]
+
+[[package]]
+name = "onevcs-usage-report"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "onevcs-usage",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "zip",
 ]
 
 [[package]]

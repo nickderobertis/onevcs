@@ -13,9 +13,9 @@ use super::answer::{
 use super::ci::{self, Hours};
 use super::group::dimensions;
 use super::owner::{self, Accounts, Owner};
-use super::requests::Requests;
+use super::requests::{Requests, Sent};
 use super::window::{Ledger, Window};
-use super::{records, ReportRequest, Unreadable, WindowChoice, HOUR, SAME_RESET};
+use super::{records, Host, ReportRequest, Unreadable, WindowChoice, HOUR, SAME_RESET};
 
 /// How far back this machine keeps its records.
 const RETENTION_DAYS: i64 = 30;
@@ -62,11 +62,12 @@ impl Chosen {
     }
 }
 
-pub(super) fn answer(
+pub(super) fn answer<H: Host>(
+    host: &H,
     root: &Path,
-    request: &ReportRequest,
+    request: &ReportRequest<H::Repository>,
     now: OffsetDateTime,
-) -> crate::Result<Report> {
+) -> Result<Report, H::Error> {
     let seconds = now.unix_timestamp();
     let mut resource = request
         .resource
@@ -90,7 +91,7 @@ pub(super) fn answer(
                     .map_or_else(Unreadable::default, |newest| {
                         records(root, newest - SEARCHED_HOURS * HOUR, newest).1
                     });
-                return Ok(no_exhausted_window(request, &unreadable));
+                return Ok(no_exhausted_window(&request.window, &unreadable));
             };
             resource = Some(exhausted);
             searched_to = search.damaged_to;
@@ -105,12 +106,12 @@ pub(super) fn answer(
         // Read as one span, so that nothing both reads met is counted twice.
         unreadable = records(root, from, newest).1;
     }
-    let mut requests = Requests::default();
+    let mut requests = Requests::new(host);
     {
         let accounts = Accounts::known(root, local.iter());
         let ledger = Ledger::new(&local, &accounts);
         let answered = chosen_calls(&ledger, chosen, resource);
-        owner::look_up(root, answered.into_iter(), &mut requests, now)?;
+        owner::look_up(host, root, answered.into_iter(), &mut requests, now)?;
     }
 
     let mut statements = Vec::new();
@@ -118,7 +119,15 @@ pub(super) fn answer(
     let ci = match &request.ci {
         None => None,
         Some(asked) => {
-            let fetched = ci::fetch(root, asked, chosen.hours(), (from, to), &mut requests, now)?;
+            let fetched = ci::fetch(
+                host,
+                root,
+                asked,
+                chosen.hours(),
+                (from, to),
+                &mut requests,
+                now,
+            )?;
             all.extend(fetched.records);
             unreadable.add(fetched.unreadable);
             statements.extend(fetched.statements);
@@ -180,7 +189,7 @@ fn unread_lines(unreadable: &Unreadable) -> Option<String> {
     ))
 }
 
-fn no_exhausted_window(request: &ReportRequest, unreadable: &Unreadable) -> Report {
+fn no_exhausted_window(asked: &WindowChoice, unreadable: &Unreadable) -> Report {
     let none_recorded = format!(
         "this machine recorded no exhausted window within its {RETENTION_DAYS}-day retention; \
          name the window to ask about, --window <the epoch second it resets at> or --window \
@@ -188,11 +197,11 @@ fn no_exhausted_window(request: &ReportRequest, unreadable: &Unreadable) -> Repo
     );
     Report {
         schema_version: Report::SCHEMA_VERSION,
-        asked: request.window.to_string(),
+        asked: asked.to_string(),
         sources: Sources {
             machine: onevcs_usage::machine(),
             ci: None,
-            requests: Requests::default().sent(),
+            requests: Sent::default(),
             unreadable: unreadable.count,
         },
         windows: Vec::new(),

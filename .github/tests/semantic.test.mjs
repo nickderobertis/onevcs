@@ -57,6 +57,13 @@ test("real semantic boundary admits package/lock versions and rejects other fiel
         compare("crates/onevcs-usage/Cargo.toml", usage, bumpedUsage.replace('name = "onevcs_usage"', 'name = "other"')),
         false,
     );
+    const report = readFileSync("crates/onevcs-usage-report/Cargo.toml", "utf8");
+    const bumpedReport = report.replace(/version = "\d+\.\d+\.\d+"/g, 'version = "9.8.7"');
+    assert.equal(compare("crates/onevcs-usage-report/Cargo.toml", report, bumpedReport), true);
+    assert.equal(
+        compare("crates/onevcs-usage-report/Cargo.toml", report, bumpedReport.replace('name = "onevcs_usage_report"', 'name = "other"')),
+        false,
+    );
     const lock =
         'version = 4\n[[package]]\nname = "onevcs"\nversion = "0.1.0"\n[[package]]\nname = "consumer"\nversion = "1.0.0"\ndependencies = ["onevcs 0.1.0"]\n';
     assert.equal(

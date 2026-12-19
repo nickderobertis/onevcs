@@ -219,6 +219,23 @@ _audit-lint:
 _audit-test:
     @cargo nextest run -p onevcs-exposure-audit --locked --status-level fail
 
+# The usage report's crate (`crates/onevcs-usage-report`), as its own Nx project: the same
+# bar as the crate's, scoped to that package. Its tests are the `usage-report-tier` below.
+_usage-report-bootstrap:
+    @cargo fetch --locked --quiet
+
+_usage-report-format:
+    @cargo fmt -p onevcs-usage-report
+
+_usage-report-fmt-check:
+    @cargo fmt -p onevcs-usage-report -- --check || { echo "formatting drift above — run 'just format'" >&2; exit 1; }
+
+_usage-report-lint:
+    @cargo clippy -p onevcs-usage-report --all-targets --locked --quiet -- -D warnings
+
+_usage-report-doc:
+    @RUSTDOCFLAGS="-D warnings" cargo doc -p onevcs-usage-report --no-deps --locked --quiet
+
 # The offline suite, split into the Nx test tiers that run it. Each is a nextest
 # filterset over the workspace's test binaries, so the split moves no test: the
 # tiers below select every test but the `smoke` binary's, which needs a GitHub
@@ -248,8 +265,12 @@ recovery-cost-tier := "binary(e2e) & test(/^cost::a_registry_the_size_of_a_busy_
 # the budget follows this one journey rather than the whole e2e tier.
 check-watch-tier := "binary(e2e) & test(/^check_executions::two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logged_once$/)"
 
+# The usage report's journeys belong to the report's own project, beside its crate: they
+# drive the built `onevcs`, so they stay in its `e2e` binary.
+usage-report-tier := "binary(e2e) & test(/^usage_store::/)"
+
 # `onevcs-e2e:test` — the binary's remaining journeys.
-e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ")"
+e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ")"
 # `onevcs-scripts-e2e:test` — the journeys over the scripts and packaging.
 scripts-tier := "binary(e2e) & " + scripts-suites
 # `onevcs-contract:test` — the contract tests over workflows, manifests and docs.
@@ -284,6 +305,10 @@ _check-watch-test: (_cover "onevcs-check-watch" check-watch-tier)
 # The journey is Unix-only like `world.rs`, so on Windows the tier selects nothing.
 _check-watch-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(check-watch-tier)}} {{recovery-no-tests}}
+_usage-report-test: (_cover "onevcs-usage-report" usage-report-tier)
+# The journeys are Unix-only, so on Windows the tier selects nothing.
+_usage-report-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-report-tier)}} {{recovery-no-tests}}
 _recovery-cost-test: (_cover "onevcs-recovery-cost" recovery-cost-tier)
 _recovery-cost-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(recovery-cost-tier)}} {{recovery-no-tests}}
@@ -352,7 +377,7 @@ _contract-test-quick: (_quick contract-tier)
 
 # The coverage floor over every instrumented tier's profile, merged into one report.
 _crate-coverage:
-    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-scripts-e2e onevcs-contract onevcs-recovery
+    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-scripts-e2e onevcs-contract onevcs-recovery
 
 # A build of `onevcs` that actually shipped, reading what this one writes. It is a
 # separate cargo project, and `compat/Cargo.toml` says why: two packages named

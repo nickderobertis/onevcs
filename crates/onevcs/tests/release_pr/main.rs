@@ -145,13 +145,19 @@ impl Repository {
              onevcs = { version = \"0.1.0\", path = \"../onevcs\" }\n",
         );
         this.write("crates/onevcs-testing/src/lib.rs", "");
-        // And the one below both, which release-plz.toml configures too.
+        // And the two below both, which release-plz.toml configures too.
         this.write(
             "crates/onevcs-usage/Cargo.toml",
             "[package]\nname = \"onevcs-usage\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
              license = \"MIT\"\ndescription = \"a stand-in\"\n",
         );
         this.write("crates/onevcs-usage/src/lib.rs", "");
+        this.write(
+            "crates/onevcs-usage-report/Cargo.toml",
+            "[package]\nname = \"onevcs-usage-report\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             license = \"MIT\"\ndescription = \"a stand-in\"\n",
+        );
+        this.write("crates/onevcs-usage-report/src/lib.rs", "");
         // The shape PR #241 gave compat/: the tree under review, linked by path, in
         // a cargo project of its own.
         this.write(
@@ -504,7 +510,7 @@ impl ThisRepository {
             .succeeds();
         this.version = this.manifest_version("crates/onevcs/Cargo.toml");
         this.git(&["tag", &format!("v{}", this.version)]).succeeds();
-        for name in ["onevcs-testing", "onevcs-usage"] {
+        for name in ["onevcs-testing", "onevcs-usage", "onevcs-usage-report"] {
             let version = this.manifest_version(&format!("crates/{name}/Cargo.toml"));
             this.git(&["tag", &format!("{name}-v{version}")]).succeeds();
         }

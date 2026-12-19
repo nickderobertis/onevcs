@@ -486,7 +486,7 @@ mod term_levels;
 // Unix only: the program it installs as `gh` is POSIX shell. Its own header carries the
 // reason for that one substitution in full.
 #[cfg(unix)]
-// llmlint: ignore[e2e_not_mocked, expensive_tests_stay_behind_their_own_edge] the substitution is the one noted above; and its journeys take five seconds together, each running the compiled binary over the store, the registry, `gh.rs` and the locks, so an edge of its own would name the same crate sources and rerun on the same changes.
+// llmlint: ignore[e2e_not_mocked] the substitution is the one noted above.
 mod usage_store;
 // Unix only: real sessions over `world.rs`'s POSIX fixture and real git, with a
 // valueless entry written into a real configuration file.

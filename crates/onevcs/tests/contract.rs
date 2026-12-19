@@ -7615,7 +7615,12 @@ fn only_the_cli_crate_tags_a_bare_version_and_cuts_a_release() {
         toml::from_str(&repo_file("release-plz.toml")).expect("release-plz.toml is TOML");
     let workspace = &settings["workspace"];
     let packages = settings["package"].as_array().expect("packages");
-    for name in ["onevcs", "onevcs-testing", "onevcs-usage"] {
+    for name in [
+        "onevcs",
+        "onevcs-testing",
+        "onevcs-usage",
+        "onevcs-usage-report",
+    ] {
         let package = packages
             .iter()
             .find(|package| package["name"].as_str() == Some(name))
@@ -7662,7 +7667,7 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
     );
     let key: LabelKey = "onevcs.branch".parse().expect("a label key");
     assert_eq!(key.as_str(), "onevcs.branch");
-    let declared = amendment_declaring("pub struct ReportRequest");
+    let declared = amendment_declaring("pub struct ReportRequest {");
     let doc = contract();
     let by = [
         Dimension::Machine,
@@ -7711,29 +7716,65 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
         .expect("the amendment spells the verb's usage");
     assert_eq!(spelled_flags(&usage), parser_flags(&["usage", "report"]));
 
-    let source = repo_file("crates/onevcs/src/usage.rs");
-    let exported: BTreeSet<&str> = source
+    // The same text of both surfaces: `onevcs::usage`'s, and the crate's it re-exports.
+    let items = |text: &str| -> BTreeSet<String> {
+        let exports = text.replace('\n', " ");
+        let reexported = exports.split("pub use ").skip(1).flat_map(|rest| {
+            let statement = rest.split(';').next().unwrap_or_default();
+            let names = statement.rsplit("::").next().unwrap_or_default();
+            names
+                .split(|c: char| !c.is_alphanumeric())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        let declared = text.lines().filter_map(|line| {
+            let item = [
+                "pub struct ",
+                "pub enum ",
+                "pub type ",
+                "pub trait ",
+                "pub fn ",
+            ]
+            .iter()
+            .find_map(|keyword| line.strip_prefix(keyword))?;
+            let name = item.split(|c: char| !c.is_alphanumeric()).next()?;
+            Some(name.to_owned())
+        });
+        reexported
+            .chain(declared)
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    let facade = items(&repo_file("crates/onevcs/src/usage.rs"));
+    assert_eq!(items(&declared), facade);
+
+    let of_the_crate = amendment_declaring("pub trait Host {");
+    let library = repo_file("crates/onevcs-usage-report/src/lib.rs");
+    let host = repo_file("crates/onevcs-usage-report/src/host.rs");
+    let spelled: BTreeSet<String> = items(&of_the_crate).union(&facade).cloned().collect();
+    assert_eq!(spelled, items(&library));
+    let spaceless = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| line.split(" //").next().unwrap_or(line))
+            .collect::<String>()
+            .replace(char::is_whitespace, "")
+            .replace(",}", "}")
+            .replace(",)", ")")
+    };
+    let (library, host) = (spaceless(&library), spaceless(&host));
+    let mut declarations = of_the_crate
         .lines()
-        .filter_map(|line| {
-            let item = line
-                .strip_prefix("pub struct ")
-                .or_else(|| line.strip_prefix("pub enum "))
-                .or_else(|| line.strip_prefix("pub fn "))
-                .or_else(|| line.strip_prefix("pub use answer::"))?;
-            item.split(|c: char| !c.is_alphanumeric()).next()
-        })
-        .collect();
-    let named: BTreeSet<&str> = declared
-        .lines()
-        .filter_map(|line| {
-            let item = line
-                .strip_prefix("pub struct ")
-                .or_else(|| line.strip_prefix("pub enum "))
-                .or_else(|| line.strip_prefix("pub fn "))?;
-            item.split(|c: char| !c.is_alphanumeric()).next()
-        })
-        .collect();
-    assert_eq!(named, exported);
+        .filter(|line| line.contains("pub ") && !line.ends_with('{'));
+    assert!(declarations.all(|line| {
+        let declaration = spaceless(line);
+        library.contains(&declaration) || host.contains(&declaration)
+    }));
+    let (_, body) = of_the_crate
+        .split_once("pub trait Host {")
+        .expect("the amendment declares the trait");
+    let (body, _) = body.split_once("\n}").expect("the trait is closed");
+    assert!(host.contains(&format!("pubtraitHost{{{}}}", spaceless(body))));
 }
 
 #[test]

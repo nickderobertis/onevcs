@@ -198,7 +198,7 @@ fi
 if [ $# -eq 0 ]; then
     usage
     refuse "no crate was named, so there is nothing to publish" \
-        "name every crate to publish, in dependency order: 'publish-crates.sh onevcs-usage onevcs onevcs-testing'" 2
+        "name every crate to publish, in dependency order: 'publish-crates.sh onevcs-usage onevcs-usage-report onevcs onevcs-testing'" 2
 fi
 
 for crate in "$@"; do

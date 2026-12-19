@@ -47,7 +47,8 @@
             "onevcs-recovery",
             "onevcs-export-cancellation",
             "onevcs-recovery-cost",
-            "onevcs-check-watch"
+            "onevcs-check-watch",
+            "onevcs-usage-report"
           ]
         }
       ],

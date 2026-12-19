@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 
 use onevcs_usage::{Credential, Fingerprint, RateLimitSource, Record};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use sha2::{Digest, Sha256};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::requests::{Purpose, Reply, Requests};
-use super::{records, HOUR};
-use crate::gh::HOST;
-use crate::{gh, home, ids, lock, yaml};
+use super::requests::{Purpose, Requests};
+use super::{records, stamp, Host, Unanswered, HOUR};
 
 const SCHEMA_VERSION: u32 = 1;
 const ATTEMPTS: u8 = 3;
@@ -34,7 +32,8 @@ impl TokenId {
 
     /// The one a token itself has.
     fn of(token: &str) -> Option<Self> {
-        let digits = ids::digest(token).get(..8)?.to_owned();
+        let digest = Sha256::digest(token);
+        let digits: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
         digits.try_into().ok().map(Self)
     }
 }
@@ -234,22 +233,23 @@ fn standing(root: &Path, fingerprint: &TokenId) -> Result<Standing, String> {
     })
 }
 
-fn store(
+fn store<H: Host>(
+    host: &H,
     root: &Path,
     fingerprint: &TokenId,
     state: State,
     attempts: u8,
     at: OffsetDateTime,
-) -> crate::Result<()> {
+) -> Result<(), H::Error> {
     let file = OwnerFile {
         schema_version: SCHEMA_VERSION,
         state,
         attempts,
-        last_attempt_at: ids::stamp(at),
+        last_attempt_at: stamp(at),
     };
     let text = serde_json::to_string(&file)
-        .map_err(|e| crate::error::invalid(format!("cannot write an account file: {e}")))?;
-    home::atomic_write(&file_of(root, fingerprint), &format!("{text}\n"))
+        .map_err(|e| H::refusal(format!("cannot write an account file: {e}")))?;
+    host.replace(&file_of(root, fingerprint), &format!("{text}\n"))
 }
 
 /// The accounts GitHub has named for the tokens a report meets.
@@ -309,12 +309,13 @@ fn personal_tokens<'a>(records: impl Iterator<Item = &'a Record>) -> BTreeSet<To
 /// Looks up the account of every personal token among `answered` — this machine's own
 /// records of the windows being answered — that is due a lookup and that this process can
 /// read.
-pub(super) fn look_up<'a>(
+pub(super) fn look_up<'a, H: Host>(
+    host: &H,
     root: &Path,
     answered: impl Iterator<Item = &'a Record>,
-    requests: &mut Requests,
+    requests: &mut Requests<'_, H>,
     now: OffsetDateTime,
-) -> crate::Result<()> {
+) -> Result<(), H::Error> {
     // A CI job's token is often one whose account nobody may ask about, and its summary
     // must cost the job nothing.
     if std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty()) {
@@ -330,30 +331,29 @@ pub(super) fn look_up<'a>(
     if due.is_empty() {
         return Ok(());
     }
-    let tokens = readable_tokens(&due);
+    let tokens = readable_tokens(host, &due);
     if tokens.is_empty() {
         return Ok(());
     }
     let exhausted = exhausted_now(root, now);
     for (fingerprint, token) in tokens {
         if !exhausted.contains(&fingerprint) && requests.admits().is_ok() {
-            look_up_one(root, &fingerprint, &token, requests)?;
+            look_up_one(host, root, &fingerprint, &token, requests)?;
         }
     }
     Ok(())
 }
 
-fn look_up_one(
+fn look_up_one<H: Host>(
+    host: &H,
     root: &Path,
     fingerprint: &TokenId,
     token: &str,
-    requests: &mut Requests,
-) -> crate::Result<()> {
-    let owners = root.join("owners");
-    home::ensure_dir(&owners)?;
+    requests: &mut Requests<'_, H>,
+) -> Result<(), H::Error> {
     // Held across the request, so a report that waited here reads the answer rather than
     // sending a second one.
-    let _turn = lock::exclusive_at(&owners.join(format!("{}.lock", fingerprint.as_str())))?;
+    let _turn = host.turn(&file_of(root, fingerprint).with_extension("lock"))?;
     let now = OffsetDateTime::now_utc();
     let Ok(before) = standing(root, fingerprint) else {
         return Ok(());
@@ -363,6 +363,7 @@ fn look_up_one(
     };
     let attempts = sent + 1;
     store(
+        host,
         root,
         fingerprint,
         State::Pending { account: () },
@@ -370,26 +371,32 @@ fn look_up_one(
         now,
     )?;
     let learned = match requests.get(Purpose::Account, "user", Some(token)) {
-        Reply::Answered(response) if response.status == Some(200) => {
+        Ok(response) if response.status == 200 => {
             match serde_json::from_str::<Account>(&response.body) {
                 Ok(account) => State::Known { account },
                 // A success naming no account is no answer this build can keep.
                 Err(_) => return Ok(()),
             }
         }
-        Reply::Answered(_) => State::None { account: () },
-        Reply::Unanswered(_) => return Ok(()),
-        Reply::NotStarted(_) => return put_back(root, fingerprint, &before),
+        Ok(_) => State::None { account: () },
+        Err(Unanswered::NotSent(_)) => return put_back(host, root, fingerprint, &before),
+        Err(Unanswered::RateLimited(_) | Unanswered::Failed(_)) => return Ok(()),
     };
-    store(root, fingerprint, learned, attempts, now)
+    store(host, root, fingerprint, learned, attempts, now)
 }
 
 /// Undoes the attempt written for a request that never left: it cost GitHub nothing. No
 /// test fails the undoing itself, which takes the directory changing between the write
 /// just made and this one; it is the error the write before it is driven to.
-fn put_back(root: &Path, fingerprint: &TokenId, before: &Standing) -> crate::Result<()> {
+fn put_back<H: Host>(
+    host: &H,
+    root: &Path,
+    fingerprint: &TokenId,
+    before: &Standing,
+) -> Result<(), H::Error> {
     match before {
         Standing::Pending { attempts, last } => store(
+            host,
             root,
             fingerprint,
             State::Pending { account: () },
@@ -398,7 +405,8 @@ fn put_back(root: &Path, fingerprint: &TokenId, before: &Standing) -> crate::Res
         ),
         _ => {
             let path = file_of(root, fingerprint);
-            std::fs::remove_file(&path).map_err(crate::error::at("remove", &path))
+            std::fs::remove_file(&path)
+                .map_err(|e| H::refusal(format!("cannot remove {}: {e}", path.display())))
         }
     }
 }
@@ -431,7 +439,7 @@ fn exhausted_now(root: &Path, now: OffsetDateTime) -> BTreeSet<TokenId> {
 
 /// Those of `wanted` whose token this process can read, by fingerprint: the environment's
 /// first, and `gh` asked only for what is still missing.
-fn readable_tokens(wanted: &BTreeSet<TokenId>) -> BTreeMap<TokenId, String> {
+fn readable_tokens<H: Host>(host: &H, wanted: &BTreeSet<TokenId>) -> BTreeMap<TokenId, String> {
     let mut found = BTreeMap::new();
     let mut keep = |token: String| {
         if let Some(fingerprint) = TokenId::of(&token).filter(|id| wanted.contains(id)) {
@@ -444,60 +452,10 @@ fn readable_tokens(wanted: &BTreeSet<TokenId>) -> BTreeMap<TokenId, String> {
             return found;
         }
     }
-    for account in signed_in_accounts() {
-        let mut args = vec!["auth", "token", "--hostname", HOST];
-        if let Some(account) = &account {
-            args.extend(["--user", account]);
-        }
-        // Set empty, which `gh` reads as unset: with either set it prints that one back
-        // instead of the token it holds.
-        let env = [("GH_TOKEN", ""), ("GITHUB_TOKEN", "")];
-        let token = gh::attempt_with_env(&args, &env)
-            .ok()
-            .filter(|answer| answer.code == Some(0))
-            .map(|answer| answer.stdout.trim().to_owned());
-        if token.is_some_and(&mut keep) {
+    for token in host.signed_in_tokens() {
+        if keep(token) {
             break;
         }
     }
     found
-}
-
-/// The accounts `gh` is signed in to on github.com, read from its own `hosts.yml`:
-/// `gh auth status` would send GitHub a request for each. `None` alone stands for
-/// whichever account `gh` answers with, where that file lists none.
-///
-/// Where no variable places that file, `gh` keeps it under `AppData` on Windows and the
-/// home directory elsewhere. Both are read: an account listed in the one `gh` does not use
-/// costs a `gh auth token` it answers with nothing, and no request.
-fn signed_in_accounts() -> Vec<Option<String>> {
-    let directory = |name: &str| {
-        std::env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let placed = directory("GH_CONFIG_DIR")
-        .or_else(|| directory("XDG_CONFIG_HOME").map(|config| config.join("gh")));
-    let places: Vec<PathBuf> = match placed {
-        Some(placed) => vec![placed],
-        None => directory("AppData")
-            .map(|data| data.join("GitHub CLI"))
-            .into_iter()
-            .chain(home::home_directory().map(|home| home.join(".config").join("gh")))
-            .collect(),
-    };
-    let accounts: BTreeSet<String> = places
-        .iter()
-        .filter_map(|config| std::fs::read_to_string(config.join("hosts.yml")).ok())
-        .filter_map(|text| yaml::from_str::<Value>(&text).ok())
-        .filter_map(|hosts| {
-            let users = hosts.get(HOST)?.get("users")?.as_object()?;
-            Some(users.keys().cloned().collect::<Vec<_>>())
-        })
-        .flatten()
-        .collect();
-    if accounts.is_empty() {
-        return vec![None];
-    }
-    accounts.into_iter().map(Some).collect()
 }

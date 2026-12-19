@@ -27,6 +27,9 @@ feature could switch test implementations on inside somebody's release binary.
 GitHub request, and its local store. It depends on no onevcs crate, so a tool can
 record its calls without taking `onevcs`, and it is published first.
 
+`crates/onevcs-usage-report` is the fourth: the report behind `onevcs usage report`, an Nx
+project of its own so its journeys run without the rest of the CLI's.
+
 ## The contract comes first, and it is not negotiable in passing
 
 [`docs/contract.md`](docs/contract.md) is the approved contract, committed
@@ -107,7 +110,7 @@ not tell you:
 - **The repo-wide verbs delegate to Nx** (`scripts/nx.sh`), which fans the uniform
   target names across the graph. A target's *body* belongs to its project, never
   to a for-each loop here. The `onevcs` project's `format-check`, `lint` and `doc`
-  run `--workspace`, so they cover `onevcs-testing` and `onevcs-usage` too — which is
+  run `--workspace`, so they cover every other crate too — which is
   why `crateSource` in `nx.json` names `crates/**/*` rather than only that project's
   own root. A second Nx project for the wheel or the npm package would run the same
   `--workspace` commands twice.
@@ -231,13 +234,13 @@ not tell you:
   bump already made). `just release-pr-journeys` holds both to the real pinned
   `release-plz`, and like `smoke` it is its own test binary outside `check` and
   `gate`, run by that same CI job.
-- **`onevcs-testing` and `onevcs-usage` version and tag on their own.** Each is its
+- **`onevcs-testing`, `onevcs-usage` and `onevcs-usage-report` version and tag on their own.** Each is its
   own deliverable, so a change to a test provider must not bump the CLI everyone
   installs. Each tag is `<crate>-vX.Y.Z` (one `git_tag_name` template for several
-  packages would collide) and neither cuts a GitHub Release (a Release is what
+  packages would collide) and none cuts a GitHub Release (a Release is what
   triggers `release.yml` to build the binaries, wheels, and npm packages — none of
-  which they have). All three crates are published by the one `publish-crate` job, in
-  dependency order, so a bump of either reaches crates.io with the next `onevcs` Release.
+  which they have). All four crates are published by the one `publish-crate` job, in
+  dependency order, so a bump of any reaches crates.io with the next `onevcs` Release.
 - **A packaging input is a path, and the gate checks it resolves.** The release
   archive's `include` and the npm launcher's `files`/`bin` are copied from the
   checkout root and the package directory respectively, and a path that is not

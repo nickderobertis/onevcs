@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 14] = [
+const GATE_PROJECTS: [&str; 15] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -41,6 +41,7 @@ const GATE_PROJECTS: [&str; 14] = [
     "onevcs-pool-workload",
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
+    "onevcs-usage-report",
 ];
 
 /// Copy exactly what Nx would hash — everything git would commit from here — and
@@ -321,6 +322,7 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
                 "onevcs-recovery-cost",
                 "onevcs-scripts-e2e",
                 "onevcs-sessionless-e2e",
+                "onevcs-usage-report",
             ][..],
         ),
         (
@@ -392,6 +394,31 @@ fn export_bounds_only_follow_the_files_their_journeys_read() {
         );
         assert_eq!(
             projects_running(&tasks, "test").contains("onevcs-export-bounds"),
+            expected,
+            "a change to {path} selected {tasks:?}"
+        );
+    }
+}
+
+#[test]
+fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_commands() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("crates/onevcs-usage-report/src/window.rs", true),
+        ("crates/onevcs-usage/src/store.rs", true),
+        ("crates/onevcs/src/usage.rs", true),
+        ("crates/onevcs/tests/e2e/usage_store.rs", true),
+        ("crates/onevcs/tests/e2e/cli.rs", false),
+        ("crates/onevcs/src/retire.rs", false),
+        ("crates/onevcs-testing/src/recovery.rs", false),
+    ] {
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-usage-report"),
             expected,
             "a change to {path} selected {tasks:?}"
         );
@@ -544,7 +571,8 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
             "onevcs-recovery",
             "onevcs-recovery-cost",
             "onevcs-scripts-e2e",
-            "onevcs-sessionless-e2e"
+            "onevcs-sessionless-e2e",
+            "onevcs-usage-report"
         ]),
         "an ordinary pull request's affected tier selected {scoped:?}"
     );

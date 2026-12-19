@@ -8351,6 +8351,33 @@ pub fn report(request: &ReportRequest) -> Result<Report>
 
 `Report`'s fields are private: its JSON and its text are its surface, and say the same.
 
+The report is a published crate of its own, `crates/onevcs-usage-report`, which sends no
+request and takes no lock itself: it asks the program it runs in. `onevcs::usage` re-exports
+its types, naming a repository by `RepositorySlug`, and is that program's `Host`.
+
+```rust
+// onevcs_usage_report; WindowChoice, WindowRange, ResourceName, Dimension, LabelKey, Listings and Report are the types above
+pub struct ReportRequest<Repository> { pub window: WindowChoice, pub resource: Option<ResourceName>, pub by: Vec<Dimension>, pub ci: Option<CiRequest<Repository>> }
+pub struct CiRequest<Repository> { pub scope: CiScope<Repository>, pub listings: Listings }
+pub enum CiScope<Repository> { Registered, Repositories(Vec<Repository>) }          // FromStr, where Repository is
+pub trait Host {
+    type Repository: Clone;
+    type Error: Display;
+    type Turn;                                                                      // a lock held until it is dropped
+    fn slug(repository: &Self::Repository) -> &str;
+    fn refusal(reason: String) -> Self::Error;
+    fn registered(&self) -> Result<Vec<Self::Repository>, Self::Error>;
+    fn get(&self, path: &str, token: Option<&str>) -> Result<Response, Unanswered>;
+    fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>, Unanswered>;
+    fn signed_in_tokens(&self) -> impl Iterator<Item = String>;
+    fn turn(&self, lock: &Path) -> Result<Self::Turn, Self::Error>;
+    fn replace(&self, path: &Path, contents: &str) -> Result<(), Self::Error>;
+}
+pub struct Response { pub status: u16, pub link: Option<String>, pub body: String }
+pub enum Unanswered { NotSent(String), RateLimited(String), Failed(String) }
+pub fn report<H: Host>(host: &H, request: &ReportRequest<H::Repository>) -> Result<Report, H::Error>
+```
+
 **Windows and owners.** A window is one owner's `charged` readings of one resource whose
 `reset` values lie within 60 seconds of each other, and the calls made in the hour before
 them. Nothing is summed across owners or windows.

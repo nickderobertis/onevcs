@@ -17,12 +17,8 @@ use time::OffsetDateTime;
 
 use super::answer::job_of;
 use super::group::JobInstance;
-use super::requests::{Purpose, Reply, Requests};
-use super::{records, CiRequest, CiScope, Listings, Unreadable};
-use crate::error;
-use crate::gh::{self, Response};
-use crate::host_query::RepositorySlug;
-use crate::{home, ids, lock};
+use super::requests::{Purpose, Requests};
+use super::{records, stamp, CiRequest, CiScope, Host, Listings, Response, Unanswered, Unreadable};
 
 const SCHEMA_VERSION: u32 = 1;
 
@@ -36,8 +32,8 @@ const CLOCK_MARGIN: time::Duration = time::Duration::minutes(5);
 /// The furthest page a kept listing may name: more than any repository's artifacts fill.
 const LAST_PAGE: u32 = 1_000_000;
 
-/// The most one artifact may hold, as an archive and unpacked, its compressed record files expanded. The busiest job sized for records a few thousand
-/// calls of at most 4 KiB.
+/// The most one artifact may hold, as an archive and unpacked, its compressed record files
+/// expanded. The busiest job sized for records a few thousand calls of at most 4 KiB.
 const UNPACKED_LIMIT: u64 = 64 * 1024 * 1024;
 
 /// The hours a report asks CI about, in epoch seconds, `end` excluded.
@@ -97,7 +93,7 @@ pub(super) struct Moment(pub OffsetDateTime);
 
 impl Serialize for Moment {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        to.serialize_str(&ids::stamp(self.0))
+        to.serialize_str(&stamp(self.0))
     }
 }
 
@@ -177,14 +173,15 @@ pub(super) struct Fetched {
 }
 
 /// The records CI jobs kept of `hours`, those made from `span.0` up to `span.1`.
-pub(super) fn fetch(
+pub(super) fn fetch<H: Host>(
+    host: &H,
     root: &Path,
-    asked: &CiRequest,
+    asked: &CiRequest<H::Repository>,
     hours: Hours,
     span: (i64, i64),
-    requests: &mut Requests,
+    requests: &mut Requests<'_, H>,
     now: OffsetDateTime,
-) -> crate::Result<Fetched> {
+) -> Result<Fetched, H::Error> {
     let mut fetched = Fetched {
         records: Vec::new(),
         sources: CiSources::default(),
@@ -192,7 +189,7 @@ pub(super) fn fetch(
         statements: Vec::new(),
     };
     let sources = &mut fetched.sources;
-    let repositories = repositories(&asked.scope)?;
+    let repositories = repositories(host, &asked.scope)?;
     if repositories.is_empty() {
         fetched
             .statements
@@ -202,8 +199,10 @@ pub(super) fn fetch(
 
     let mut held = Vec::new();
     for repository in repositories {
-        let directory = root.join("ci-cache").join(repository.as_str());
+        let repository = H::slug(&repository).to_owned();
+        let directory = root.join("ci-cache").join(&repository);
         let taken = List {
+            host,
             directory: &directory,
             repository: &repository,
             hours,
@@ -213,7 +212,7 @@ pub(super) fn fetch(
         .take(requests);
         if let Some(listing) = taken.listing {
             sources.repositories.push(ListedRepository {
-                repository: repository.as_str().to_owned(),
+                repository: repository.clone(),
                 listed_at: listing.listed_at,
                 kept: taken.kept,
             });
@@ -227,7 +226,7 @@ pub(super) fn fetch(
         }
         if let Some(because) = taken.incomplete {
             sources.not_listed.push(NotListed {
-                repository: repository.as_str().to_owned(),
+                repository: repository.clone(),
                 because,
             });
         }
@@ -256,13 +255,13 @@ pub(super) fn fetch(
         }
         let entry = match artifact.span() {
             None => Err("its name does not say when its calls were made".to_owned()),
-            Some(_) => cached(&directory, &repository, &artifact, requests),
+            Some(_) => cached(host, &directory, &repository, &artifact, requests),
         };
         match entry {
             Ok(entry) => {
                 let (records, unreadable) = records(&entry, span.0, span.1);
                 sources.jobs.push(JobRead {
-                    repository: repository.as_str().to_owned(),
+                    repository: repository.clone(),
                     artifact: artifact.name,
                     job: job_of(&records),
                 });
@@ -270,7 +269,7 @@ pub(super) fn fetch(
                 fetched.unreadable.add(unreadable);
             }
             Err(because) => sources.not_downloaded.push(NotDownloaded {
-                repository: repository.as_str().to_owned(),
+                repository: repository.clone(),
                 artifact: artifact.name,
                 because,
             }),
@@ -280,18 +279,18 @@ pub(super) fn fetch(
 }
 
 /// The repositories asked about, each once however it is capitalised.
-fn repositories(scope: &CiScope) -> crate::Result<Vec<RepositorySlug>> {
+fn repositories<H: Host>(
+    host: &H,
+    scope: &CiScope<H::Repository>,
+) -> Result<Vec<H::Repository>, H::Error> {
     let named = match scope {
         CiScope::Repositories(named) => named.clone(),
-        CiScope::Registered => crate::registered_identities()?
-            .iter()
-            .filter_map(|identity| gh::slug(identity)?.parse().ok())
-            .collect(),
+        CiScope::Registered => host.registered()?,
     };
     let mut seen = BTreeSet::new();
     Ok(named
         .into_iter()
-        .filter(|slug: &RepositorySlug| seen.insert(slug.as_str().to_ascii_lowercase()))
+        .filter(|repository| seen.insert(H::slug(repository).to_ascii_lowercase()))
         .collect())
 }
 
@@ -305,9 +304,10 @@ struct Taken {
 }
 
 /// One repository's listing, brought up to what one question needs.
-struct List<'q> {
+struct List<'q, H> {
+    host: &'q H,
     directory: &'q Path,
-    repository: &'q RepositorySlug,
+    repository: &'q str,
     hours: Hours,
     listings: Listings,
     /// The moment the report answers at, which decides what has expired.
@@ -322,7 +322,7 @@ struct Walk {
     artifacts: BTreeMap<u64, Artifact>,
 }
 
-impl List<'_> {
+impl<H: Host> List<'_, H> {
     fn path(&self) -> PathBuf {
         self.directory.join("listing.json")
     }
@@ -344,9 +344,8 @@ impl List<'_> {
         complete_from.0.unix_timestamp() <= self.hours.begin
     }
 
-    fn take(&self, requests: &mut Requests) -> Taken {
-        let turn = home::ensure_dir(self.directory)
-            .and_then(|()| lock::exclusive_at(&self.directory.join("listing.lock")));
+    fn take(&self, requests: &mut Requests<'_, H>) -> Taken {
+        let turn = self.host.turn(&self.directory.join("listing.lock"));
         let kept = self.kept();
         if let Err(error) = turn {
             return Taken {
@@ -449,8 +448,8 @@ impl List<'_> {
             artifacts,
         };
         let written = serde_json::to_string(&listing)
-            .map_err(|e| error::invalid(format!("cannot write a listing: {e}")))
-            .and_then(|text| home::atomic_write(&self.path(), &format!("{text}\n")));
+            .map_err(|e| H::refusal(format!("cannot write a listing: {e}")))
+            .and_then(|text| self.host.replace(&self.path(), &format!("{text}\n")));
         Taken {
             listing: Some(listing),
             kept: false,
@@ -464,18 +463,21 @@ impl List<'_> {
     }
 
     /// One page of the repository's artifacts, and whether another follows.
-    fn page(&self, page: u32, requests: &mut Requests) -> Result<(Vec<Artifact>, bool), String> {
-        let repository = self.repository.as_str();
+    fn page(
+        &self,
+        page: u32,
+        requests: &mut Requests<'_, H>,
+    ) -> Result<(Vec<Artifact>, bool), String> {
+        let repository = self.repository;
         let page = match page {
             1 => String::new(),
             page => format!("&page={page}"),
         };
         let path = format!("repos/{repository}/actions/artifacts?per_page=100{page}");
-        let response = match requests.get(Purpose::Listing, &path, None) {
-            Reply::Answered(response) => response,
-            Reply::Unanswered(said) | Reply::NotStarted(said) => return Err(said),
-        };
-        if response.status != Some(200) {
+        let response = requests
+            .get(Purpose::Listing, &path, None)
+            .map_err(Unanswered::into_reason)?;
+        if response.status != 200 {
             return Err(refusal(&response));
         }
         let page: Page = serde_json::from_str(&response.body)
@@ -508,17 +510,17 @@ fn refusal(response: &Response) -> String {
         .ok()
         .and_then(|body| Some(body.get("message")?.as_str()?.to_owned()))
         .unwrap_or_default();
-    let status = response.status.unwrap_or_default();
-    format!("GitHub answered HTTP {status}: {message}")
+    format!("GitHub answered HTTP {}: {message}", response.status)
 }
 
 /// The directory one artifact's records are kept in, downloading it where it is not yet
 /// there.
-fn cached(
+fn cached<H: Host>(
+    host: &H,
     directory: &Path,
-    repository: &RepositorySlug,
+    repository: &str,
     artifact: &Artifact,
-    requests: &mut Requests,
+    requests: &mut Requests<'_, H>,
 ) -> Result<PathBuf, String> {
     let entry = directory.join(artifact.id.to_string());
     let is_whole = || {
@@ -530,19 +532,18 @@ fn cached(
     if is_whole() {
         return Ok(entry);
     }
-    let _turn =
-        lock::exclusive_at(&directory.join("listing.lock")).map_err(|error| error.to_string())?;
+    let _turn = host
+        .turn(&directory.join("listing.lock"))
+        .map_err(|error| error.to_string())?;
     // Another report may have filled it while this one waited.
     if is_whole() {
         return Ok(entry);
     }
     requests.admits()?;
-    let path = format!(
-        "repos/{}/actions/artifacts/{}/zip",
-        repository.as_str(),
-        artifact.id
-    );
-    let archive = requests.download(&path, UNPACKED_LIMIT)?;
+    let path = format!("repos/{repository}/actions/artifacts/{}/zip", artifact.id);
+    let archive = requests
+        .download(&path, UNPACKED_LIMIT)
+        .map_err(Unanswered::into_reason)?;
     let unkept = |error: std::io::Error| format!("it could not be kept: {error}");
     let unpacked = tempfile::Builder::new()
         .prefix(".unpacking-")
@@ -622,12 +623,15 @@ fn record_file(name: &str) -> Option<(String, String)> {
     let (records, day, file) = (parts.next()?, parts.next()?, parts.next()?);
     let is_day = time::Date::parse(day, format_description!("[year]-[month]-[day]")).is_ok();
     let is_hour = |hour: &str| hour.len() == 2 && hour.parse::<u8>().is_ok_and(|hour| hour < 24);
+    let is_plain = |late: &str| {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+        !late.is_empty() && late.bytes().all(plain)
+    };
     let is_records = file.split_once('.').is_some_and(|(hour, kind)| {
         let late = kind
             .strip_prefix("late-")
             .and_then(|late| late.strip_suffix(".jsonl"));
-        is_hour(hour)
-            && (kind == "jsonl" || kind == "jsonl.gz" || late.is_some_and(ids::is_safe_name))
+        is_hour(hour) && (kind == "jsonl" || kind == "jsonl.gz" || late.is_some_and(is_plain))
     });
     (records == "records" && parts.next().is_none() && is_day && is_records)
         .then(|| (day.to_owned(), file.to_owned()))
