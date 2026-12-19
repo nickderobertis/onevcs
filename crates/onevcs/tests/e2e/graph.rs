@@ -424,7 +424,7 @@ fn export_bounds_only_follow_the_files_their_journeys_read() {
 }
 
 #[test]
-fn the_recording_journeys_follow_what_records_and_not_the_rest_of_the_crate() {
+fn the_recording_journeys_follow_what_they_drive_and_not_other_commands_or_suites() {
     let checkout = Checkout::new();
     for (path, expected) in [
         ("crates/onevcs/src/usage/shim.rs", true),
@@ -490,16 +490,26 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
 
 #[test]
 fn the_ci_fetch_journeys_follow_the_two_captures_they_replay_and_no_other() {
+    const CAPTURES: &str = "crates/onevcs/tests/fixtures/gh-debug";
     let checkout = Checkout::new();
-    for (path, expected) in [
-        ("crates/onevcs/tests/fixtures/gh-debug/rest-query.txt", true),
-        ("crates/onevcs/tests/fixtures/gh-debug/download.txt", true),
-        ("crates/onevcs/tests/e2e/usage/desk.rs", true),
-        ("crates/onevcs/tests/fixtures/gh-debug/graphql.txt", false),
-        ("crates/onevcs/tests/fixtures/gh-debug/pr-checks.txt", false),
-        ("crates/onevcs/tests/fixtures/gh-debug/README.md", false),
+    let replayed = ["rest-query.txt", "download.txt"].map(|name| format!("{CAPTURES}/{name}"));
+    let others: Vec<String> = std::fs::read_dir(checkout.root.join(CAPTURES))
+        .expect("the captures")
+        .map(|entry| entry.expect("a capture").file_name())
+        .map(|name| format!("{CAPTURES}/{}", name.to_str().expect("a name")))
+        .filter(|path| !replayed.contains(path))
+        .collect();
+    assert!(others.len() > 1, "{others:?}");
+    // What lays a capture out for them to replay.
+    let harness = ["crates/onevcs/tests/e2e/usage/desk.rs".to_owned()];
+    for (paths, expected) in [
+        (&replayed[..1], true),
+        (&replayed[1..], true),
+        (&harness[..], true),
+        (&others[..], false),
     ] {
-        checkout.branch_changing("change", &[path]);
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        checkout.branch_changing("change", &paths);
         let tasks = checkout.selected(
             &["bash", "scripts/nx-affected.sh", "-t", "test"],
             &[("ONEVCS_NX_BASE_REF", "main")],
@@ -507,7 +517,7 @@ fn the_ci_fetch_journeys_follow_the_two_captures_they_replay_and_no_other() {
         assert_eq!(
             projects_running(&tasks, "test").contains("onevcs-usage-ci-fetch"),
             expected,
-            "a change to {path} selected {tasks:?}"
+            "a change to {paths:?} selected {tasks:?}"
         );
     }
 }
@@ -530,7 +540,8 @@ fn hashes(checkout: &Checkout) -> std::collections::BTreeMap<String, String> {
 }
 
 #[test]
-fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_other() {
+fn the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for_a_threshold_or_another_command(
+) {
     const WORKLOAD: &str = "onevcs-usage-workload:test";
     const CI_FETCH: &str = "onevcs-usage-ci-fetch:test";
     let checkout = Checkout::new();
@@ -603,7 +614,7 @@ fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_
 }
 
 #[test]
-fn the_usage_budgets_wait_on_the_two_journeys_they_read_and_nothing_waits_on_them() {
+fn the_usage_budgets_wait_on_the_two_journeys_they_read_and_coverage_runs_no_usage_workload() {
     let checkout = Checkout::new();
     let budgets = checkout.selected(&["npx", "nx", "run", "onevcs-usage-workload:budgets"], &[]);
     assert_eq!(

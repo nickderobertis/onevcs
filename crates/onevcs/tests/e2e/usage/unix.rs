@@ -129,7 +129,8 @@ fn a_verb_s_requests_are_recorded_as_its_own_once_whichever_gh_it_finds() {
 }
 
 #[test]
-fn every_request_of_a_publication_is_labelled_with_the_repository_and_branch_it_is_of() {
+fn what_a_publication_asks_before_its_change_request_opens_is_labelled_with_its_repository_and_branch(
+) {
     let desk = Desk::new();
     let working = Working::at(&desk);
     let visibility = desk
@@ -172,7 +173,7 @@ fn every_request_of_a_publication_is_labelled_with_the_repository_and_branch_it_
 }
 
 #[test]
-fn every_request_of_a_verb_that_finds_its_change_request_first_is_labelled_the_same() {
+fn finding_a_change_request_and_reading_its_comments_are_labelled_the_same() {
     let desk = Desk::new();
     let working = Working::at(&desk);
     let url = "https://github.com/acme/alpha/pull/7";
