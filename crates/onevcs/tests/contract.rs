@@ -7828,6 +7828,26 @@ fn the_recording_amendment_s_surface_and_verbs_are_the_crate_s() {
         functions(&repo_file("crates/onevcs/src/usage.rs"))
     );
 
+    // What a compaction answers with, variant for variant and field for field.
+    let spaceless = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| line.split(" //").next().unwrap_or(line))
+            .collect::<String>()
+            .replace(char::is_whitespace, "")
+            .replace(",}", "}")
+    };
+    let compact = spaceless(&repo_file("crates/onevcs/src/usage/compact.rs"));
+    let amendment = amendment_declaring("pub fn compact(");
+    let types: Vec<&str> = amendment
+        .lines()
+        .filter(|line| line.starts_with("pub enum ") || line.starts_with("pub struct "))
+        .collect();
+    assert_eq!(types.len(), 2, "{types:?}");
+    for declared in types {
+        assert!(compact.contains(&spaceless(declared)), "{declared}");
+    }
+
     let capture = repo_file("crates/onevcs/src/usage/capture.rs");
     let (_, drain) = capture
         .split_once("const DRAIN: Duration = Duration::from_millis(")

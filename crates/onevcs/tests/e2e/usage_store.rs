@@ -3974,33 +3974,45 @@ fn records_a_request(desk: &Desk) {
 fn compaction_is_started_by_whoever_records_once_the_last_is_a_day_old() {
     let ago = |seconds: i64| stamp(now() - seconds);
     let minute = 60;
+    let versioned = |mut state: Value| {
+        if state["schema_version"].is_null() {
+            state["schema_version"] = 1.into();
+        }
+        state.to_string()
+    };
     for (said, is_due) in [
-        (json!({"compacted_at": ago(24 * HOUR)}), true),
-        (json!({"compacted_at": ago(24 * HOUR - 5 * minute)}), false),
+        (versioned(json!({"compacted_at": ago(24 * HOUR)})), true),
+        (
+            versioned(json!({"compacted_at": ago(24 * HOUR - 5 * minute)})),
+            false,
+        ),
         // One started earlier has had its hour, or has not.
         (
-            json!({"compacted_at": ago(70 * HOUR), "started_at": ago(HOUR)}),
+            versioned(json!({"compacted_at": ago(70 * HOUR), "started_at": ago(HOUR)})),
             true,
         ),
         (
-            json!({"compacted_at": ago(70 * HOUR), "started_at": ago(50 * minute)}),
+            versioned(json!({"compacted_at": ago(70 * HOUR), "started_at": ago(50 * minute)})),
             false,
         ),
         // Never compacted, and what a wrong clock wrote.
-        (json!({}), true),
-        (json!({"compacted_at": ago(-HOUR)}), true),
+        (versioned(json!({})), true),
+        (versioned(json!({"compacted_at": ago(-HOUR)})), true),
+        // What says nothing this build can read.
+        ("{\"schema_ver".to_owned(), true),
+        (versioned(json!({"compacted_at": "yesterday"})), true),
+        (
+            versioned(json!({"compacted_at": ago(70 * HOUR), "started_at": "just now"})),
+            true,
+        ),
         // Another build's, which this one does not read.
         (
-            json!({"schema_version": 2, "compacted_at": ago(minute)}),
+            versioned(json!({"schema_version": 2, "compacted_at": ago(minute)})),
             true,
         ),
     ] {
         let (desk, hour) = a_recording_desk();
-        let mut state = said.clone();
-        if state["schema_version"].is_null() {
-            state["schema_version"] = 1.into();
-        }
-        desk.says_of_compaction(&state);
+        desk.says_of_compaction(&said);
         records_a_request(&desk);
         if is_due {
             // It is not waited for, so it may still be at it.
@@ -4011,7 +4023,8 @@ fn compaction_is_started_by_whoever_records_once_the_last_is_a_day_old() {
             assert!(hour.with_extension("jsonl.gz").exists(), "{said}");
         } else {
             // Starting one is written down before whoever records goes on.
-            assert_eq!(desk.state(), state, "none is started at {said}");
+            let state = desk.state().to_string();
+            assert_eq!(state, said, "none is started");
             assert!(hour.exists());
         }
     }
@@ -4056,6 +4069,48 @@ fn compaction_is_started_in_no_store_with_nothing_to_do_and_by_nothing_but_onevc
         said.contains("no usage store to compact: ONEVCS_USAGE_DIR"),
         "{said}"
     );
+}
+
+#[test]
+fn compaction_that_cannot_be_started_costs_a_request_nothing_and_is_not_tried_at_each() {
+    // Nowhere to write down that one was started, so none is.
+    let (desk, hour) = a_recording_desk();
+    permit(&desk.store(), 0o555);
+    records_a_request(&desk);
+    permit(&desk.store(), 0o755);
+    assert!(!desk.store().join("compaction.json").exists());
+    assert!(hour.exists());
+
+    // An `onevcs` that can no longer be run by the time its `gh` has ended.
+    let (desk, hour) = a_recording_desk();
+    desk.was_compacted(now() - 25 * HOUR);
+    let before = desk.state();
+    let onevcs = desk.path().join("bin/onevcs");
+    std::fs::copy(desk.onevcs().get_program(), &onevcs).expect("an onevcs");
+    desk.before_each_answer(&format!("chmod 644 '{}'", onevcs.display()));
+    let wrapped = desk.path().join("bin/wrapped");
+    desk.set("ONEVCS_USAGE_REAL_GH", &wrapped.display().to_string());
+    let mut stamped = Vec::new();
+    for _ in 0..2 {
+        permit(&onevcs, 0o755);
+        let recording = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+        let mut command = std::process::Command::new(&onevcs);
+        command.env_clear().args(recording.get_args());
+        command.envs(
+            recording
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        let ended = command.output().expect("it runs");
+        assert!(ended.status.success(), "{ended:?}");
+        assert_eq!(ended.stderr, b"", "nobody is told");
+        stamped.push(desk.state());
+    }
+    assert_eq!(desk.records().len(), 6);
+    assert!(hour.exists());
+    assert!(stamped[0]["started_at"].is_string());
+    assert_eq!(stamped[0]["compacted_at"], before["compacted_at"]);
+    assert_eq!(stamped[1], stamped[0], "not tried again within the hour");
 }
 
 #[test]
@@ -4106,6 +4161,17 @@ fn compaction_does_all_it_can_and_says_what_it_could_not() {
     assert_eq!(routes(&desk), routes_of(&all), "each record of a day kept");
     assert!(!half.exists() && !cache.join(".unpacking-x").exists());
     assert!(unsaid.exists(), "no artifact says it was let go");
+
+    let (reader, closed) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let unheard = desk.compaction().stdout(closed).output();
+    let unheard = unheard.expect("the binary runs");
+    assert_eq!(unheard.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&unheard.stderr);
+    assert!(
+        said.contains("cannot write what the compaction did to standard output: "),
+        "{said}"
+    );
 }
 
 #[test]
@@ -4396,6 +4462,19 @@ fn compaction_started_by_hand_and_by_a_recording_process_compresses_each_hour_on
         let mut first = first.spawn().expect("the binary runs");
         let compacting = held.reached();
         assert_eq!(compacting == first.id(), hand_first);
+        if !hand_first {
+            let of = |pid: u32| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("a process");
+                let (_, after_name) = stat.rsplit_once(") ").expect("its name");
+                after_name.split(' ').nth(2).expect("its group").to_owned()
+            };
+            let group = of(compacting);
+            assert_eq!(
+                group,
+                compacting.to_string(),
+                "what ends its starter's group spares it"
+            );
+        }
         let second = second.output().expect("the binary runs");
         assert!(second.status.success(), "{second:?}");
         if hand_first {

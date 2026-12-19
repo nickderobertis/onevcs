@@ -539,6 +539,7 @@ fn the_compaction_journeys_follow_the_store_and_what_writes_it_and_no_other_comm
         ("crates/onevcs-usage/src/store.rs", true),
         ("crates/onevcs-usage-report/src/select.rs", true),
         ("crates/onevcs/tests/e2e/usage_store/held.rs", true),
+        ("crates/onevcs-usage-report/src/render.rs", false),
         ("crates/onevcs/src/workspace.rs", false),
         ("crates/onevcs/tests/e2e/cli.rs", false),
         ("crates/onevcs/tests/usage-workload/budgets.yaml", false),
