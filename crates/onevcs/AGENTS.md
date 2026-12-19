@@ -1877,7 +1877,8 @@ Six things are easy to undo.
   a 404.
 - **Nothing in a burst says whose a line is.** Each goes to the first request still lacking one
   like it, and `X-Gh-Cache-Ttl` is taken as said of all of them: the answer's `Date` is what
-  tells a cached one apart.
+  tells a cached one apart. `gh api --cache` sends no such header, so the pass-through reads
+  that off its arguments.
 - **Only what can open a debug block is held back** (`Reader::may_open_debug_output`). A prompt
   has no newline, and its reader is waiting.
 - **The wait for a pipe to close is short (`capture::DRAIN`), and a slow reader is not that.** A caller still

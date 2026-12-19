@@ -8625,8 +8625,9 @@ or `DEBUG`, and nothing else `gh` writes, reads or exits with changes. At a term
 no progress indicator, because its standard error is a pipe. A process `gh` leaves holding that
 pipe is waited for 200 ms at most.
 
-- A request `gh` answered from its own cache — it sent `X-Gh-Cache-Ttl`, and the answer's
-  `Date` is before it — is `cached`. Requests in flight at once are each `ambiguous`.
+- A request `gh` answered from its own cache — it sent `X-Gh-Cache-Ttl` or was asked for with
+  `gh api`'s `--cache`, and the answer's `Date` is before it — is `cached`. Requests in flight
+  at once are each `ambiguous`.
 - A request to a host that serves no GitHub API, as the storage a download is redirected to,
   is not recorded.
 - `rate_limit_kind` is `secondary` where GitHub's message says so, or it sent a `Retry-After`

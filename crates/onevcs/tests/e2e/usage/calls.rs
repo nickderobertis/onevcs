@@ -443,6 +443,39 @@ fn a_call_is_recorded_whatever_its_clock_says() {
 }
 
 #[test]
+fn an_answer_gh_kept_is_cached_only_where_its_caller_asked_for_the_cache() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let fresh = desk.captured("rest-query");
+    let debug = fresh.debug();
+    let dated = debug
+        .lines()
+        .find(|line| line.starts_with("< Date: "))
+        .expect("when GitHub answered");
+    let kept = fresh
+        .clone()
+        .saying(dated, "< Date: Fri, 11 Dec 2026 12:07:13 GMT");
+    let counted = requests(1, "counted");
+    let not_run = requests(0, "not-run");
+    for (answer, option, outcome, cost) in [
+        (&kept, &["--cache", "1h"][..], "cached", &not_run),
+        (&kept, &["--cache=1h"], "cached", &not_run),
+        // Not yet kept, so this is the call that GitHub answers and charges.
+        (&fresh, &["--cache", "1h"], "answered", &counted),
+        // No cache was asked, so an older `Date` says only that the clocks disagree.
+        (&kept, &["--cached=1h"], "answered", &counted),
+        (&kept, &[], "answered", &counted),
+    ] {
+        desk.gh.answers_only(answer);
+        run(&mut desk.shim(&[&["api", PULLS], option].concat()));
+        let [record] = desk.records().try_into().expect("one record");
+        assert_eq!(record["outcome"], outcome, "{option:?}");
+        assert_eq!(record["cost"], *cost, "{option:?}");
+        desk.forgets();
+    }
+}
+
+#[test]
 fn how_long_a_request_took_is_read_however_gh_writes_it() {
     let desk = Desk::new();
     desk.installs_the_shim();
@@ -749,7 +782,8 @@ fn a_request_s_token_is_recorded_by_its_fingerprint_and_kind_and_never_itself() 
         .contains(&"auth token --hostname github.com".to_owned()));
 
     // A header of the caller's own is sent instead, and what it holds is not looked at.
-    for given in header_forms::GIVES_THE_HEADER {
+    let forms = header_forms::GIVES_THE_HEADER.into_iter();
+    for given in forms.chain(header_forms::ONLY_READS_LIKE_ONE) {
         let arguments = [&["api", "rate_limit"], given].concat();
         printed.push(run(&mut desk.shim(&arguments)));
         assert_eq!(credentials(&desk), [Value::Null], "{given:?}");
@@ -757,7 +791,7 @@ fn a_request_s_token_is_recorded_by_its_fingerprint_and_kind_and_never_itself() 
     }
     // What only reads like one is no header, and the token `gh` holds was sent.
     let held = json!({"fingerprint": fingerprint(HELD), "type": "oauth"});
-    for given in header_forms::GIVES_NO_HEADER {
+    for given in header_forms::NAMES_NO_HEADER {
         let arguments = [&["api", "rate_limit"], given].concat();
         printed.push(run(&mut desk.shim(&arguments)));
         assert_eq!(credentials(&desk), std::slice::from_ref(&held), "{given:?}");

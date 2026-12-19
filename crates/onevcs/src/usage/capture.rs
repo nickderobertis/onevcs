@@ -164,7 +164,7 @@ pub(super) struct Request {
     /// It, or one in flight with it, carried an `Authorization` header, whose value `gh`
     /// masks.
     pub authorized: bool,
-    /// It, or one in flight with it, asked `gh`'s own cache first.
+    /// It, or one in flight with it, may have asked `gh`'s own cache first.
     pub cacheable: bool,
     /// The GraphQL operation its body names.
     pub operation: Option<String>,

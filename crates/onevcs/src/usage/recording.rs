@@ -160,45 +160,33 @@ fn real_gh() -> Result<PathBuf> {
     Ok(named)
 }
 
-/// Whether `arguments` give `gh` an `Authorization` header, as `gh api` takes one: it is sent
-/// instead of the token `gh` holds, and what it holds is not read here.
+/// Whether `arguments` may give `gh` an `Authorization` header: it is sent instead of the token
+/// `gh` holds, and what it holds is not read here.
 ///
-/// Asked of every command, as an alias of `gh api` takes the same option under another name. One
-/// of another meaning, such as `gh pr create --head`'s `-H`, can only be taken for a header
-/// where it names `authorization:…`, and then the record names no credential.
-fn names_authorization_header(arguments: &[OsString]) -> bool {
-    let is_authorization = |header: &str| {
-        let name = header.split_once(':').map(|(name, _)| name.trim());
-        name.is_some_and(|name| name.eq_ignore_ascii_case("authorization"))
-    };
-    let mut options = arguments.iter().map(|argument| argument.to_string_lossy());
-    while let Some(option) = options.next().filter(|option| option != "--") {
-        let written = if let Some(long) = option.strip_prefix("--header") {
-            match long.strip_prefix('=') {
-                None if !long.is_empty() => continue,
-                written => written,
-            }
-        } else {
-            // `-i` is the one short option of `gh api` that others may follow in one word.
-            let short = option
-                .strip_prefix('-')
-                .map(|it| it.trim_start_matches('i'));
-            let Some(short) = short.and_then(|it| it.strip_prefix('H')) else {
-                continue;
-            };
-            (!short.is_empty()).then_some(short.strip_prefix('=').unwrap_or(short))
-        };
-        let is_named = match written {
-            Some(header) => is_authorization(header),
-            None => options
-                .next()
-                .is_some_and(|header| is_authorization(&header)),
-        };
-        if is_named {
-            return true;
-        }
-    }
-    false
+/// Any argument that names the header is taken for one, alone or written onto an option,
+/// whichever option that is: which of them `gh` reads a header from is `gh`'s to decide and to
+/// change. Where one was not, the record names no credential, and never one that was not sent.
+fn may_name_authorization(arguments: &[OsString]) -> bool {
+    arguments.iter().any(|argument| {
+        let argument = argument.to_string_lossy();
+        let name = argument.split_once(':').map(|(name, _)| name.trim());
+        let name = name.unwrap_or_default().to_ascii_lowercase();
+        name.strip_suffix("authorization").is_some_and(|option| {
+            option.is_empty() || (option.starts_with('-') && !option.contains(char::is_whitespace))
+        })
+    })
+}
+
+/// Whether `arguments` may have `gh api` answer from its own cache, of which its debug output
+/// says nothing.
+///
+/// Any argument that reads so is taken for it, as one that is another option's value costs
+/// nothing: it has an answer's `Date` compared, and only one older than its request is cached.
+fn may_ask_the_cache(arguments: &[OsString]) -> bool {
+    arguments.iter().any(|argument| {
+        let argument = argument.to_string_lossy();
+        argument == "--cache" || argument.starts_with("--cache=")
+    })
 }
 
 /// Runs the real `gh` with `arguments` in this process's place: on its standard input, output
@@ -227,12 +215,16 @@ pub(super) fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
         .take()
         .map(|stderr| follower.follow(stderr));
     let ended = passed.wait();
-    let asked = following.map(|following| following.finish().0);
+    let mut asked = following.map_or_else(Vec::new, |following| following.finish().0);
+    let is_cacheable = may_ask_the_cache(arguments);
+    for request in &mut asked {
+        request.cacheable |= is_cacheable;
+    }
     let writer = Writer {
         tool: Tool::PassThrough,
         caller: caller.unwrap_or_else(unknown),
     };
-    let tokens = (!names_authorization_header(arguments)).then_some(Tokens { gh: &gh, env: &[] });
-    requests::record(&asked.unwrap_or_default(), &writer, tokens.as_ref());
+    let tokens = (!may_name_authorization(arguments)).then_some(Tokens { gh: &gh, env: &[] });
+    requests::record(&asked, &writer, tokens.as_ref());
     ended.map_err(error::at("read the end of", &gh))
 }
