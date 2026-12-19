@@ -2327,7 +2327,7 @@ fn an_answer_standard_output_will_not_take_is_an_error_and_not_a_panic() {
     let asked = ["--window", window_arg.as_str()];
     let forms = [asked.to_vec(), [&asked[..], &["--json"]].concat()];
     for (output, args) in outputs.into_iter().zip(forms.iter().cycle()) {
-        let run = desk.launched(&["env"], args).stdout(output).output();
+        let run = desk.launched(&[], args).stdout(output).output();
         let run = run.expect("the binary runs");
         let said = String::from_utf8(run.stderr).expect("UTF-8");
         assert_eq!(run.status.code(), Some(2), "{args:?}: {said}");
@@ -2422,9 +2422,8 @@ fn a_lookup_lost_after_gh_started_counts_for_good_and_one_that_never_started_doe
     desk.names(mine, 1, "dana");
     let window_arg = reset.to_string();
     let asked = ["--window", window_arg.as_str(), "--json"];
-    let counted = |launcher: &[&str]| {
-        let run = desk.launched(launcher, &asked).output();
-        let run = run.expect("the binary runs");
+    let counted = |mut report: std::process::Command| {
+        let run = report.output().expect("the binary runs");
         let said = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{said}");
         let report: Value = serde_json::from_slice(&run.stdout).expect("a report");
@@ -2437,26 +2436,29 @@ fn a_lookup_lost_after_gh_started_counts_for_good_and_one_that_never_started_doe
     let missing = desk.path().join("bin/absent").display().to_string();
     desk.set("ONEVCS_GH", &missing);
     for _ in 0..4 {
-        assert_eq!(counted(&["env"]), 0);
+        assert_eq!(counted(desk.launched(&[], &asked)), 0);
         assert!(!desk.owner_path(mine).exists(), "nothing was asked");
     }
 
-    // A parent that ignores its children's ends has the system discard them, so `gh` runs
-    // and sends its request and how it ended cannot be read.
+    // `gh` runs and sends its request, and how it ended cannot be read.
     desk.set("ONEVCS_GH", &gh);
     for attempt in 1..=3 {
-        assert_eq!(counted(&ENDS_UNREAD), 1);
+        assert_eq!(counted(desk.with_ends_discarded(&asked)), 1);
         assert_eq!(lookups(&desk), 1, "it was sent");
         assert_eq!(desk.owner(mine)["state"], "pending");
         assert_eq!(desk.owner(mine)["attempts"], attempt);
         desk.looked_up_hours_ago(mine, 2);
         // One that never starts in between takes nothing back and adds nothing.
         desk.set("ONEVCS_GH", &missing);
-        assert_eq!(counted(&["env"]), 0);
+        assert_eq!(counted(desk.launched(&[], &asked)), 0);
         assert_eq!(desk.owner(mine)["attempts"], attempt);
         desk.set("ONEVCS_GH", &gh);
     }
-    assert_eq!(counted(&["env"]), 0, "its three are spent");
+    assert_eq!(
+        counted(desk.launched(&[], &asked)),
+        0,
+        "its three are spent"
+    );
     assert_eq!(lookups(&desk), 0);
 }
 
@@ -2608,13 +2610,23 @@ fn two_reports_at_once_download_an_artifact_once_between_them_and_both_read_it()
 
 #[test]
 fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_report() {
-    // Where nothing may be written to a file, whatever else the process may do.
-    const NO_FILE_GROWS: [&str; 4] = ["sh", "-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"];
+    // Where `onevcs` may write nothing to a file, whatever else it may do.
+    const NO_FILE_GROWS: [&str; 4] = [
+        "sh",
+        "-c",
+        "trap '' XFSZ; ulimit -S -f 0; exec \"$@\"",
+        "sh",
+    ];
+    // GitHub is under no such limit, so its stand-in lifts the one it inherits. macOS's
+    // `sh` would otherwise put a log line it could not write into the next thing it prints,
+    // and look for the archive under that name.
+    const STAND_IN_WRITES: &str = "ulimit -S -f unlimited";
     // What stops it being kept: no place to unpack it, a record file that cannot be
     // written, the mark of a whole entry that cannot be, a place already taken, or a name
     // that leads nowhere.
     for stopped_at in ["unpacking", "records", "mark", "place", "name"] {
         let desk = Desk::new();
+        desk.before_each_answer(STAND_IN_WRITES);
         let (mine, reset) = an_ended_window(&desk);
         let held = match stopped_at {
             // An hour's file with nothing in it is written whole where nothing grows.
@@ -2637,7 +2649,7 @@ fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_re
         let entry = cache.join("7");
         let launcher = match stopped_at {
             "records" | "mark" => &NO_FILE_GROWS[..],
-            _ => &["env"],
+            _ => &[],
         };
         let closed = entry.join("records");
         match stopped_at {
@@ -2676,7 +2688,7 @@ fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_re
             "{stopped_at}: its spend is not read"
         );
         assert!(!entry.join("artifact.json").exists(), "{stopped_at}");
-        desk.served();
+        assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "{stopped_at}");
 
         let report = desk.json(&asked[..4]);
         assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "{stopped_at}");
@@ -2825,10 +2837,6 @@ fn only_because(missed: &Value) -> &str {
     missed[0]["because"].as_str().expect("why")
 }
 
-/// Runs a report as a child of a process whose system discards how its children end, so
-/// `gh` runs to its end and that end cannot be read.
-const ENDS_UNREAD: [&str; 3] = ["perl", "-e", "$SIG{CHLD} = 'IGNORE'; exec @ARGV"];
-
 #[test]
 fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_it_started_is() {
     let desk = Desk::new();
@@ -2844,9 +2852,8 @@ fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_i
     desk.lists("acme/alpha", &[vec![held]]);
     desk.served();
     let entry = desk.store().join("ci-cache/acme/alpha/7");
-    let missed = |launcher: &[&str], downloads: u64| {
-        let run = desk.launched(launcher, &asked).output();
-        let run = run.expect("the binary runs");
+    let missed = |mut report: std::process::Command, downloads: u64| {
+        let run = report.output().expect("the binary runs");
         let said = String::from_utf8_lossy(&run.stderr);
         assert!(run.status.success(), "{said}");
         let report: Value = serde_json::from_slice(&run.stdout).expect("a report");
@@ -2864,12 +2871,12 @@ fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_i
 
     let nowhere = desk.path().join("absent").display().to_string();
     desk.set("TMPDIR", &nowhere);
-    let because = missed(&["env"], 0);
+    let because = missed(desk.launched(&[], &asked), 0);
     assert!(because.contains("cannot keep what is said by"), "{because}");
     assert_eq!(desk.served(), [""; 0], "gh was never started");
     desk.unset("TMPDIR");
 
-    let because = missed(&ENDS_UNREAD, 1);
+    let because = missed(desk.with_ends_discarded(&asked), 1);
     assert!(because.contains("cannot read the answer of"), "{because}");
     assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "it was sent");
 

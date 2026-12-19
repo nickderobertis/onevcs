@@ -453,6 +453,33 @@ cat "$answer"
 if [ -f "$answer.refusal" ]; then cat "$answer.refusal" >&2; exit 1; fi
 "#;
 
+/// The library [`Desk::with_ends_discarded`] loads, compiled once for this test binary:
+/// `rustc` rather than a cargo target for the reason `inherited_pipes.rs` gives for its own
+/// helper.
+fn ends_discarded() -> PathBuf {
+    const NAME: &str = "ends_discarded.library";
+    static BUILT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        let directory = tempfile::tempdir().expect("a scratch directory for the library");
+        let source = directory.path().join("ends_discarded.rs");
+        std::fs::write(&source, include_str!("ends_discarded.rs")).expect("its source");
+        let compiled = std::process::Command::new("rustc")
+            .args(["--edition", "2021", "--crate-type", "cdylib"])
+            .args(["-C", "debuginfo=0", "-o"])
+            .arg(directory.path().join(NAME))
+            .arg(&source)
+            .output()
+            .expect("rustc must be on PATH — the suite runs under the toolchain that provides it");
+        assert!(
+            compiled.status.success(),
+            "the library must compile:\n{}",
+            String::from_utf8_lossy(&compiled.stderr)
+        );
+        directory
+    });
+    built.path().join(NAME)
+}
+
 /// One machine, its store and the GitHub it reaches.
 pub struct Desk {
     dir: tempfile::TempDir,
@@ -705,10 +732,18 @@ impl Desk {
     }
 
     /// `onevcs usage report` with `args`, started by `launcher`: a program and what it is
-    /// told before the command it goes on to run.
+    /// told before the command it goes on to run, or nothing to start it as it is.
     pub fn launched(&self, launcher: &[&str], args: &[&str]) -> std::process::Command {
         let report = self.onevcs();
-        let mut command = std::process::Command::new(launcher[0]);
+        let mut words = launcher.iter().map(std::ffi::OsStr::new);
+        let mut command = match words.next() {
+            Some(program) => {
+                let mut command = std::process::Command::new(program);
+                command.args(words).arg(report.get_program());
+                command
+            }
+            None => std::process::Command::new(report.get_program()),
+        };
         command
             .env_clear()
             .envs(
@@ -717,10 +752,22 @@ impl Desk {
                     .filter_map(|(name, value)| Some((name, value?))),
             )
             .current_dir(self.path())
-            .args(&launcher[1..])
-            .arg(report.get_program())
             .args(["usage", "report"])
             .args(args);
+        command
+    }
+
+    /// The same report from a process whose system discards how its children end, so `gh`
+    /// runs to its end and that end cannot be read.
+    pub fn with_ends_discarded(&self, args: &[&str]) -> std::process::Command {
+        let loaded = if cfg!(target_vendor = "apple") {
+            "DYLD_INSERT_LIBRARIES"
+        } else {
+            "LD_PRELOAD"
+        };
+        // With no launcher between: macOS takes that variable from any program of its own.
+        let mut command = self.launched(&[], args);
+        command.env(loaded, ends_discarded());
         command
     }
 
