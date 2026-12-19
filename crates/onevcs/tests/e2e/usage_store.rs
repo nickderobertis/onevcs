@@ -20,9 +20,9 @@ mod host;
 mod reading;
 
 use host::{
-    archive, archive_of, by, call, calls, climbing, core, graphql, job, keep, now, pat, permit,
-    rate_limited, read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk, HOUR,
-    MACHINE,
+    archive, archive_of, by, call, calls, climbing, core, graphql, gzip, job, keep, now, pat,
+    permit, rate_limited, read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk,
+    HOUR, MACHINE,
 };
 use reading::{
     account, account_of, agree, credential, figures, fingerprints, groups, is_credential, list,
@@ -743,6 +743,14 @@ fn ci_fetch_names_what_github_would_not_give_and_answers_without_it() {
         human.contains("acme/alpha · not downloaded: github-usage-soon"),
         "{human}"
     );
+
+    // A refusal that says nothing this build reads is named by its status.
+    let silent = "HTTP/2.0 451 Unavailable\r\n\r\n<html></html>";
+    desk.prints(&page("acme/silent", 1), silent);
+    let report = desk.json(&["--window", &window_arg, "--ci", "acme/silent"]);
+    let because = &report["sources"]["ci"]["not_listed"][0]["because"];
+    let because = because.as_str().expect("why");
+    assert!(because.contains("GitHub answered HTTP 451"), "{because}");
 
     // A rate limit stops the fetch rather than being met once per repository.
     desk.served();
@@ -1664,10 +1672,7 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
     // 80 MiB of nothing, in a few KiB.
     let bomb = archive("records/2026-01-01/00.jsonl", &vec![0; 80 << 20]);
     assert!(bomb.len() < 1 << 20);
-    let mut compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-    std::io::Write::write_all(&mut compressed, &vec![0; 80 << 20]).expect("compressed");
-    let compressed = compressed.finish().expect("compressed");
-    let inner = archive("records/2026-01-01/00.jsonl.gz", &compressed);
+    let inner = archive("records/2026-01-01/00.jsonl.gz", &gzip(&vec![0; 80 << 20]));
     let held = |id: u64, bytes: &[u8]| {
         let name = Artifact::job_name(&id.to_string(), "build", span);
         Artifact::named(id, &name, reset - 200).holding(bytes)
@@ -3224,4 +3229,99 @@ fn a_range_of_times_is_the_range_of_their_epoch_seconds() {
             .code(2)
             .stderr(predicates::str::contains("an RFC 3339 time"));
     }
+}
+
+#[test]
+fn damaged_records_of_a_fetched_archive_are_counted_beside_the_ones_that_read() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = (now() - 5 * HOUR) / HOUR * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    let torn = five_calls(mine, reset, 1);
+    let cut_short = five_calls(mine, reset, 2);
+    let (name, mut lines) = torn.hour();
+    lines.extend(b"torn\n");
+    let late = name.replace(".jsonl", ".late-1.jsonl");
+    let hour_before = at(reset - 2 * HOUR);
+    let garbage = format!(
+        "records/{}/{:02}.jsonl.gz",
+        hour_before.date(),
+        hour_before.hour()
+    );
+    let torn = torn.holding(&archive_of(&[
+        (&name, &lines),
+        (&late, b"{}\n"),
+        (&garbage, b"not compressed"),
+    ]));
+    // Its lines are whole; what a compressed file ends with is not there.
+    let (name, lines) = cut_short.hour();
+    let packed = gzip(&lines);
+    let cut_short = cut_short.holding(&archive(&format!("{name}.gz"), &packed[..packed.len() - 8]));
+    desk.lists("acme/alpha", &[vec![cut_short, torn]]);
+
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha", "--by", "ci"];
+    for (read, sent) in [("fetched", 3), ("from the cache", 0)] {
+        let report = desk.json(&asked);
+        assert_eq!(desk.served().len(), sent, "{read}");
+        let section = credential(window(&report), mine);
+        assert_eq!(figures(section), exact(500, 20, 480), "{read}");
+        let jobs = rows(&section["answered"], "ci");
+        let counted: Vec<u64> = jobs.iter().map(|(_, calls)| *calls).collect();
+        assert_eq!(counted, [10, 5, 5], "{read}");
+        let ci = &report["sources"]["ci"];
+        assert_eq!(list(&ci["jobs"]).len(), 2, "{read}");
+        assert_eq!(ci["not_downloaded"], json!([]), "{read}");
+        // The torn line, the late file's, the hour that never was compressed and the one
+        // that breaks off.
+        assert_eq!(report["sources"]["unreadable"], 4, "{read}");
+        let warning = "4 of the records asked for could not be read and are in no figure";
+        let said = strings(&report["statements"]).join("\n");
+        assert!(said.contains(warning), "{read}: {said}");
+        let human = desk.human(&asked);
+        assert!(human.contains(warning), "{read}: {human}");
+        assert_eq!(desk.served(), [""; 0], "{read}");
+    }
+}
+
+#[test]
+fn calls_are_grouped_by_exactly_the_label_keys_a_record_keeps() {
+    let of_length = |length: usize| "k".repeat(length);
+    let mut keys: Vec<String> = (0..=66).map(of_length).collect();
+    for character in (0..=0x17f).filter_map(char::from_u32) {
+        keys.extend([character.to_string(), format!("k{character}")]);
+        keys.push(format!("{character}k"));
+        // The bound is on bytes, whatever they spell.
+        keys.push(format!("{}{character}", of_length(63)));
+    }
+    let labels: Vec<(&str, &str)> = keys.iter().map(|key| (key.as_str(), "v")).collect();
+    let kept = onevcs_usage::with_labels(&labels, onevcs_usage::labels);
+    for key in &keys {
+        let grouped = format!("label:{key}").parse::<onevcs::usage::Dimension>();
+        assert_eq!(grouped.is_ok(), kept.contains_key(key), "{key:?}");
+    }
+    assert!(kept.contains_key("k.") && !kept.contains_key(".k"));
+
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let made = climbing(mine, 4, span, &core(500, reset), |_, _| {});
+    let (longest, over) = (of_length(64), of_length(65));
+    onevcs_usage::with_labels(&[(&longest, "in"), (&over, "out")], || desk.keep(&made));
+    let window_arg = reset.to_string();
+    let by = format!("label:{longest}");
+    let report = desk.report(&["--window", &window_arg, "--by", &by]);
+    let section = credential(window(&report), mine);
+    assert_eq!(rows(&section["answered"], &by), [row("in", 4)]);
+    let refused = desk
+        .onevcs()
+        .args(["usage", "report", "--window", &window_arg])
+        .args(["--by", &format!("label:{over}")])
+        .output()
+        .expect("the binary runs");
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(said.contains("is not a label key"), "{said}");
 }

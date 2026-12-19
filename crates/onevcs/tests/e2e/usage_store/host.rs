@@ -302,18 +302,22 @@ impl Artifact {
         self
     }
 
-    /// The same records, each hour's file compressed as a store's are once old.
-    pub fn compressed(mut self) -> Self {
-        let archive = self.archive.expect("a job's records");
+    /// The one hour's file its records are in, by the name the archive gives it.
+    pub fn hour(&self) -> (String, Vec<u8>) {
+        let archive = self.archive.as_deref().expect("a job's records");
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).expect("an archive");
         assert_eq!(archive.len(), 1, "one hour's records");
         let mut file = archive.by_index(0).expect("an entry");
         let name = file.name().expect("a name").into_owned();
-        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        std::io::copy(&mut file, &mut packed).expect("compressed");
-        let packed = packed.finish().expect("compressed");
-        self.archive = Some(self::archive(&format!("{name}.gz"), &packed));
-        self
+        let mut lines = Vec::new();
+        std::io::copy(&mut file, &mut lines).expect("its lines");
+        (name, lines)
+    }
+
+    /// The same records, each hour's file compressed as a store's are once old.
+    pub fn compressed(self) -> Self {
+        let (name, lines) = self.hour();
+        self.holding(&archive(&format!("{name}.gz"), &gzip(&lines)))
     }
 
     pub fn expired(mut self) -> Self {
@@ -340,6 +344,12 @@ impl Artifact {
         listed["expires_at"] = self.expires.map(github_stamp).into();
         listed
     }
+}
+
+pub fn gzip(contents: &[u8]) -> Vec<u8> {
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(contents).expect("compressed");
+    packed.finish().expect("compressed")
 }
 
 /// An archive of one entry.

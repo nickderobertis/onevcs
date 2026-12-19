@@ -270,7 +270,8 @@ impl FromStr for Dimension {
     }
 }
 
-/// The key of a label a record carries.
+/// The key of a label a record carries: the shape [`onevcs_usage::LABELS_ENV`] states, which
+/// the suite holds this parser to against the one that decides what a record keeps.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LabelKey(String);
 
