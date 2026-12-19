@@ -1864,6 +1864,29 @@ to undo.
 through the one `gh` spawn site and its locks are this crate's. How a report is decided is
 `crates/onevcs-usage-report/AGENTS.md`'s.
 
+## Recording a `gh` changes nothing its caller sees
+
+`src/usage/` records each request of every `gh` this crate starts (`gh::start`) or stands in
+front of (`onevcs gh`, behind the shim); the amendment in `docs/contract.md` is the surface.
+Six things are easy to undo.
+
+- **`gh`'s debug output is its private format.** `tests/fixtures/gh-debug/` is what real `gh`
+  printed, with its README saying how each was captured; a new shape is captured, not imagined.
+  `gh` writes no `HTTP/1.1` on a request that followed a redirect, and no rate-limit header on
+  a 404.
+- **Nothing in a burst says whose a line is.** Each goes to the first request still lacking one
+  like it, and `X-Gh-Cache-Ttl` is taken as said of all of them: the answer's `Date` is what
+  tells a cached one apart.
+- **Only what can open a debug block is held back** (`Reader::may_open_debug_output`). A prompt
+  has no newline, and its reader is waiting.
+- **The wait for a pipe to close is 200 ms, and a slow reader is not that.** A caller still
+  reading what `gh` said is waited for; a process `gh` left behind is not.
+- **A capture is its starter's, by pid** (`Handover`). Everything under `gh` inherits the
+  marker, and a `gh` an extension runs is a call of its own, told no debug output.
+- **A label is said where it is known**: `usage::running` at each library operation that can
+  reach the host, `usage::about` beside each `for_repo`. A new one of either says its own, or
+  its calls are recorded under nothing.
+
 ## Everything durable lives under one state root
 
 `ONEVCS_HOME` (otherwise `~/.onevcs`) holds the registry document, the advisory

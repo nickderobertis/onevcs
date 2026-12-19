@@ -3968,7 +3968,13 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ),
         ("host artifact", operation!(onevcs::host_query::artifact)),
         ("host schema", operation!(onevcs::host_query::host_schema)),
+        ("gh", operation!(onevcs::usage::pass_through)),
         ("usage report", operation!(onevcs::usage::report)),
+        (
+            "usage shim install",
+            operation!(onevcs::usage::install_shim),
+        ),
+        ("usage shim remove", operation!(onevcs::usage::remove_shim)),
     ]
 }
 
@@ -3984,7 +3990,7 @@ fn handler_of() -> BTreeMap<String, String> {
     let dispatch = dispatch.split_once("\n}\n").expect("the dispatch ends").0;
     let mut handlers = BTreeMap::new();
     let mut nested: Option<String> = None;
-    let mut comment_group = false;
+    let mut within: Option<String> = None;
     for line in dispatch.lines().map(str::trim) {
         // `Command::Session { command } => match command {` opens a group whose arms
         // are that command's subcommands.
@@ -3996,18 +4002,16 @@ fn handler_of() -> BTreeMap<String, String> {
             nested = Some(kebab(variant));
             continue;
         }
-        if line == "ChangeCommand::Comment { command } => match command {" {
-            nested = Some("change comment".to_owned());
-            comment_group = true;
-            continue;
-        }
-        if line == "}," && comment_group {
-            nested = Some("change".to_owned());
-            comment_group = false;
+        // …and `ChangeCommand::Comment { command } => …` one inside it.
+        if let Some((group, _)) = line.split_once(" { command } => match command {") {
+            let (_, variant) = group.split_once("::").expect("a variant opens a group");
+            let outer = nested.take().expect("a group inside another");
+            nested = Some(format!("{outer} {}", kebab(variant)));
+            within = Some(outer);
             continue;
         }
         if line == "}," {
-            nested = None;
+            nested = within.take();
             continue;
         }
         let Some((left, right)) = line.split_once(" => ") else {
@@ -7762,12 +7766,18 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
             .collect()
     };
     let facade = items(&repo_file("crates/onevcs/src/usage.rs"));
-    assert_eq!(items(&declared), facade);
+    let of_recording = amendment_declaring("pub fn pass_through(");
+    let spelled: BTreeSet<String> = items(&declared)
+        .union(&items(&of_recording))
+        .cloned()
+        .collect();
+    assert_eq!(spelled, facade);
 
     let of_the_crate = amendment_declaring("pub trait Host {");
     let library = repo_file("crates/onevcs-usage-report/src/lib.rs");
     let host = repo_file("crates/onevcs-usage-report/src/host.rs");
-    let spelled: BTreeSet<String> = items(&of_the_crate).union(&facade).cloned().collect();
+    let reexported = items(&declared);
+    let spelled: BTreeSet<String> = items(&of_the_crate).union(&reexported).cloned().collect();
     assert_eq!(spelled, items(&library));
     let spaceless = |text: &str| -> String {
         text.lines()
@@ -7791,6 +7801,41 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
         .expect("the amendment declares the trait");
     let (body, _) = body.split_once("\n}").expect("the trait is closed");
     assert!(host.contains(&format!("pubtraitHost{{{}}}", spaceless(body))));
+}
+
+#[test]
+fn the_recording_amendment_s_surface_and_verbs_are_the_crate_s() {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::process::ExitStatus;
+
+    let _: fn(&[OsString]) -> onevcs::Result<ExitStatus> = onevcs::usage::pass_through;
+    let _: fn(&Path) -> onevcs::Result<Vec<PathBuf>> = onevcs::usage::install_shim;
+    let _: fn(&Path) -> onevcs::Result<Vec<PathBuf>> = onevcs::usage::remove_shim;
+    let usage = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs gh "))
+        .expect("the amendment spells the verbs' usage");
+    for verb in ["install", "remove"] {
+        let line = usage
+            .lines()
+            .find(|line| line.starts_with(&format!("onevcs usage shim {verb} ")))
+            .unwrap_or_else(|| panic!("the amendment spells `usage shim {verb}`"));
+        assert_eq!(spelled_flags(line), parser_flags(&["usage", "shim", verb]));
+    }
+
+    // What a request is labelled with is the command as it is typed, for every command.
+    let named = repo_file("crates/onevcs/src/cli.rs");
+    let (_, named) = named
+        .split_once("fn verb(&self) -> &'static str {")
+        .expect("cli.rs names each command's verb");
+    let (named, _) = named.split_once("\n}\n").expect("the function ends");
+    let verbs: BTreeSet<String> = named
+        .lines()
+        .filter_map(|line| line.trim().strip_suffix("\",")?.rsplit_once("=> \""))
+        .map(|(_, verb)| verb.to_owned())
+        .collect();
+    assert_eq!(verbs, command_leaves());
 }
 
 #[test]

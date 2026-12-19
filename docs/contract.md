@@ -8305,6 +8305,7 @@ records/<YYYY-MM-DD>/<HH>.late-<unique>.jsonl    one record of that hour, writte
 ci-cache/<owner>/<repo>/<artifact id>/           a fetched CI artifact's records/ tree
 ci-cache/<owner>/<repo>/<artifact id>/artifact.json    when GitHub lets that artifact go
 ci-cache/<owner>/<repo>/listing.json             that repository's artifacts as last listed
+credential/<key>.json                            the token gh holds, as a fingerprint
 owners/<fingerprint>.json                        the account one token belongs to
 ```
 
@@ -8595,6 +8596,69 @@ shaped as `answered` is.
   "statements": ["…"]
 }
 ```
+
+Event kinds added: none.
+
+## Amendment: every `gh` request recorded, by `onevcs` and behind a `gh` shim
+
+```
+onevcs gh [ARGS...]
+onevcs usage shim install --dir DIR
+onevcs usage shim remove --dir DIR
+```
+
+Each request of every `gh` that `onevcs` starts, and of every `gh` found through an installed
+shim, is one record of the amendment above, written to the store of the machine or CI job
+that made it. Recording sends GitHub nothing, and a record that cannot be written is never
+heard of: the call is made, and answered, as it would have been.
+
+```rust
+// onevcs::usage
+pub fn pass_through(arguments: &[OsString]) -> Result<ExitStatus>
+pub fn install_shim(directory: &Path) -> Result<Vec<PathBuf>>   // the files written
+pub fn remove_shim(directory: &Path) -> Result<Vec<PathBuf>>    // the files deleted
+```
+
+**What a request is recorded from.** `gh` is run with `GH_DEBUG=api`, and its debug output is
+read and taken out again: whoever asked is shown what `gh` writes under their own `GH_DEBUG`
+or `DEBUG`, and nothing else `gh` writes, reads or exits with changes. At a terminal `gh` draws
+no progress indicator, because its standard error is a pipe. A process `gh` leaves holding that
+pipe is waited for 200 ms at most.
+
+- A request `gh` answered from its own cache — it sent `X-Gh-Cache-Ttl`, and the answer's
+  `Date` is before it — is `cached`. Requests in flight at once are each `ambiguous`.
+- A request to a host that serves no GitHub API, as the storage a download is redirected to,
+  is not recorded.
+- `rate_limit_kind` is `secondary` where GitHub's message says so, or it sent a `Retry-After`
+  with requests remaining; `primary` where none remain or its message names the rate limit;
+  and null for a 429 that says neither.
+- `credential` is the token of `GH_TOKEN`, else `GITHUB_TOKEN`, else the one `gh auth token`
+  answers, which sends no request. That answer is kept, as a fingerprint, in
+  `credential/<key>.json` under the store's root, `<key>` naming where `gh` keeps its
+  configuration, and asked for again only once `gh`'s `hosts.yml` has been written since. It is
+  null where the caller wrote an `Authorization` header of their own, and for a host other than
+  github.com's.
+
+**Who it is recorded as.** A `gh` `onevcs` started is `tool: onevcs`, its `caller` the program
+`onevcs` runs in, with three labels over the inherited ones: `onevcs.verb`, the command as it is
+typed without options or operands, or the library operation where no command renders it; and
+`onevcs.identity` and `onevcs.branch` where the operation is about one. One behind the shim is
+`tool: onevcs-gh`, its `caller` the parent process, best effort.
+
+**`onevcs gh`** runs the real `gh` with exactly the arguments given, `--help` included, on this
+process's own standard input and output, and exits as it does; signals sent to `onevcs gh` reach
+it. The real one is `ONEVCS_USAGE_REAL_GH`, an absolute path, where that is set, else the first
+`gh` on `PATH` that is no shim. Where there is none it exits `127`, as a shell does.
+
+**The shim** is a `gh`, and on Windows a `gh.cmd` too, that runs `onevcs gh` by the absolute path
+of the `onevcs` that installed it. `install` makes `DIR` where it is not there, replaces a shim
+already in it, and refuses with exit 2, writing nothing, where either name is anything else.
+`remove` deletes the shim alone, and refuses where all that is there is somebody else's `gh`.
+Both print each file they wrote or deleted. `ONEVCS_USAGE_DISABLE=1`, or the real `gh`'s own path,
+goes past it.
+
+`ONEVCS_USAGE_CAPTURED_BY` is `onevcs`'s own, set on every `gh` it records, so that a shim
+between the two records nothing again. Nothing else is to set or read it.
 
 Event kinds added: none.
 

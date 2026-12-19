@@ -241,6 +241,8 @@ pub(crate) struct Addressed<'a> {
     /// the root carries the change below.
     base: String,
     pub(crate) host: Box<dyn RemoteHost>,
+    /// What the requests made while this is held are recorded as being about.
+    _about: crate::usage::Saying,
 }
 
 impl<'a> Addressed<'a> {
@@ -261,6 +263,7 @@ impl<'a> Addressed<'a> {
         // answers: a local identity has no host at all, and a hosted one this build
         // has no implementation for is the seam `Error::NotImplemented` exists for.
         let slug = publish::change_host(&record.identity)?;
+        let about = crate::usage::about(&record.identity, Some(&record.session.branch));
         let host = providers.hosting.for_repo(&slug)?;
         let base = publication_base(token, &record)?;
         Ok(Self {
@@ -268,6 +271,7 @@ impl<'a> Addressed<'a> {
             record,
             base,
             host,
+            _about: about,
         })
     }
 

@@ -279,6 +279,7 @@ pub fn publish(
     token: &SessionToken,
     request: &PublishRequest,
 ) -> Result<Publication> {
+    let _running = crate::usage::running("publish");
     providers.vcs.publish(token, request, providers.hosting)
 }
 
@@ -305,6 +306,7 @@ pub fn publish_with_cancellation(
     request: &PublishRequest,
     cancellation: &dyn PublicationCancellation,
 ) -> Result<Publication> {
+    let _running = crate::usage::running("publish");
     providers
         .vcs
         .publish_with_cancellation(token, request, providers.hosting, cancellation)
@@ -314,11 +316,13 @@ pub fn publish_with_cancellation(
 ///
 /// The library form of `onevcs session close`.
 pub fn close_session(providers: &Providers<'_>, token: &SessionToken) -> Result<Session> {
+    let _running = crate::usage::running("session close");
     providers.vcs.close_session(token)
 }
 
 /// Commit pending sealed work and return the exact tree to screen.
 pub fn prepare_release(providers: &Providers<'_>, token: &SessionToken) -> Result<Candidate> {
+    let _running = crate::usage::running("session prepare-release");
     providers.vcs.prepare_release(token)
 }
 
@@ -329,6 +333,7 @@ pub fn release_session(
     tree: &str,
     message: &ReleaseMessage,
 ) -> Result<Released> {
+    let _running = crate::usage::running("session release");
     providers.vcs.release_session(token, tree, message)
 }
 
@@ -342,6 +347,7 @@ pub fn session_change(
     providers: &Providers<'_>,
     token: &SessionToken,
 ) -> Result<Option<SessionChange>> {
+    let _running = crate::usage::running("change show");
     change::session_change(providers, token)
 }
 
@@ -358,6 +364,7 @@ pub fn describe_change(
     token: &SessionToken,
     description: &ChangeDescription,
 ) -> Result<SessionChange> {
+    let _running = crate::usage::running("change describe");
     change::describe_change(providers, token, description)
 }
 
@@ -368,6 +375,7 @@ pub fn describe_change(
 /// [`DraftReason`] performs, asked for on its own. A change request that is not a
 /// draft is asked for nothing and reported as it stands.
 pub fn ready_change(providers: &Providers<'_>, token: &SessionToken) -> Result<SessionChange> {
+    let _running = crate::usage::running("change ready");
     change::ready_change(providers, token)
 }
 
@@ -418,6 +426,7 @@ pub fn session_holders(repo: &str) -> Result<Vec<SessionHolder>> {
 /// — no host, no change request — so it sits beside [`workspace_capacity`] and
 /// [`pool_maintain`], which are free functions for the same reason.
 pub fn preserve(request: &PreserveRequest) -> Result<Preserved> {
+    let _running = crate::usage::running("preserve");
     preserve::run(&store::load()?, request)
 }
 
@@ -452,6 +461,7 @@ pub fn assemble_stack_base(
     providers: &Providers<'_>,
     request: &StackBaseRequest,
 ) -> Result<StackBase> {
+    let _running = crate::usage::running("stack-base");
     stack_base::assemble(providers, request)
 }
 
@@ -501,6 +511,7 @@ pub fn classify_retirement(
     providers: &Providers<'_>,
     query: &RetirementQuery,
 ) -> Result<Retirement> {
+    let _running = crate::usage::running("classify_retirement");
     retire::classify(providers.hosting, query)
 }
 
@@ -514,6 +525,7 @@ pub fn classify_retirement(
 /// not be deleted answers [`RetireOutcome::Incomplete`], naming it, and a re-run
 /// finishes the job. A pool slot is returned and never removed.
 pub fn retire(providers: &Providers<'_>, request: &RetireRequest) -> Result<Retired> {
+    let _running = crate::usage::running("retire");
     retire::retire_named(providers.hosting, request)
 }
 
@@ -529,6 +541,7 @@ pub fn retire_finished(
     providers: &Providers<'_>,
     pass: &RetirePass,
 ) -> Result<RetirementPassReport> {
+    let _running = crate::usage::running("retire-finished");
     retire::pass(Some(providers.hosting), pass, retire::Trigger::Pass)
 }
 
@@ -634,6 +647,7 @@ pub fn release_latest(repo: &str, target: Option<&TargetName>) -> Result<Release
 /// reference `onevcs status` takes: a change request's URL, a session token, a
 /// branch name, or a commit.
 pub fn release_status(reference: &str, target: Option<&TargetName>) -> Result<ReleaseStatus> {
+    let _running = crate::usage::running("release status");
     release::status(
         &store::load()?,
         reference,
@@ -698,6 +712,7 @@ pub(crate) fn release_status_with(
 /// environment override or a repository shape this crate does not read in process
 /// sends it to git.
 pub fn landing_status(reference: &str, repo: Option<&str>) -> Result<Landed> {
+    let _running = crate::usage::running("landing_status");
     let registry = store::load()?;
     crate::recovery_cache::scope(|| {
         git::memoized(|| Ok(status::landing_of_within(&registry, reference, repo, None)?.landed))
@@ -725,6 +740,7 @@ pub fn landing_status(reference: &str, repo: Option<&str>) -> Result<Landed> {
 /// answer would have been the same refusal: a registry that cannot be read, a
 /// repository nobody registered, or a state root with no location.
 pub fn landing_statuses(references: &[&str], repo: &str) -> Result<Vec<Result<Landed>>> {
+    let _running = crate::usage::running("landing_statuses");
     let registry = store::load()?;
     crate::recovery_cache::scope(|| {
         git::memoized(|| status::landings_within(&registry, references, repo))

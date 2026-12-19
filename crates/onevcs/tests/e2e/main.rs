@@ -483,6 +483,10 @@ mod sweep;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod term_levels;
+// The shim's journeys run on every platform; what needs a POSIX host is in `usage/unix.rs`.
+// `usage/desk.rs` carries the reason for the one program substituted in full.
+// llmlint: ignore[e2e_not_mocked] the substitution is the one noted above.
+mod usage;
 // Unix only: the program it installs as `gh` is POSIX shell. Its own header carries the
 // reason for that one substitution in full.
 #[cfg(unix)]

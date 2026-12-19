@@ -1,11 +1,19 @@
-//! Where a window of GitHub quota went: `onevcs usage report`.
+//! GitHub usage: the requests of every `gh` this crate starts or stands in front of,
+//! recorded as they are made, and where a window of quota went.
+//!
+//! `capture` reads the requests out of what `gh` says under `GH_DEBUG=api`, `requests` makes
+//! a record of each, and `recording` is the two ways that is reached: a `gh` this library
+//! starts, from `gh.rs`, and the pass-through a `shim` puts in front of everybody else's.
+//! Recording sends GitHub nothing, and a call nobody could record is made all the same.
 //!
 //! The report is the `onevcs-usage-report` crate's; this is what it asks of `onevcs`, so
 //! that its requests leave through the one `gh` spawn site and its writes and locks are the
 //! ones every other `onevcs` process takes turns on.
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 
 use onevcs_usage_report::{Host, Response, Unanswered};
 use serde_json::Value;
@@ -18,6 +26,19 @@ use crate::error::{self, Error, Result};
 use crate::gh::{self, Fault, HOST};
 use crate::host_query::RepositorySlug;
 use crate::{home, lock, yaml};
+
+mod capture;
+mod credential;
+mod operation;
+mod processes;
+mod recording;
+mod requests;
+mod shim;
+
+pub(crate) use operation::{about, running, Saying};
+#[cfg(unix)]
+pub(crate) use processes::end_by;
+pub(crate) use recording::Recorder;
 
 /// A question for [`report`].
 pub type ReportRequest = onevcs_usage_report::ReportRequest<RepositorySlug>;
@@ -36,7 +57,39 @@ pub type CiScope = onevcs_usage_report::CiScope<RepositorySlug>;
 /// refuses, or one past that stop, leaves its spend in the remainder and is named in the
 /// report rather than failing it.
 pub fn report(request: &ReportRequest) -> Result<Report> {
+    let _running = running("usage report");
     onevcs_usage_report::report(&Onevcs, request)
+}
+
+/// Runs the real `gh` with `arguments` in this process's place, recording each request it
+/// makes, and answers how it ended.
+///
+/// The library form of `onevcs gh`. `gh` reads this process's standard input and writes to
+/// its standard output itself, and everything it says on standard error is passed on as it
+/// arrives, but for the debug output recording turns on, unless the caller asked for that. A
+/// signal that would end this process is handed to `gh` for as long as it runs.
+///
+/// The real one is `ONEVCS_USAGE_REAL_GH` where that is set, else the first `gh` on `PATH`
+/// that [`install_shim`] did not write.
+pub fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
+    recording::pass_through(arguments)
+}
+
+/// Writes into `directory` a `gh`, and on Windows a `gh.cmd`, that runs [`pass_through`] by
+/// way of this program, and answers the files written.
+///
+/// The library form of `onevcs usage shim install`. It takes effect for whoever finds that
+/// directory on `PATH` before the real one's. A `gh` there that this did not write is refused.
+pub fn install_shim(directory: &Path) -> Result<Vec<PathBuf>> {
+    shim::install(directory)
+}
+
+/// Deletes from `directory` what [`install_shim`] wrote there and nothing else, and answers
+/// the files deleted.
+///
+/// The library form of `onevcs usage shim remove`.
+pub fn remove_shim(directory: &Path) -> Result<Vec<PathBuf>> {
+    shim::remove(directory)
 }
 
 /// This program, as the report asks things of it.
@@ -151,26 +204,10 @@ fn unread(fault: Fault) -> Unanswered {
 /// `gh auth status` would send GitHub a request for each. `None` alone stands for
 /// whichever account `gh` answers with, where that file lists none.
 ///
-/// Where no variable places that file, `gh` keeps it under `AppData` on Windows and the
-/// home directory elsewhere. Both are read: an account listed in the one `gh` does not use
+/// Every place `gh` may keep that file is read: an account listed in one it does not use
 /// costs a `gh auth token` it answers with nothing, and no request.
 fn signed_in_accounts() -> Vec<Option<String>> {
-    let directory = |name: &str| {
-        std::env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    };
-    let placed = directory("GH_CONFIG_DIR")
-        .or_else(|| directory("XDG_CONFIG_HOME").map(|config| config.join("gh")));
-    let places: Vec<PathBuf> = match placed {
-        Some(placed) => vec![placed],
-        None => directory("AppData")
-            .map(|data| data.join("GitHub CLI"))
-            .into_iter()
-            .chain(home::home_directory().map(|home| home.join(".config").join("gh")))
-            .collect(),
-    };
-    let accounts: BTreeSet<String> = places
+    let accounts: BTreeSet<String> = credential::configurations()
         .iter()
         .filter_map(|config| std::fs::read_to_string(config.join("hosts.yml")).ok())
         .filter_map(|text| yaml::from_str::<Value>(&text).ok())

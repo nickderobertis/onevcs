@@ -194,6 +194,7 @@ fn refreshed(hosting: &dyn Hosting, key: &str) -> Result<Refreshed> {
             .unwrap_or_default();
         return Ok(Refreshed::Unconfirmed(recorded));
     };
+    let _about = crate::usage::about(key, None);
     let answered = hosting.for_repo(&slug).and_then(|host| host.visibility());
     if let Some(unanswered) = answered.as_ref().err().and_then(Unanswered::of) {
         return Ok(Refreshed::Unanswered(unanswered));

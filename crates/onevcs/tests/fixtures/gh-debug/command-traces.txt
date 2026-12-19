@@ -1,0 +1,59 @@
+[git remote -v]
+[git config --get-regexp ^remote\..*\.gh-resolved$]
+* Request at {at}
+* Request to https://api.github.com/graphql
+> POST /graphql HTTP/1.1
+> Host: api.github.com
+> Accept: application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview
+> Authorization: token ████████████████████
+> Content-Length: 274
+> Content-Type: application/json; charset=utf-8
+> Graphql-Features: merge_queue
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.96.0
+> X-Github-Api-Version: 2022-11-28
+
+GraphQL query:
+query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pr_number) {number,id}
+    }
+  }
+GraphQL variables: {"owner":"acme","pr_number":807,"repo":"alpha"}
+
+< HTTP/2.0 200 OK
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+< Content-Security-Policy: default-src 'none'
+< Content-Type: application/json; charset=utf-8
+< Date: {date}
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Accepted-Oauth-Scopes: repo
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Edge-Region: iad
+< X-Github-Media-Type: github.v4; param=merge-info-preview.nebula-preview; format=json
+< X-Github-Request-Id: A2A4:25B40B:D73D1B:265D123:6B2687EF
+< X-Oauth-Scopes: gist, read:org, repo, workflow
+< X-Ratelimit-Limit: 5000
+< X-Ratelimit-Remaining: 4950
+< X-Ratelimit-Reset: {reset}
+< X-Ratelimit-Resource: graphql
+< X-Ratelimit-Used: 50
+< X-Xss-Protection: 0
+
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 807,
+        "id": "PR_kwDOTx3GGM8AAAABYJRmLg"
+      }
+    }
+  }
+}
+
+* Request took 181.907802ms

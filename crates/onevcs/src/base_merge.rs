@@ -218,6 +218,7 @@ fn requires_up_to_date(asked: &Merging<'_>) -> Result<Option<bool>> {
         Err(Error::Invalid { .. }) => return Ok(None),
         Err(unhosted) => return Err(unhosted),
     };
+    let _about = crate::usage::about(asked.identity, None);
     asked
         .hosting
         .for_repo(&slug)?
