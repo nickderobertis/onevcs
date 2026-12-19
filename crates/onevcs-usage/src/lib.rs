@@ -58,6 +58,10 @@ pub const SCHEMA_VERSION: u32 = 1;
 /// label of any other shape is passed over. Each tool owns the keys under its own prefix.
 pub const LABELS_ENV: &str = "ONEVCS_USAGE_LABELS";
 
+/// The label naming the run a call was made for: a launcher of runs sets it, and a report
+/// tells a run's calls from its manager session's own by it.
+pub const RUN_ID_LABEL: &str = "onepipeline.run_id";
+
 /// The root of this machine's, or this CI job's, local store, as [`root`] reads it.
 pub const DIR_ENV: &str = "ONEVCS_USAGE_DIR";
 

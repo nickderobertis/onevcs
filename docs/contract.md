@@ -8219,6 +8219,7 @@ no request, and nothing in the `onevcs` crate changes.
 ```rust
 pub const SCHEMA_VERSION: u32 = 1;
 pub const LABELS_ENV: &str = "ONEVCS_USAGE_LABELS";
+pub const RUN_ID_LABEL: &str = "onepipeline.run_id";
 pub const DIR_ENV: &str = "ONEVCS_USAGE_DIR";
 pub const MACHINE_ENV: &str = "ONEVCS_USAGE_MACHINE";
 pub const DISABLE_ENV: &str = "ONEVCS_USAGE_DISABLE";
@@ -8330,7 +8331,8 @@ The report answers from the records of the amendment above, read through
 epoch second or an RFC 3339 time. `SCOPE` is `<owner>/<name>[,...]` or `registered`. `DIM`
 is `machine`, `manager-session`, `ci`, `tool`, `caller`, `kind`, `route`, `repository`,
 `outcome` or `label:<key>`, and `machine,ci,tool,caller,kind` where none is named. It exits
-0 whatever it could not read, naming it; 2 for a question it does not take.
+0 whatever it could not read, naming it; 2 for a question it does not take, or an answer
+standard output would not take.
 
 ```rust
 // onevcs::usage
@@ -8437,9 +8439,10 @@ says when GitHub lets the artifact go. An artifact's name is
 
 **What `--json` prints** is this object, `schema_version` 1. `groups` holds the calls that
 agree on every dimension asked for, `tables` one split per dimension; a row of `ci` has the
-job instance as its value, and a row of `manager-session` also `own` and `runs`. Each
-`owner` is one of the three forms shown, told apart by `kind`, and `primary`, `secondary`
-and `unspecified` are each shaped as `answered` is.
+job instance as its value, and a row of `manager-session` also `own` and `runs`, the calls
+without and with the label `onevcs_usage::RUN_ID_LABEL`. Each `owner` is one of the three
+forms shown, told apart by `kind`, and `primary`, `secondary` and `unspecified` are each
+shaped as `answered` is.
 
 ```json usage-report
 {

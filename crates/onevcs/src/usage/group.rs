@@ -2,15 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use onevcs_usage::{Ci, Kind, Outcome, Record};
+use onevcs_usage::{Ci, Kind, Outcome, Record, RUN_ID_LABEL};
 use serde::Serialize;
 use serde_json::{Map, Value as Json};
 
 use super::window::{self, Spend};
 use super::Dimension;
-
-/// The label a run's calls carry, naming the run.
-const RUN_LABEL: &str = "onepipeline.run_id";
 
 /// One CI job instance: every field of [`Ci`] but the runner's system, together.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -200,7 +197,7 @@ fn table(calls: &[&Record], dimension: &Dimension) -> Table {
 fn session_split(calls: &[&Record]) -> SessionSplit {
     let mut own = Vec::new();
     let mut runs = Vec::new();
-    for (run, calls) in partition(calls, |call| call.labels.get(RUN_LABEL).cloned()) {
+    for (run, calls) in partition(calls, |call| call.labels.get(RUN_ID_LABEL).cloned()) {
         match run {
             None => own = calls,
             Some(run_id) => runs.push(Run {
