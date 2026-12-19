@@ -8,7 +8,8 @@
   ],
   "namedInputs": {
     "recordingSource": [
-      "{projectRoot}/**/*",
+      "{projectRoot}/project.json",
+      "{projectRoot}/**/*.rs",
       "sharedGlobals",
       "{workspaceRoot}/Cargo.toml",
       "{workspaceRoot}/Cargo.lock",
@@ -45,6 +46,8 @@
       ],
       "inputs": [
         "recordingSource",
+        "{projectRoot}/budgets.yaml",
+        "{projectRoot}/usage-budget.mjs",
         {
           "dependentTasksOutputFiles": "target/budget-records/**/*",
           "transitive": false

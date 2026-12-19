@@ -532,11 +532,13 @@ fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_
         "an unchanged tree replays both"
     );
 
-    // The shim's own source is what the workload installs, and no part of a report's fetch.
+    // The shim, and the processes around a `gh` behind it, are what the workload times, and no
+    // part of a report's fetch.
     for (path, fetches) in [
         ("crates/onevcs/src/gh.rs", true),
         ("crates/onevcs/src/usage/recording.rs", true),
         ("crates/onevcs/src/usage/shim.rs", false),
+        ("crates/onevcs/src/usage/processes.rs", false),
         ("crates/onevcs-usage/src/store.rs", true),
     ] {
         assert!(
@@ -552,12 +554,15 @@ fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_
         assert_eq!(counted, expected, "what moved runs again for {path}");
         before = after;
     }
+    // What judges the figures is read by `budgets` alone, so a threshold times nothing again.
     for path in [
         "crates/onevcs/src/release.rs",
         "crates/onevcs/tests/e2e/cli.rs",
+        "crates/onevcs/tests/usage-workload/budgets.yaml",
+        "crates/onevcs/tests/usage-workload/usage-budget.mjs",
     ] {
         checkout.append(path);
-        assert_eq!(ran(), (before.clone(), (5, 4)), "{path} is neither's input");
+        assert_eq!(ran(), (before.clone(), (6, 4)), "{path} is neither's input");
     }
 }
 
