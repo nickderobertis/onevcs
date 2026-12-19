@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 21] = [
+const GATE_PROJECTS: [&str; 22] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -539,7 +539,6 @@ fn the_compaction_journeys_follow_the_store_and_what_writes_it_and_no_other_comm
         ("crates/onevcs-usage/src/store.rs", true),
         ("crates/onevcs-usage-report/src/select.rs", true),
         ("crates/onevcs/tests/e2e/usage_store/held.rs", true),
-        ("crates/onevcs/src/usage/shim.rs", false),
         ("crates/onevcs/src/workspace.rs", false),
         ("crates/onevcs/tests/e2e/cli.rs", false),
         ("crates/onevcs/tests/usage-workload/budgets.yaml", false),

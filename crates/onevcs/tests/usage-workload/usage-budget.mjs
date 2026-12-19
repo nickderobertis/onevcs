@@ -13,6 +13,7 @@ const at = (samples, share) => {
   const above = Math.min(below + 1, sorted.length - 1);
   return sorted[below] + (sorted[above] - sorted[below]) * (rank - below);
 };
+const mb = (bytes) => `${(bytes / 1e6).toFixed(2)} MB`;
 const ms = (value) => `${value.toFixed(2)} ms`;
 
 const figures = {
@@ -39,6 +40,26 @@ const figures = {
         `${ask.account_lookups} account lookups`,
     );
     return [asks.reduce((total, ask) => total + sent(ask), 0), spelled.join("; ")];
+  },
+  "report-exhausted-hour": () => {
+    const { store } = kept("usage-workload");
+    return [
+      store.report_ms / 1000,
+      `process start ${ms(store.start_ms)}, read ${ms(store.read_ms - store.start_ms)}, ` +
+        `aggregate ${ms(store.answered_ms - store.read_ms)}, each by reports of the same window that stop there; ` +
+        `${store.records_read} records read of the window and the hours either side, ` +
+        `the rest of the time finding it; load1 ${store.load1_before} to ${store.load1_after}`,
+    ];
+  },
+  "local-store-size": () => {
+    const { store } = kept("usage-workload");
+    const each = (bytes) => `${(bytes / store.records).toFixed(1)} bytes a record and ${mb(bytes)} a day`;
+    const { plain_bytes: plain, compressed_bytes: compressed } = store;
+    return [
+      (plain * 2 + compressed * 28) / 1e6,
+      `plain ${each(plain)}, compressed ${each(compressed)}; ` +
+        `${store.records} records a day; compressing one took ${ms(store.compacted_ms)}`,
+    ];
   },
 };
 // llmlint: ignore-end[boundary_inputs_validated]

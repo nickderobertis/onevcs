@@ -39,3 +39,38 @@ budgets:
       and 20 CI job instances whose artifacts hold calls of that hour, and one personal
       token this machine recorded and has never looked up. Detail gives each invocation's
       artifact-list, artifact-download and account-lookup requests apart.
+  # Basis: estimate (about 20,000 JSON lines of about 400 bytes parse in well under a second,
+  # and a local read fetches nothing). Measurement source: telemetry. Check runtime: about 40
+  # seconds, most of it synthesizing the day.
+  - id: usage-report-exhausted-hour-latency
+    measure: reported
+    command: [node, usage-budget.mjs, report-exhausted-hour]
+    unit: seconds
+    direction: max
+    threshold: 3
+    description: >-
+      Time to report an exhausted hour: wall time of one `onevcs usage report --window
+      last-exhausted` process reading this machine's local store with no --ci, from spawn to
+      exit. Workload: one machine's store holding one synthesized day of 120,000 records, its
+      peak hour 20,000 records of which 8,000 were made after the core window was exhausted,
+      beside 28 days of compressed raw hours copied from that day. Detail, unbudgeted: the
+      read and aggregate phases and the records read.
+  # Basis: estimate (plain, about 400 bytes a record; compressed, 50 to 70; 264 to 331 MB in
+  # all). Measurement source: telemetry. Check runtime: about 2 seconds beyond the budget
+  # above, which makes the day.
+  - id: usage-local-store-size
+    measure: reported
+    command: [node, usage-budget.mjs, local-store-size]
+    unit: megabytes
+    direction: max
+    threshold: 500
+    description: >-
+      One machine's usage store size at full retention: 2 days of plain raw hours and 28 days
+      of compressed raw hours, the store keeping raw records only, projected from one
+      synthesized day as its plain bytes times 2 plus the bytes `onevcs usage compact`
+      compresses it to times 28. The CI cache is outside the figure. Workload: 120,000
+      records a day on one machine (5,000 an hour on average, 20,000 in the peak hour, 8,000
+      of them refused), kept raw for 30 days with hours 48 or more hours old compressed, and
+      deleted after. Inner measure: compressing 30 days at every check would take many
+      minutes, and each day's hour files are independent, so the size scales with the days
+      kept. Detail, unbudgeted: plain and compressed bytes per record and per day.

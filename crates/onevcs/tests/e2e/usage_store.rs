@@ -4404,10 +4404,9 @@ fn compaction_started_by_hand_and_by_a_recording_process_compresses_each_hour_on
                 working_in(&desk.store()).is_empty()
             });
         } else {
-            assert!(
-                first.wait().expect("it ends").success(),
-                "nor is it waited for"
-            );
+            until("whoever recorded ends, the one it started held yet", || {
+                first.try_wait().expect("its state").is_some()
+            });
             assert_eq!(
                 String::from_utf8_lossy(&second.stdout),
                 "another compaction of this store is running; nothing done\n"
@@ -4418,9 +4417,7 @@ fn compaction_started_by_hand_and_by_a_recording_process_compresses_each_hour_on
         }
         assert!(hour.exists(), "held yet");
         held.let_go();
-        if hand_first {
-            assert!(first.wait().expect("it ends").success());
-        }
+        assert!(first.wait().expect("it ends").success());
         until("the store is compacted", || {
             desk.state()["compacted_at"].is_string() && working_in(&desk.store()).is_empty()
         });
