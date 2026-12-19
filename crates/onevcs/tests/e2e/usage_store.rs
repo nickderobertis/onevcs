@@ -2849,7 +2849,6 @@ fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_i
         &[vec![Artifact::named(7, &held.name, held.created)]],
     );
     desk.json(&asked[..4]);
-    desk.lists("acme/alpha", &[vec![held]]);
     desk.served();
     let entry = desk.store().join("ci-cache/acme/alpha/7");
     let missed = |mut report: std::process::Command, downloads: u64| {
@@ -2876,10 +2875,21 @@ fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_i
     assert_eq!(desk.served(), [""; 0], "gh was never started");
     desk.unset("TMPDIR");
 
-    let because = missed(desk.with_ends_discarded(&asked), 1);
-    assert!(because.contains("cannot read the answer of"), "{because}");
-    assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "it was sent");
+    // GitHub has the request and drops the connection without answering it, whether or not
+    // how `gh` ended can be read.
+    for (report, why) in [
+        (desk.launched(&[], &asked), "the download was refused"),
+        (
+            desk.with_ends_discarded(&asked),
+            "cannot read the answer of",
+        ),
+    ] {
+        let because = missed(report, 1);
+        assert!(because.contains(why), "{because}");
+        assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "{why}");
+    }
 
+    desk.lists("acme/alpha", &[vec![held]]);
     let report = desk.report(&asked[..4]);
     assert_eq!(report["sources"]["ci"]["not_downloaded"], json!([]));
     assert_eq!(

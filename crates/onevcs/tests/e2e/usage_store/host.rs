@@ -419,7 +419,8 @@ pub fn permit(path: &Path, mode: u32) {
 
 /// The program `ONEVCS_GH` names. `gh auth token` answers as `gh` does: the environment's
 /// token where one is set, else the one it holds for the account. `gh api` serves the
-/// response routed for the path, `user` by whose token asks, and logs every request. Two
+/// response routed for the path, `user` by whose token asks. It writes every request down as
+/// it arrives, and drops the connection on one with nothing routed, answering nothing. Two
 /// reports of `Desk::both_at_once` each wait there for the other, so both have found the
 /// same lookup due before either sends it, and GitHub is then slow to answer anything.
 const DOUBLE: &str = r#"#!/bin/sh
