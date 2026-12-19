@@ -83,7 +83,7 @@ rationale; the mechanics live in the files named. -->
   committed lockfiles already pin everything. **`languages/bash`** — the shell
   under `scripts/` and `crates/onevcs/release/` is CI and release wiring, not a deliverable, and its decisions
   are gated by the Rust journeys that drive each script the way its caller does
-  (the `onevcs-scripts-e2e` tier) rather than by bats and kcov. **A curl-pipe installer and a
+  (the `onevcs-scripts-e2e`, `onevcs-graph` and `onevcs-coverage-script` tiers) rather than by bats and kcov. **A curl-pipe installer and a
   composite action** — all three documented install surfaces are registries, so
   nothing constructs a release asset's name and no asset-naming contract can
   drift. **Separate Nx projects for the wheel and the npm package** — both carry

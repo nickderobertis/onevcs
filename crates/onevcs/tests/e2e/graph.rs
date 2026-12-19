@@ -2,7 +2,7 @@
 //! build owes its commit, and when a tier's cached result stands.
 //!
 //! The offline suite runs as Nx projects — `onevcs`, `onevcs-e2e`,
-//! `onevcs-scripts-e2e`, `onevcs-contract`, `onevcs-compat` — each with inputs
+//! `onevcs-scripts-e2e`, `onevcs-graph`, `onevcs-contract`, `onevcs-compat` — each with inputs
 //! naming what its tests read, so a change pays for the tiers it can reach and a
 //! cached tier is replayed only while nothing it reads has moved. Those are claims
 //! about `nx.json`, the `project.json` files, `scripts/nx-affected.sh`,
@@ -26,16 +26,18 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 15] = [
+const GATE_PROJECTS: [&str; 17] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
     "onevcs-compat",
     "onevcs-contract",
+    "onevcs-coverage-script",
     "onevcs-e2e",
     "onevcs-export-bounds",
     "onevcs-export-cancellation",
     "onevcs-export-workload",
+    "onevcs-graph",
     "onevcs-recovery",
     "onevcs-recovery-cost",
     "onevcs-pool-workload",
@@ -130,7 +132,8 @@ impl Checkout {
 
     /// Append one line to a file, in the comment syntax its kind reads as inert. A
     /// JSON file Nx reads takes a comment inside its root object, since none may
-    /// follow it.
+    /// follow it. A path that has left the checkout is made: Nx selects by the path alone,
+    /// and these journeys are not rerun for a source file that moves.
     fn append(&self, relative: &str) {
         use std::io::Write;
 
@@ -149,10 +152,14 @@ impl Checkout {
         } else {
             "# a change\n"
         };
+        let path = self.root.join(relative);
+        std::fs::create_dir_all(path.parent().expect("a file has a parent"))
+            .expect("the copy is writable");
         let mut file = std::fs::OpenOptions::new()
             .append(true)
-            .open(self.root.join(relative))
-            .unwrap_or_else(|e| panic!("{relative} is in the copy: {e}"));
+            .create(true)
+            .open(&path)
+            .unwrap_or_else(|e| panic!("{relative} takes a line: {e}"));
         file.write_all(line.as_bytes())
             .expect("the copy is writable");
     }
@@ -316,8 +323,10 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
             &[
                 "onevcs-check-watch",
                 "onevcs-contract",
+                "onevcs-coverage-script",
                 "onevcs-export-bounds",
                 "onevcs-export-cancellation",
+                "onevcs-graph",
                 "onevcs-recovery",
                 "onevcs-recovery-cost",
                 "onevcs-scripts-e2e",
@@ -331,7 +340,16 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
         ),
         (
             ".github/workflows/ci.yml",
-            &["github-workflows", "onevcs-contract", "onevcs-scripts-e2e"][..],
+            &[
+                "github-workflows",
+                "onevcs-contract",
+                "onevcs-graph",
+                "onevcs-scripts-e2e",
+            ][..],
+        ),
+        (
+            "scripts/nx-affected.sh",
+            &["onevcs-contract", "onevcs-graph", "onevcs-scripts-e2e"][..],
         ),
     ] {
         checkout.branch_changing("change", &[path]);
@@ -496,7 +514,15 @@ fn a_change_under_crates_reaches_the_crate_and_every_tier_that_reads_it() {
         projects_running(&tasks, "test"),
         set(&GATE_PROJECTS)
             .into_iter()
-            .filter(|project| project != "github-workflows" && project != "onevcs-pool-workload")
+            .filter(|project| {
+                ![
+                    "github-workflows",
+                    "onevcs-coverage-script",
+                    "onevcs-graph",
+                    "onevcs-pool-workload",
+                ]
+                .contains(&project.as_str())
+            })
             .collect(),
         "a change to the crate's source selected {tasks:?}"
     );
@@ -566,8 +592,10 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
         set(&[
             "onevcs-check-watch",
             "onevcs-contract",
+            "onevcs-coverage-script",
             "onevcs-export-bounds",
             "onevcs-export-cancellation",
+            "onevcs-graph",
             "onevcs-recovery",
             "onevcs-recovery-cost",
             "onevcs-scripts-e2e",

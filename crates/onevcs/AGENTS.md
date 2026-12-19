@@ -1143,7 +1143,9 @@ follow:
 
 - **A new `e2e` module whose subject is `scripts/`, `npm/` or `.github/` goes in
   `scripts-suites`**, or a change there will not rerun it — `onevcs-e2e`'s inputs do
-  not name those paths. One that reads a new file outside `crates/` adds that path
+  not name those paths. Journeys that run the real Nx or a compiler take an edge of their
+  own instead, as `onevcs-graph` and `onevcs-coverage-script` do: `scripts-suites` reruns
+  for every change under `crates/`. One that reads a new file outside `crates/` adds that path
   to its tier's inputs in `nx.json`.
 - **A new test binary needs a tier.** `unit-tier` takes every binary the others do
   not name, so a new one lands in `onevcs:test` until it is placed; one that needs a
@@ -1152,7 +1154,7 @@ follow:
 - **Coverage is the union, never a tier's own.** Each instrumented tier's `test`
   runs `cargo llvm-cov --no-report` and keeps its profile at
   `target/coverage/<tier>.profdata`, its declared output, so a replayed tier restores
-  it; `onevcs:coverage` depends on all four and reports over their union at 95%
+  it; `onevcs:coverage` depends on all of them and reports over their union at 95%
   (`scripts/coverage.sh`) — the same code and the same tests the one `--workspace`
   run measured before the split. So never add `--fail-under-lines` to one tier. The
   test targets set `parallelism: false`, because two tiers' raw profiles land in one
@@ -1160,11 +1162,12 @@ follow:
 
 No test runs in two tiers: `unit-tier` holds every crate's unit tests, `recorded`,
 `onevcs-testing`'s `journeys` and `onevcs-usage`'s `record`; `onevcs-usage-report`
-`tests/e2e/usage_store.rs`; `onevcs-e2e` the binary's other
-journeys; `onevcs-scripts-e2e` the `e2e` modules about `scripts/`, `npm/`, the
-workflows and the graph; `onevcs-contract` `tests/contract.rs`. Each `test` target's
-inputs in `nx.json` name what its tests read, so a change under `crates/` reaches
-every tier.
+`tests/e2e/usage_store.rs`; `onevcs-graph` `tests/e2e/graph.rs`;
+`onevcs-coverage-script` `tests/e2e/coverage.rs`; `onevcs-e2e` the binary's other
+journeys; `onevcs-scripts-e2e` the `e2e` modules about `scripts/`, `npm/` and the
+workflows; `onevcs-contract` `tests/contract.rs`. Each `test` target's
+inputs, in `nx.json` or its own `project.json`, name what its tests read, so a change
+under `crates/` reaches every tier that reads it.
 
 ## The tier that talks to GitHub
 

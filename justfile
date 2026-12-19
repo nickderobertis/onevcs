@@ -246,9 +246,9 @@ _usage-report-doc:
 # `#[ignore]`, so no journey in either is ever a skipped test.
 #
 # `scripts-suites` are the `e2e` modules whose subject is this repository's own
-# scripts, packaging, workflows and project graph rather than the crate: they read
+# scripts, packaging and workflows rather than the crate: they read
 # `scripts/`, `npm/` and `.github/`, so they are the tier a change there reaches.
-scripts-suites := "test(/^(scripts|packaging|graph|coverage|smoke|state_root|pool_maintenance)::/)"
+scripts-suites := "test(/^(scripts|packaging|smoke|state_root|pool_maintenance)::/)"
 # `onevcs:test` — every crate's unit tests and every test binary not named below
 # (`recorded`, `onevcs-testing`'s `journeys`, `onevcs-usage`'s `record`).
 unit-tier := "not (binary(e2e) | binary(sessionless) | binary(contract) | binary(smoke) | binary(release_pr) | binary(lint_llm_diff) | binary(recovery-workload) | binary(export-workload) | binary(pool-workload))"
@@ -269,8 +269,16 @@ check-watch-tier := "binary(e2e) & test(/^check_executions::two_runs_sharing_che
 # drive the built `onevcs`, so they stay in its `e2e` binary.
 usage-report-tier := "binary(e2e) & test(/^usage_store::/)"
 
+# The project graph's journeys run the real Nx over copies of this checkout, and what they
+# read is its configuration and the scripts that select from it: their own edge.
+graph-tier := "binary(e2e) & test(/^graph::/)"
+
+# The journeys over `scripts/coverage.sh` compile and measure a scratch crate, and read
+# that script and the toolchain pin alone: their own edge.
+coverage-script-tier := "binary(e2e) & test(/^coverage::/)"
+
 # `onevcs-e2e:test` — the binary's remaining journeys.
-e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ")"
+e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
 # `onevcs-scripts-e2e:test` — the journeys over the scripts and packaging.
 scripts-tier := "binary(e2e) & " + scripts-suites
 # `onevcs-contract:test` — the contract tests over workflows, manifests and docs.
@@ -310,6 +318,14 @@ _usage-report-test: (_cover "onevcs-usage-report" usage-report-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _usage-report-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-report-tier)}} {{recovery-no-tests}}
+_graph-test: (_cover "onevcs-graph" graph-tier)
+# The journeys are Unix-only, so on Windows the tier selects nothing.
+_graph-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(graph-tier)}} {{recovery-no-tests}}
+_coverage-script-test: (_cover "onevcs-coverage-script" coverage-script-tier)
+# Coverage is measured on Linux only and so are its journeys: elsewhere the tier selects nothing.
+_coverage-script-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(coverage-script-tier)}} {{coverage-script-no-tests}}
 _recovery-cost-test: (_cover "onevcs-recovery-cost" recovery-cost-tier)
 _recovery-cost-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(recovery-cost-tier)}} {{recovery-no-tests}}
@@ -352,6 +368,9 @@ _export-workload:
 # still fails, because there the journeys exist.
 recovery-no-tests := if os_family() == "windows" { "--no-tests=pass" } else { "--no-tests=fail" }
 
+# The same for the journeys only Linux compiles.
+coverage-script-no-tests := if os() == "linux" { "--no-tests=fail" } else { "--no-tests=pass" }
+
 _recovery-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --example recoverable_latency --release --locked --quiet
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ONEVCS_RECOVERY_BINARY="$PWD/target/release/onevcs" ONEVCS_RECOVERY_LATENCY="$PWD/target/release/examples/recoverable_latency" cargo nextest run -p onevcs --test recovery-workload --locked -E 'binary(recovery-workload)' --status-level fail {{recovery-no-tests}}
@@ -378,7 +397,7 @@ _contract-test-quick: (_quick contract-tier)
 
 # The coverage floor over every instrumented tier's profile, merged into one report.
 _crate-coverage:
-    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-scripts-e2e onevcs-contract onevcs-recovery
+    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
 
 # A build of `onevcs` that actually shipped, reading what this one writes. It is a
 # separate cargo project, and `compat/Cargo.toml` says why: two packages named
@@ -431,7 +450,7 @@ test-one name:
     @name={{quote(name)}}; cargo nextest run --workspace --locked -E "test($name)" --no-fail-fast --status-level fail
 
 # Drives the compiled binary as a subprocess — never an in-process `main()`.
-# The end-to-end binary journeys in isolation, both e2e tiers (also run by
+# The end-to-end binary journeys in isolation: the binary's and the scripts' (also run by
 # `test`/`check`), uninstrumented.
 test-e2e:
     @bash scripts/nx.sh run-many -t test-quick -p onevcs-e2e onevcs-scripts-e2e
