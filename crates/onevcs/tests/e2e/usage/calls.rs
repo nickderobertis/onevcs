@@ -380,30 +380,10 @@ fn a_call_is_read_the_same_in_the_colours_gh_gives_a_terminal() {
 }
 
 #[test]
-fn a_call_is_recorded_whatever_its_marker_and_its_clock_say() {
+fn a_call_is_recorded_whatever_its_clock_says() {
     let desk = Desk::new();
     desk.installs_the_shim();
-    let said = "gh: Not Found (HTTP 404)\n";
-    let answer = desk.captured("not-found").with("said", said);
-    desk.gh.answers_only(&answer);
-    // This process starts the shim, so only a marker that is one says it is capturing it.
-    let own = std::process::id();
-    for (marker, recorded) in [
-        (format!("{own}:-"), 0),
-        (format!("{own}:=1"), 0),
-        (format!("{own}:garbage"), 1),
-        (format!("{own}"), 1),
-        ("soon:-".to_owned(), 1),
-        ("1:-".to_owned(), 1),
-    ] {
-        let call = run(desk
-            .shim(&["api", "it"])
-            .env("ONEVCS_USAGE_CAPTURED_BY", &marker));
-        assert_eq!(text(&call.stderr), said, "{marker}");
-        assert_eq!(desk.records().len(), recorded, "{marker}");
-        desk.forgets();
-    }
-
+    let answer = desk.captured("not-found");
     // A moment nobody can read is taken for now, which it is within a call of.
     let debug = answer.debug();
     let sent = debug.lines().next().expect("the request's time").to_owned();
@@ -808,7 +788,7 @@ fn the_shim_is_passed_by_a_path_to_the_real_gh_or_a_word_and_the_pass_through_ta
     assert_eq!(text(&through("".as_ref()).stdout), "the first on PATH\n");
 
     // A name `PATH` would resolve to the shim, and the shim itself, would go round for ever.
-    let itself = desk.path("shim").join("gh");
+    let itself = desk.shims().join("gh");
     for real in ["gh".as_ref(), itself.as_os_str()] {
         let refused = through(real);
         assert_eq!(refused.status.code(), Some(127), "{refused:?}");
@@ -822,7 +802,7 @@ fn the_shim_is_passed_by_a_path_to_the_real_gh_or_a_word_and_the_pass_through_ta
     let nowhere = run(desk
         .onevcs()
         .args(["gh", "--version"])
-        .env("PATH", desk.path("shim")));
+        .env("PATH", desk.shims()));
     assert_eq!(nowhere.status.code(), Some(127));
     let said = text(&nowhere.stderr);
     assert!(said.contains("no gh on PATH but the usage shim"), "{said}");

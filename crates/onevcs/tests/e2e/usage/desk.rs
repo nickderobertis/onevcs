@@ -234,9 +234,7 @@ pub struct Desk {
 impl Desk {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().expect("a desk");
-        for name in ["shim", "home"] {
-            std::fs::create_dir(dir.path().join(name)).expect("a directory");
-        }
+        std::fs::create_dir(dir.path().join("home")).expect("a directory");
         let now = OffsetDateTime::now_utc() - time::Duration::seconds(5);
         Self {
             gh: StandIn::at(dir.path().join("real")),
@@ -247,6 +245,11 @@ impl Desk {
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
+    }
+
+    /// Where the shim is installed: neither it nor what it is in is there before that.
+    pub fn shims(&self) -> PathBuf {
+        self.path("tools").join("shim")
     }
 
     pub fn captured(&self, name: &str) -> Answer {
@@ -269,7 +272,7 @@ impl Desk {
 
     fn settle(&self, command: &mut Command) {
         let inherited = std::env::var_os("PATH").unwrap_or_default();
-        let path = [self.path("shim"), self.gh.bin()]
+        let path = [self.shims(), self.gh.bin()]
             .into_iter()
             .chain(std::env::split_paths(&inherited));
         command
@@ -301,7 +304,7 @@ impl Desk {
         let installed = self
             .onevcs()
             .args(["usage", "shim", "install", "--dir"])
-            .arg(self.path("shim"))
+            .arg(self.shims())
             .output()
             .expect("the binary runs");
         assert!(installed.status.success(), "{installed:?}");
@@ -310,7 +313,7 @@ impl Desk {
     /// The installed shim, started the way anything that found it on `PATH` starts it.
     pub fn shim(&self, arguments: &[&str]) -> Command {
         let name = if cfg!(windows) { "gh.cmd" } else { "gh" };
-        let mut command = self.command(self.path("shim").join(name));
+        let mut command = self.command(self.shims().join(name));
         command.args(arguments).stdin(Stdio::null());
         command
     }

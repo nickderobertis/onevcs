@@ -7805,13 +7805,37 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
 
 #[test]
 fn the_recording_amendment_s_surface_and_verbs_are_the_crate_s() {
-    use std::ffi::OsString;
-    use std::path::PathBuf;
-    use std::process::ExitStatus;
+    // Each function as the amendments spell it, parameters and answer, and no other.
+    let functions = |text: &str| -> BTreeSet<String> {
+        text.split("\npub fn ")
+            .skip(1)
+            .map(|rest| {
+                let signature = rest.split(['{', '\n']).next().unwrap_or_default();
+                let signature = signature.split("//").next().unwrap_or_default();
+                signature.trim().to_owned()
+            })
+            .collect()
+    };
+    let declared = ["pub struct ReportRequest {", "pub fn pass_through("]
+        .map(|marker| functions(&format!("\n{}", amendment_declaring(marker))));
+    let declared: BTreeSet<String> = declared.into_iter().flatten().collect();
+    assert_eq!(declared.len(), 4, "{declared:?}");
+    assert_eq!(
+        declared,
+        functions(&repo_file("crates/onevcs/src/usage.rs"))
+    );
 
-    let _: fn(&[OsString]) -> onevcs::Result<ExitStatus> = onevcs::usage::pass_through;
-    let _: fn(&Path) -> onevcs::Result<Vec<PathBuf>> = onevcs::usage::install_shim;
-    let _: fn(&Path) -> onevcs::Result<Vec<PathBuf>> = onevcs::usage::remove_shim;
+    let capture = repo_file("crates/onevcs/src/usage/capture.rs");
+    let (_, drain) = capture
+        .split_once("const DRAIN: Duration = Duration::from_millis(")
+        .expect("capture.rs says how long a pipe is waited for");
+    let (drain, _) = drain.split_once(')').expect("a number of milliseconds");
+    let amended = regions().0.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        amended.contains(&format!("pipe is waited for {drain} ms at most.")),
+        "{drain}"
+    );
+
     let usage = usage_in(&regions().0)
         .into_iter()
         .find(|body| body.starts_with("onevcs gh "))

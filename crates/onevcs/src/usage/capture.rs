@@ -48,7 +48,7 @@ pub(crate) enum Setting {
 }
 
 impl Setting {
-    // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] as above: `gh` states this rule nowhere, and `tests/smoke/recording.rs` holds it to the installed one under each of its settings.
+    // llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] as above: `gh` states this rule nowhere, and `tests/smoke/recording.rs` holds it to the installed one under each of its settings.
     /// What `gh` reads from its two variables: `GH_DEBUG` wherever it is set, even to
     /// nothing, and otherwise the four words `DEBUG` is taken for.
     pub fn read(gh_debug: Option<OsString>, debug: Option<OsString>) -> Self {
@@ -67,6 +67,7 @@ impl Setting {
             (None, None) => Self::Off,
         }
     }
+    // llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 }
 
 /// An HTTP status, between 100 and 599.
@@ -574,6 +575,11 @@ impl Reader {
 }
 
 /// How long a `gh` that has ended is given to have its standard error closed.
+///
+/// `tests/contract.rs` holds it to the contract's figure, and no journey times it: on a busy
+/// host starting `onevcs` alone can take longer, so a ceiling near it would fail on nothing
+/// and one well clear of it would prove nothing more. What a journey proves is that this is
+/// what ends the wait: a process left holding the pipe for 30 s does not.
 const DRAIN: Duration = Duration::from_millis(200);
 /// How often a caller that is slow to read what is passed on is looked at again.
 const LOOK: Duration = Duration::from_millis(10);

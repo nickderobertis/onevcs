@@ -48,10 +48,10 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
         run(desk
             .onevcs()
             .args(["usage", "shim", verb, "--dir"])
-            .arg(desk.path("shim")))
+            .arg(desk.shims()))
     };
     let written = || {
-        let mut names: Vec<String> = std::fs::read_dir(desk.path("shim"))
+        let mut names: Vec<String> = std::fs::read_dir(desk.shims())
             .expect("the shim's directory")
             .map(|entry| {
                 entry
@@ -70,6 +70,10 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
         &["gh"]
     };
     assert_eq!(found(), 0);
+    assert!(
+        !desk.path("tools").exists(),
+        "install makes it, and what it is in"
+    );
 
     // Twice, as an upgrade of onevcs is followed by: the second replaces its own.
     for _ in 0..2 {
@@ -78,7 +82,7 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
         let listed: Vec<String> = text(&installed.stdout).lines().map(str::to_owned).collect();
         let expected: Vec<String> = files
             .iter()
-            .map(|name| desk.path("shim").join(name).display().to_string())
+            .map(|name| desk.shims().join(name).display().to_string())
             .collect();
         assert_eq!(listed, expected);
         assert_eq!(written(), files);
@@ -97,14 +101,14 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
     // Where only one of the two is somebody else's, the other goes and theirs stays.
     if cfg!(windows) {
         assert!(shim("install").status.success());
-        std::fs::write(desk.path("shim").join("gh"), "theirs").expect("somebody's gh");
+        std::fs::write(desk.shims().join("gh"), "theirs").expect("somebody's gh");
         let removed = shim("remove");
         assert!(removed.status.success(), "{removed:?}");
         assert_eq!(written(), ["gh"]);
     }
 
     // One somebody else wrote is neither replaced nor deleted, and nothing is left beside it.
-    let theirs = desk.path("shim").join("gh");
+    let theirs = desk.shims().join("gh");
     std::fs::write(&theirs, "#!/bin/sh\nexit 3\n").expect("somebody's gh");
     for verb in ["install", "remove"] {
         let refused = shim(verb);
@@ -221,6 +225,36 @@ fn a_request_names_the_session_it_was_made_from_and_the_labels_it_inherited() {
         .shim(&["api", "rate_limit"])
         .env(onevcs_usage::LABELS_ENV, labels.to_string()));
     assert_eq!(desk.records()[0]["labels"], labels);
+}
+
+#[test]
+fn a_gh_its_starter_already_captures_is_recorded_by_that_one_alone() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let said = "gh: Not Found (HTTP 404)\n";
+    desk.gh
+        .answers("", &desk.captured("not-found").with("said", said));
+    // This process starts the call, so only a marker naming it says the call is captured. By
+    // the shim that is this call's parent, and on Windows, past `gh.cmd`'s `cmd.exe`, the
+    // parent of that.
+    let own = std::process::id();
+    for (marker, recorded) in [
+        (format!("{own}:-"), 0),
+        (format!("{own}:=1"), 0),
+        (format!("{own}:garbage"), 1),
+        (format!("{own}"), 1),
+        ("soon:-".to_owned(), 1),
+        ("1:-".to_owned(), 1),
+    ] {
+        let mut directly = desk.onevcs();
+        directly.args(["gh", "api", "it"]).stdin(Stdio::null());
+        for mut call in [desk.shim(&["api", "it"]), directly] {
+            let call = run(call.env("ONEVCS_USAGE_CAPTURED_BY", &marker));
+            assert_eq!(text(&call.stderr), said, "{marker}");
+            assert_eq!(desk.records().len(), recorded, "{marker}");
+            desk.forgets();
+        }
+    }
 }
 
 /// Windows alone has a status wider than a byte, and one whose low byte is 0 is no success.

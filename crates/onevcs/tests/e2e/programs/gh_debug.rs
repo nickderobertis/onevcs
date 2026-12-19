@@ -163,6 +163,8 @@ fn request(line: &str) -> Option<String> {
 
 /// Whether `gh` shows a line of its debug output under this process's settings: all of it for
 /// `api`, the request times and the commands it runs for any other, and none for neither.
+/// `calls.rs` compares this with what `onevcs` passes on under each setting, so the two cannot
+/// part unseen.
 fn shown(line: &str) -> bool {
     let older = std::env::var("DEBUG").unwrap_or_default();
     let older = ["1", "true", "yes", "api"]

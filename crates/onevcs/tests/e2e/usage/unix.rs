@@ -235,7 +235,7 @@ fn a_shim_no_script_could_name_its_onevcs_in_is_refused() {
     let refused = desk
         .command(&linked)
         .args(["usage", "shim", "install", "--dir"])
-        .arg(desk.path("shim"))
+        .arg(desk.shims())
         .output();
     std::fs::remove_file(&linked).expect("the name is taken back");
     let refused = refused.expect("it runs");
@@ -244,8 +244,7 @@ fn a_shim_no_script_could_name_its_onevcs_in_is_refused() {
         text(&refused.stderr).contains("which is not UTF-8"),
         "{refused:?}"
     );
-    let written = std::fs::read_dir(desk.path("shim")).expect("the directory");
-    assert_eq!(written.count(), 0);
+    assert!(!desk.shims().exists(), "nothing is made, let alone written");
 }
 
 #[test]
@@ -456,7 +455,7 @@ fn what_runs_under_a_recorded_gh_is_recorded_once_and_told_no_debug_output() {
         .captured("rest-query")
         .with("runs", "api repos/acme/alpha/nope");
     desk.gh.answers("some-extension", &extension);
-    let shim = desk.path("shim").join("gh");
+    let shim = desk.shims().join("gh");
     let outer = run(desk
         .shim(&["some-extension"])
         .env("STAND_IN_EXTENSION_RUNS", &shim));

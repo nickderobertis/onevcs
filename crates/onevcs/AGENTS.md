@@ -1879,7 +1879,7 @@ Six things are easy to undo.
   tells a cached one apart.
 - **Only what can open a debug block is held back** (`Reader::may_open_debug_output`). A prompt
   has no newline, and its reader is waiting.
-- **The wait for a pipe to close is 200 ms, and a slow reader is not that.** A caller still
+- **The wait for a pipe to close is short (`capture::DRAIN`), and a slow reader is not that.** A caller still
   reading what `gh` said is waited for; a process `gh` left behind is not.
 - **A capture is its starter's, by pid** (`Handover`). Everything under `gh` inherits the
   marker, and a `gh` an extension runs is a call of its own, told no debug output.
