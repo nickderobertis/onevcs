@@ -21,6 +21,7 @@ use time::OffsetDateTime;
 
 use super::reading::{agree, shape};
 use crate::support::onevcs;
+use crate::usage::desk::Answer;
 
 pub const HOUR: i64 = 3600;
 /// What this machine is called in every record and report.
@@ -422,7 +423,9 @@ pub fn permit(path: &Path, mode: u32) {
 /// response routed for the path, `user` by whose token asks. It writes every request down as
 /// it arrives, and drops the connection on one with nothing routed, answering nothing. Two
 /// reports of `Desk::both_at_once` each wait there for the other, so both have found the
-/// same lookup due before either sends it, and GitHub is then slow to answer anything.
+/// same lookup due before either sends it, and GitHub is then slow to answer anything. On a
+/// desk of [`Desk::shows_its_requests`] it prints what real `gh` does under `GH_DEBUG=api`,
+/// a refusal's status in place of the one captured.
 const DOUBLE: &str = r#"#!/bin/sh
 dir="$(dirname "$0")/.."
 if [ "$1" = auth ]; then
@@ -445,6 +448,18 @@ if [ "$last" = user ]; then
 else
   answer="$dir/responses/$(printf '%s' "$last" | tr '/?&=' '____')"
 fi
+case "$GH_DEBUG" in
+  *api*)
+    case "$last" in */zip) shown=download ;; *) shown=rest-query ;; esac
+    status=200
+    if [ -f "$answer.refusal" ]; then
+      shown=rest-query status="$(sed 's/.*HTTP \([0-9]*\).*/\1/' "$answer.refusal")"
+    fi
+    path="$(printf '%s' "$last" | sed 's/[&|]/\\&/g')"
+    [ ! -f "$dir/debug/$shown" ] \
+      || sed "s|{path}|/$path|; s|^< HTTP/2.0 200 OK|< HTTP/2.0 $status .|" "$dir/debug/$shown" >&2
+    ;;
+esac
 [ -d "$dir/meet" ] && sleep 1
 if [ ! -f "$answer" ]; then
   echo "error connecting to api.github.com" >&2
@@ -704,6 +719,36 @@ impl Desk {
         std::fs::write(&wrapper, script).expect("a wrapper");
         permit(&wrapper, 0o755);
         self.set("ONEVCS_GH", &wrapper.display().to_string());
+    }
+
+    /// `gh` shows its requests under `GH_DEBUG=api`, in the lines real `gh` printed of a
+    /// listing and of a download.
+    pub fn shows_its_requests(&self) {
+        let debug = self.path().join("debug");
+        std::fs::create_dir(&debug).expect("a directory");
+        for (name, path) in [
+            (
+                "rest-query",
+                "/repos/acme/alpha/pulls?state=closed&per_page=1&head=acme:nope",
+            ),
+            (
+                "download",
+                "/repos/acme/alpha/actions/artifacts/17287432466/zip",
+            ),
+        ] {
+            let shown = Answer::captured(name, OffsetDateTime::now_utc()).debug();
+            assert!(shown.contains(path), "{name} asks for {path}");
+            std::fs::write(debug.join(name), shown.replace(path, "{path}")).expect("its lines");
+        }
+    }
+
+    /// Every record this machine's store holds, in the order they were written.
+    pub fn records(&self) -> Vec<Record> {
+        let epoch = OffsetDateTime::UNIX_EPOCH;
+        let ever = epoch + time::Duration::days(365 * 200);
+        onevcs_usage::read(&self.store(), epoch, ever)
+            .collect::<Result<_, _>>()
+            .expect("every record reads")
     }
 
     /// Every request GitHub has served since the last time this was asked.

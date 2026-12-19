@@ -70,6 +70,7 @@ pub struct ReleaseChange {
 /// The library form of `onevcs release holdup`. An identity whose matching rule gives no
 /// `release_change` answers `declared: false` without asking the host anything.
 pub fn release_holdup(repo: &str) -> Result<ReleaseHoldup> {
+    let _running = crate::usage::running("release holdup");
     let registry = store::load()?;
     let (identity, glob) = release::release_change_head(&registry, repo)?;
     let Some(glob) = glob else {
@@ -81,6 +82,7 @@ pub fn release_holdup(repo: &str) -> Result<ReleaseHoldup> {
         });
     };
     let slug = publish::change_host(&identity)?;
+    let _about = crate::usage::about(&identity, None);
     let (changes, cost) = read(&slug, &glob)?;
     Ok(ReleaseHoldup {
         identity,

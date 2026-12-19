@@ -236,6 +236,7 @@ pub fn review_comments(
     change: &ChangeRef,
     since: Option<&ReadMarker>,
 ) -> Result<ReviewRead> {
+    let _running = crate::usage::running("change comments");
     let addressed = Addressed::of(providers, change)?;
     let read = addressed.host.review_comments(&addressed.id, since)?;
     addressed.record(EventKind::ReviewCommentsRead, read_payload(&read));
@@ -302,6 +303,7 @@ fn record_on_change_stream(
 /// its post, so a call that finds the keyed reply already there posts nothing and
 /// answers it with `existing: true`. Records one `review-reply-posted` event.
 pub fn reply_to_comment(providers: &Providers<'_>, request: &ReplyRequest) -> Result<PostedReply> {
+    let _running = crate::usage::running("change reply");
     if request.body.trim().is_empty() {
         return Err(invalid(
             "a reply needs a body, and this one is empty: say what the reply answers with",
@@ -533,6 +535,8 @@ pub(crate) struct Addressed {
     identity: String,
     /// The stream its events go on: the session's own, or the change request's.
     stream: StreamOf,
+    /// What the requests made while this is held are recorded as being about.
+    _about: crate::usage::Saying,
 }
 
 enum StreamOf {
@@ -554,6 +558,10 @@ impl Addressed {
                         token: token.0.clone(),
                         identity: session.record.identity.clone(),
                     },
+                    _about: crate::usage::about(
+                        &session.record.identity,
+                        Some(&session.record.session.branch),
+                    ),
                     host: session.host,
                 })
             }
@@ -561,6 +569,7 @@ impl Addressed {
                 let parsed = ChangeUrl::parse(url)?;
                 let slug = publish::change_host(&parsed.identity)?;
                 Ok(Self {
+                    _about: crate::usage::about(&parsed.identity, None),
                     host: providers.hosting.for_repo(&slug)?,
                     id: ChangeId(parsed.number.clone()),
                     change_url: parsed.canonical(),

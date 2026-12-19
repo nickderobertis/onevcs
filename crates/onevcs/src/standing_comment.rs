@@ -84,6 +84,7 @@ pub fn read_standing_comment(
     change: &ChangeRef,
     key: &str,
 ) -> Result<Option<StandingComment>> {
+    let _running = crate::usage::running("change comment show");
     validate_key(key)?;
     let addressed = crate::review::Addressed::of(providers, change)?;
     addressed.host.read_standing_comment(&addressed.id, key)
@@ -96,6 +97,7 @@ pub fn upsert_standing_comment(
     providers: &Providers<'_>,
     request: &StandingCommentRequest,
 ) -> Result<StandingCommentOutcome> {
+    let _running = crate::usage::running("change comment upsert");
     validate_key(&request.key)?;
     if request.body.trim().is_empty() {
         return Err(invalid("standing comment body must not be empty"));

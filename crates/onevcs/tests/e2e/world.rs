@@ -298,15 +298,8 @@ impl World {
     /// on every turn — whether the process it is waiting on is still running, say,
     /// which is the difference between a timeout that names a cause and one that
     /// reports a minute of nothing having happened.
-    pub fn until(what: &str, mut condition: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        while !condition() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out after 60s waiting until {what}"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+    pub fn until(what: &str, condition: impl FnMut() -> bool) {
+        crate::support::until(what, condition);
     }
 
     /// Hold one of this world's advisory locks exclusively, exactly as a second

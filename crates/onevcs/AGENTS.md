@@ -997,8 +997,9 @@ probe is held through the lease API retirement, a slot's return and reclamation 
 and the read and the close beside it are the real ones —
 `Stream` is private and no kind nests an object in its payload, so no verb can be
 driven into writing one. Healing a torn record sits beside it on the same call, and
-`lifecycle.rs` also drives that through `session close`. A stopped push's wait for its
-process group (`git.rs`'s `reaping`) is one more: macOS answers `EPERM` for a killed
+`lifecycle.rs` also drives that through `session close`. Labels said of one repository
+inside another (`usage/operation.rs`) are there because no verb nests two today. A stopped
+push's wait for its process group (`git.rs`'s `reaping`) is one more: macOS answers `EPERM` for a killed
 group whose members are not yet reaped, and Linux has no spelling of that answer, so
 the test answers for a real unreaped group as macOS does; the unreaped-member journey
 in `publication_watch.rs` drives the bound through a publication on either. Reading
@@ -1164,6 +1165,9 @@ No test runs in two tiers: the filtersets in the `justfile` are the only allocat
 `e2e-tier` names every tier split out of it, so a new split is excluded there too. Each
 `test` target's inputs, in `nx.json` or its own `project.json`, name what its tests read,
 so a change under `crates/` reaches every tier that reads it.
+A list of sources is measured rather than guessed: what `llvm-cov export -summary-only` shows
+covered in a tier's `target/coverage/<tier>.profdata` is what its journeys ran. One journey
+that runs much more than its neighbours belongs to another tier.
 
 ## The tier that talks to GitHub
 
@@ -1863,6 +1867,31 @@ to undo.
 `src/usage.rs` implements `onevcs_usage_report::Host` and decides nothing: its requests go
 through the one `gh` spawn site and its locks are this crate's. How a report is decided is
 `crates/onevcs-usage-report/AGENTS.md`'s.
+
+## Recording a `gh` changes nothing its caller sees
+
+`src/usage/` records each request of every `gh` this crate starts (`gh::start`) or stands in
+front of (`onevcs gh`, behind the shim); the amendment in `docs/contract.md` is the surface.
+Six things are easy to undo.
+
+- **`gh`'s debug output is its private format.** `tests/fixtures/gh-debug/` is what real `gh`
+  printed, with its README saying how each was captured; a new shape is captured, not imagined.
+  `gh` writes no `HTTP/1.1` on a request that followed a redirect, and no rate-limit header on
+  a 404.
+- **Nothing in a burst says whose a line is.** Each goes to the first request still lacking one
+  like it, and `X-Gh-Cache-Ttl` is taken as said of all of them: the answer's `Date` is what
+  tells a cached one apart. `gh api --cache` sends no such header, so the pass-through reads
+  that off its arguments.
+- **Only what can open a debug block is held back** (`Reader::may_open_debug_output`). A prompt
+  has no newline, and its reader is waiting.
+- **The wait for a pipe to close is short (`capture::DRAIN`), and a slow reader is not that.** A caller still
+  reading what `gh` said is waited for; a process `gh` left behind is not.
+- **A capture is its starter's, by pid** (`Handover`). Everything under `gh` inherits the
+  marker, and a `gh` an extension runs is a call of its own, told no debug output.
+- **A label is said where it is known**: `usage::running` at each library operation that can
+  reach the host, `usage::about` beside each `for_repo`, or where the branch is known for one
+  that is handed only a commit (`base_merge`). A new one of either says its own, or its calls
+  are recorded under nothing; `tests/e2e/request_labels.rs` holds each to its records.
 
 ## Everything durable lives under one state root
 

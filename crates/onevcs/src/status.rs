@@ -2001,6 +2001,7 @@ fn ask_the_host(identity: &str, branch: &str, base: &str, hosting: &dyn Hosting)
             gh::HOST
         ));
     };
+    let _about = crate::usage::about(identity, Some(branch));
     let host = match hosting.for_repo(&slug) {
         Ok(host) => host,
         Err(error) => return unasked(error.to_string()),
@@ -5032,6 +5033,7 @@ fn attest(registry: &Registry, url: &str, hosting: &dyn Hosting) -> Result<(Work
     };
     let base = git::default_branch(&resolution.publication, "origin")?;
     let asked = ChangeId(parsed.number.clone());
+    let _about = crate::usage::about(&resolution.key, None);
     let host = hosting
         .for_repo(&slug)
         .map_err(|error| refuse(format!("its host could not say where it stands: {error}")))?;

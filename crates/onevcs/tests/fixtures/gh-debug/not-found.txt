@@ -1,0 +1,35 @@
+* Request at {at}
+* Request to https://api.github.com/repos/acme/alpha/nope
+> GET /repos/acme/alpha/nope HTTP/1.1
+> Host: api.github.com
+> Accept: */*
+> Authorization: token ████████████████████
+> Content-Type: application/json; charset=utf-8
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.96.0
+> X-Github-Api-Version: 2022-11-28
+
+< HTTP/2.0 404 Not Found
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, X-GitHub-Edge-Region, Deprecation, Sunset
+< Content-Security-Policy: default-src 'none'
+< Content-Type: application/json; charset=utf-8
+< Date: {date}
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Edge-Region: iad
+< X-Github-Media-Type: github.v3; format=json
+< X-Github-Request-Id: A27A:3D80DB:E68A9F:2925BB6:6B2687ED
+< X-Xss-Protection: 0
+
+{
+  "message": "Not Found",
+  "documentation_url": "https://docs.github.com/rest",
+  "status": "404"
+}
+
+* Request took 18.829382ms

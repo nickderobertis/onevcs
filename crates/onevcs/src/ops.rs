@@ -210,6 +210,7 @@ pub fn publish_branch_in_operation(
     request: &BranchPublishRequest,
     operation: &OperationHandle,
 ) -> Result<PublishOutcome> {
+    let _running = crate::usage::running("publish-branch");
     let registry = store::load()?;
     let resolution = store::resolve_path(&registry, &request.repo)?;
     let expected = DirectOperation::PublishBranch {
@@ -239,6 +240,7 @@ pub fn recover_in_operation(
     request: &RecoverRequest,
     operation: &OperationHandle,
 ) -> Result<PublishOutcome> {
+    let _running = crate::usage::running("recover");
     let registry = store::load()?;
     let resolution = store::resolve_path(&registry, &request.repo)?;
     let expected = DirectOperation::Recover {
@@ -266,6 +268,7 @@ pub fn integrate_in_operation(
     request: &IntegrateRequest,
     operation: &OperationHandle,
 ) -> Result<Integration> {
+    let _running = crate::usage::running("integrate");
     let registry = store::load()?;
     let resolution = store::resolve_here(&registry)?;
     let token = format!("integrate-{}", policy::branch_slug(&resolution.alias));
@@ -374,6 +377,7 @@ pub struct Registration {
 /// The library form of `onevcs register`. `origin` is the URL to resolve the
 /// identity from where the checkout's own remote is not the one to use.
 pub fn register_checkout(path: &Path, origin: Option<&Url>) -> Result<Registration> {
+    let _running = crate::usage::running("register");
     let origin = origin.map(Url::to_string);
     let resolution = store::register(path, origin.as_deref())?;
     // Whether it is public is recorded as it is registered, so a public repository
@@ -489,6 +493,7 @@ pub fn repositories(
     providers: &Providers<'_>,
     audit: GateAudit,
 ) -> Result<Vec<RegisteredRepository>> {
+    let _running = crate::usage::running("repos");
     let registry = store::load()?;
     let mut listed = listing(&registry);
     if audit == GateAudit::Skipped {
@@ -591,6 +596,7 @@ fn required_checks(key: &str, checkout: &Path, providers: &Providers<'_>) -> Req
     let Some(slug) = crate::gh::slug(key) else {
         return RequiredChecksAnswer::NotHosted;
     };
+    let _about = crate::usage::about(key, None);
     let asked = git::default_branch(checkout, "origin").and_then(|base| {
         providers
             .hosting
@@ -630,6 +636,7 @@ pub struct ResolvedRepository {
 /// The library form of `onevcs resolve`. It asks the repository side through the
 /// seam, so a supplied [`crate::Vcs`] answers it as readily as this build's git.
 pub fn resolve_repository(providers: &Providers<'_>, repo: &str) -> Result<ResolvedRepository> {
+    let _running = crate::usage::running("resolve");
     let registry = store::load()?;
     let resolution = store::resolve(&registry, repo)?;
     // Through the trait, which is the seam a second implementation replaces.
@@ -674,6 +681,7 @@ pub fn publish_branch(
     providers: &Providers<'_>,
     request: &BranchPublishRequest,
 ) -> Result<PublishOutcome> {
+    let _running = crate::usage::running("publish-branch");
     let registry = store::load()?;
     let token = crate::status::keyed::Verb::PublishBranch.stream(&request.branch);
     let mut stream = branch_keyed(&registry, &request.repo, &token)?;
@@ -726,6 +734,7 @@ pub struct RecoverRequest {
 /// marker and writes the attestation that clears it, so a branch with none is
 /// refused naming [`publish_branch`].
 pub fn recover(providers: &Providers<'_>, request: &RecoverRequest) -> Result<PublishOutcome> {
+    let _running = crate::usage::running("recover");
     let registry = store::load()?;
     let token = crate::status::keyed::Verb::Recover.stream(&request.branch);
     let mut stream = branch_keyed(&registry, &request.repo, &token)?;
@@ -760,6 +769,7 @@ pub struct ImportRequest {
 /// destination has checked out is refused rather than written, and a
 /// non-fast-forward is refused naming the commits that would go.
 pub fn import_branch(request: &ImportRequest) -> Result<Imported> {
+    let _running = crate::usage::running("import");
     let registry = store::load()?;
     crate::import::run(
         &registry,
@@ -798,6 +808,7 @@ pub struct IntegrateRequest {
 /// candidates out of one publication checkout, and it is refused for an identity
 /// whose rules do not publish `local-direct`.
 pub fn integrate(request: &IntegrateRequest) -> Result<Integration> {
+    let _running = crate::usage::running("integrate");
     let registry = store::load()?;
     let resolution = store::resolve_here(&registry)?;
     let token = format!("integrate-{}", policy::branch_slug(&resolution.alias));
@@ -841,6 +852,7 @@ impl Synced {
 /// checked out is refused, because a sync only ever fast-forwards the branch a
 /// checkout is already on.
 pub fn sync(branch: Option<&str>) -> Result<Synced> {
+    let _running = crate::usage::running("sync");
     let registry = store::load()?;
     let resolution = store::resolve_here(&registry)?;
     let checkout = &resolution.publication;
@@ -894,6 +906,7 @@ pub enum Sweeping {
 /// somebody else owns is an expected outcome of a shared state root rather than a
 /// failure — so an `Err` here means the sweep could not run at all.
 pub fn sweep(sweeping: Sweeping, min_age: Duration) -> Result<SweepReport> {
+    let _running = crate::usage::running("sweep");
     crate::sweep::run(sweeping == Sweeping::Rehearse, min_age)
 }
 
@@ -937,6 +950,7 @@ impl StatusReport {
 /// [`crate::landing_status`]: that is the decision on its own, over every repository
 /// and with no host asked.
 pub fn work_status(providers: &Providers<'_>, reference: &str) -> Result<StatusReport> {
+    let _running = crate::usage::running("status");
     let registry = store::load()?;
     Ok(StatusReport(status::run(
         &registry,
@@ -1068,6 +1082,7 @@ pub enum TrailerPrefixSource {
 /// The library form of `onevcs rules check`, and the question asked *before* a
 /// publication rather than deduced from one afterwards.
 pub fn rules_check(repo: &str) -> Result<RulesCheck> {
+    let _running = crate::usage::running("rules check");
     let registry = store::load()?;
     let resolution = store::resolve(&registry, repo)?;
     let (file, source) = policy::load(&registry)?;

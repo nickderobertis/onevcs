@@ -4,6 +4,7 @@
 //! each command then does is `app.rs`'s, reached through `crate::run`; a seam with
 //! no body behind it answers exit code 70 from there, never from here.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -129,12 +130,118 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
-    /// Ask where this machine's GitHub quota went.
+    /// Run the real `gh` with these arguments, recording each GitHub request it makes.
+    ///
+    /// What `gh` reads, writes and exits with is untouched. `onevcs usage shim install` puts
+    /// this in front of every `gh` found on `PATH`.
+    Gh(GhArgs),
+    /// Ask where this machine's GitHub quota went, and record every `gh`'s part in it.
     Usage {
-        /// Which usage question.
+        /// What to do about usage.
         #[command(subcommand)]
         command: UsageCommand,
     },
+}
+
+impl Command {
+    /// The command as it is typed, options and operands left out: what a request it makes is
+    /// recorded under.
+    pub(crate) fn verb(&self) -> &'static str {
+        match self {
+            Command::Register(_) => "register",
+            Command::Repos(_) => "repos",
+            Command::Resolve(_) => "resolve",
+            Command::Session { command } => match command {
+                SessionCommand::Open(_) => "session open",
+                SessionCommand::Adopt(_) => "session adopt",
+                SessionCommand::Close(_) => "session close",
+                SessionCommand::PrepareRelease(_) => "session prepare-release",
+                SessionCommand::Release(_) => "session release",
+                SessionCommand::Holders(_) => "session holders",
+            },
+            Command::Publish(_) => "publish",
+            Command::PublishBranch(_) => "publish-branch",
+            Command::Change { command } => match command {
+                ChangeCommand::Show(_) => "change show",
+                ChangeCommand::Describe(_) => "change describe",
+                ChangeCommand::Ready(_) => "change ready",
+                ChangeCommand::Comments(_) => "change comments",
+                ChangeCommand::Comment { command } => match command {
+                    StandingCommentCommand::Upsert(_) => "change comment upsert",
+                    StandingCommentCommand::Show(_) => "change comment show",
+                },
+                ChangeCommand::Reply(_) => "change reply",
+                ChangeCommand::Standings(_) => "change standings",
+                ChangeCommand::FollowChecks(_) => "change follow-checks",
+                ChangeCommand::Retarget(_) => "change retarget",
+                ChangeCommand::Reopen(_) => "change reopen",
+                ChangeCommand::Close(_) => "change close",
+            },
+            Command::Preserve(_) => "preserve",
+            Command::StackBase(_) => "stack-base",
+            Command::Recover(_) => "recover",
+            Command::Recoverable(_) => "recoverable",
+            Command::Status(_) => "status",
+            Command::Import(_) => "import",
+            Command::Integrate(_) => "integrate",
+            Command::Sync(_) => "sync",
+            Command::Sweep(_) => "sweep",
+            Command::Events(_) => "events",
+            Command::Artifact { command } => match command {
+                ArtifactCommand::Cat(_) => "artifact cat",
+            },
+            Command::Rules { command } => match command {
+                RulesCommand::Check(_) => "rules check",
+                RulesCommand::Apply(_) => "rules apply",
+            },
+            Command::Release { command } => match command {
+                ReleaseCommand::Targets(_) => "release targets",
+                ReleaseCommand::Discover(_) => "release discover",
+                ReleaseCommand::Latest(_) => "release latest",
+                ReleaseCommand::Status(_) => "release status",
+                ReleaseCommand::Acknowledge(_) => "release acknowledge",
+                ReleaseCommand::Declaration(_) => "release declaration",
+                ReleaseCommand::Holdup(_) => "release holdup",
+                ReleaseCommand::CheckAdoption(_) => "release check-adoption",
+            },
+            Command::Pool { command } => match command {
+                PoolCommand::Status(_) => "pool status",
+                PoolCommand::Declaration { .. } => "pool declaration",
+                PoolCommand::Prune(_) => "pool prune",
+                PoolCommand::Maintain(_) => "pool maintain",
+            },
+            Command::Retire(_) => "retire",
+            Command::Reclaim(_) => "reclaim",
+            Command::RetireFinished(_) => "retire-finished",
+            Command::Supersede(_) => "supersede",
+            Command::Boundary { command } => match command {
+                BoundaryCommand::Inspect(_) => "boundary inspect",
+                BoundaryCommand::Check(_) => "boundary check",
+                BoundaryCommand::Sanitize(_) => "boundary sanitize",
+                BoundaryCommand::Terms(_) => "boundary terms",
+                BoundaryCommand::Schema(_) => "boundary schema",
+            },
+            Command::Export(_) => "export",
+            Command::Host { command } => match command {
+                HostCommand::ReleaseChanges(_) => "host release-changes",
+                HostCommand::ChangeChecks(_) => "host change-checks",
+                HostCommand::CommitRuns(_) => "host commit-runs",
+                HostCommand::RunJobs(_) => "host run-jobs",
+                HostCommand::Runs(_) => "host runs",
+                HostCommand::RunArtifacts(_) => "host run-artifacts",
+                HostCommand::Artifact(_) => "host artifact",
+                HostCommand::Schema(_) => "host schema",
+            },
+            Command::Gh(_) => "gh",
+            Command::Usage { command } => match command {
+                UsageCommand::Report(_) => "usage report",
+                UsageCommand::Shim { command } => match command {
+                    ShimCommand::Install(_) => "usage shim install",
+                    ShimCommand::Remove(_) => "usage shim remove",
+                },
+            },
+        }
+    }
 }
 
 /// The `onevcs usage` subcommands.
@@ -147,6 +254,44 @@ pub enum UsageCommand {
     /// personal token belongs to, at most three times ever per token, and with `--ci` for
     /// the CI jobs' records that window needs: 60 requests at most.
     Report(UsageReportArgs),
+    /// Put a `gh` in front of the real one that records each request it makes.
+    Shim {
+        /// Whether to put it there or take it away.
+        #[command(subcommand)]
+        command: ShimCommand,
+    },
+}
+
+/// The `onevcs usage shim` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum ShimCommand {
+    /// Write the shim into a directory: `gh`, and on Windows `gh.cmd`. A `gh` there that this
+    /// did not write is refused.
+    Install(ShimArgs),
+    /// Delete the shim from a directory, and nothing else.
+    Remove(ShimArgs),
+}
+
+/// Arguments for `onevcs usage shim install` and `onevcs usage shim remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct ShimArgs {
+    /// The directory, which has to come before the real `gh`'s on `PATH`.
+    #[arg(long, value_name = "DIR")]
+    pub dir: PathBuf,
+}
+
+/// Arguments for `onevcs gh`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+#[command(disable_help_flag = true)]
+pub struct GhArgs {
+    /// What `gh` is run with, `--help` included.
+    // llmlint: ignore[invalid_states_unrepresentable] every argument is gh's own to take or refuse, so any there can be is a valid one here.
+    #[arg(
+        value_name = "ARGS",
+        trailing_var_arg = true,
+        allow_hyphen_values = true
+    )]
+    pub arguments: Vec<OsString>,
 }
 
 /// Arguments for `onevcs usage report`.

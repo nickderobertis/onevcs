@@ -1,0 +1,80 @@
+{
+  "name": "onevcs-usage-recording",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "recordingSource": [
+      "{projectRoot}/project.json",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/answer.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/group.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/host.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/lib.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/owner.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/render.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/requests.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/select.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/window.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/main.rs",
+      "{workspaceRoot}/crates/onevcs/src/app.rs",
+      "{workspaceRoot}/crates/onevcs/src/cli.rs",
+      "{workspaceRoot}/crates/onevcs/src/lib.rs",
+      "{workspaceRoot}/crates/onevcs/src/error.rs",
+      "{workspaceRoot}/crates/onevcs/src/git.rs",
+      "{workspaceRoot}/crates/onevcs/src/home.rs",
+      "{workspaceRoot}/crates/onevcs/src/host_query.rs",
+      "{workspaceRoot}/crates/onevcs/src/ids.rs",
+      "{workspaceRoot}/crates/onevcs/src/lock.rs",
+      "{workspaceRoot}/crates/onevcs/src/providers.rs",
+      "{workspaceRoot}/crates/onevcs/src/publish.rs",
+      "{workspaceRoot}/crates/onevcs/src/remote_calls.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/calls.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/desk.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/header_forms.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/unix.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/*.txt",
+      "{workspaceRoot}/scripts/coverage.sh"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _usage-recording-test",
+      "inputs": [
+        "recordingSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-usage-recording.profdata"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-recording-test-quick",
+      "inputs": [
+        "recordingSource"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

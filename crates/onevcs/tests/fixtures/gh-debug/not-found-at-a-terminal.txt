@@ -1,0 +1,35 @@
+]11;?\[6n* Request at {at}
+* Request to [34mhttps://api.github.com/repos/acme/alpha/nope[0m
+> [34;1mGET[0m [33m/repos/acme/alpha/nope[0m [34mHTTP/1.1[0m
+> [34;1mHost[0m[31m:[0m [33mapi.github.com[0m
+> [34;1mAccept[0m[31m:[0m [33m*/*[0m
+> [34;1mAuthorization[0m[31m:[0m [33mtoken ████████████████████[0m
+> [34;1mContent-Type[0m[31m:[0m [33mapplication/json; charset=utf-8[0m
+> [34;1mTime-Zone[0m[31m:[0m [33mEtc/UTC[0m
+> [34;1mUser-Agent[0m[31m:[0m [33mGitHub CLI 2.96.0[0m
+> [34;1mX-Github-Api-Version[0m[31m:[0m [33m2022-11-28[0m
+
+< [34;1mHTTP/2.0[0m [31m404 Not Found[0m
+< [34;1mAccess-Control-Allow-Origin[0m[31m:[0m [33m*[0m
+< [34;1mAccess-Control-Expose-Headers[0m[31m:[0m [33mETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, X-GitHub-Edge-Region, Deprecation, Sunset[0m
+< [34;1mContent-Security-Policy[0m[31m:[0m [33mdefault-src 'none'[0m
+< [34;1mContent-Type[0m[31m:[0m [33mapplication/json; charset=utf-8[0m
+< [34;1mDate[0m[31m:[0m [33m{date}[0m
+< [34;1mReferrer-Policy[0m[31m:[0m [33morigin-when-cross-origin, strict-origin-when-cross-origin[0m
+< [34;1mServer[0m[31m:[0m [33mgithub.com[0m
+< [34;1mStrict-Transport-Security[0m[31m:[0m [33mmax-age=31536000; includeSubdomains; preload[0m
+< [34;1mVary[0m[31m:[0m [33mAccept-Encoding, Accept, X-Requested-With[0m
+< [34;1mX-Content-Type-Options[0m[31m:[0m [33mnosniff[0m
+< [34;1mX-Frame-Options[0m[31m:[0m [33mdeny[0m
+< [34;1mX-Github-Edge-Region[0m[31m:[0m [33miad[0m
+< [34;1mX-Github-Media-Type[0m[31m:[0m [33mgithub.v3; format=json[0m
+< [34;1mX-Github-Request-Id[0m[31m:[0m [33mAE2A:B7FA1:389E65D:A33F3FB:6B268812[0m
+< [34;1mX-Xss-Protection[0m[31m:[0m [33m0[0m
+
+[1;38m{[m
+  [1;34m"message"[m[1;38m:[m [32m"Not Found"[m[1;38m,[m
+  [1;34m"documentation_url"[m[1;38m:[m [32m"https://docs.github.com/rest"[m[1;38m,[m
+  [1;34m"status"[m[1;38m:[m [32m"404"[m
+[1;38m}[m
+
+* Request took 19.884411ms

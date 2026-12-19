@@ -217,6 +217,7 @@ fn resumable(
     if !complete {
         return Ok(None);
     }
+    let _about = crate::usage::about(&resolution.key, Some(branch));
     let open = publish::change_host(&resolution.key)
         .and_then(|slug| hosting.for_repo(&slug))
         .and_then(|host| host.find_changes(branch, &boundary.base));
