@@ -3305,8 +3305,11 @@ fn gh_pass_through(args: &GhArgs) -> Result<u8> {
             crate::usage::end_by(signal);
         }
     }
-    // Every status a process can exit with is one byte, where its platform has no wider.
-    Ok(ended.code().map_or(u8::MAX, |code| code.to_le_bytes()[0]))
+    let code = ended.code().unwrap_or(i32::from(u8::MAX));
+    Ok(u8::try_from(code).unwrap_or_else(|_| {
+        // Windows has wider ones, which a command of this program's own never answers.
+        std::process::exit(code)
+    }))
 }
 
 fn usage_shim_install(args: &ShimArgs) -> Result<u8> {

@@ -529,6 +529,27 @@ fn a_signal_sent_to_the_shim_ends_gh_and_what_gh_asked_is_recorded() {
     }
 }
 
+/// Only Linux has a parent's death end its child; elsewhere `gh` is left to finish.
+#[cfg(target_os = "linux")]
+#[test]
+fn gh_does_not_outlive_a_shim_ended_by_what_nothing_can_forward() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let gh = waiting(&desk);
+    let mut running = desk
+        .shim(&["run", "watch"])
+        .env("ONEVCS_USAGE_REAL_GH", &gh)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the shim");
+    let pid = desk.path("pid");
+    World::until("gh waits", || runs_still(&pid).is_some());
+    running.kill().expect("the shim is killed");
+    running.wait().expect("it ended");
+    World::until("gh is gone", || runs_still(&pid).is_none());
+}
+
 #[test]
 fn a_signal_the_caller_ignores_is_ignored_by_gh_too() {
     let desk = Desk::new();

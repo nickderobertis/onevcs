@@ -2,11 +2,10 @@
 //! changes.
 
 use std::ffi::OsString;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use super::capture::{self, Following, Passing, Setting};
+use super::capture::{self, Follower, Following, Passing, Setting};
 use super::credential::Tokens;
 use super::requests::{self, Writer};
 use super::{operation, processes, shim};
@@ -102,9 +101,9 @@ impl<'a> Recorder<'a> {
         command.envs(operation::labelled(onevcs_usage::child_env));
     }
 
-    /// Reads `stderr` as `gh` writes it.
-    pub fn follow(&self, stderr: impl Read + Send + 'static) -> Following {
-        capture::follow(stderr, self.handover.setting(), Passing::Back)
+    /// What will read `gh`'s standard error as it writes it, where there can be one.
+    pub fn follower(&self) -> Option<Follower> {
+        Follower::ready(self.handover.setting(), Passing::Back)
     }
 
     /// Records what a `gh` that has ended asked, and answers what it said to its caller.
@@ -169,11 +168,14 @@ pub(super) fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
     let mut command = Command::new(&gh);
     command.args(arguments);
     let handover = Handover::of_this_call();
-    if is_disabled() || handover.is_captured() {
+    let follower = (!is_disabled() && !handover.is_captured())
+        .then(|| Follower::ready(handover.setting(), Passing::Through))
+        .flatten();
+    let Some(follower) = follower else {
         return processes::start(&mut command)
             .and_then(processes::Passed::wait)
             .map_err(error::at("run", &gh));
-    }
+    };
     // Asked while whoever started this process is still there to be named.
     let caller = processes::parent().and_then(processes::name_of);
     handover.give(&mut command);
@@ -183,7 +185,7 @@ pub(super) fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
         .child
         .stderr
         .take()
-        .map(|stderr| capture::follow(stderr, handover.setting(), Passing::Through));
+        .map(|stderr| follower.follow(stderr));
     let ended = passed.wait();
     let asked = following.map(|following| following.finish().0);
     let writer = Writer {

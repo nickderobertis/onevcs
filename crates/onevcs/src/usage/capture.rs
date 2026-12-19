@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use time::format_description::well_known::Rfc2822;
@@ -28,11 +28,13 @@ pub(crate) const DEBUG_ENV: &str = "GH_DEBUG";
 /// What makes `gh` write its requests to standard error.
 pub(crate) const DEBUG_REQUESTS: &str = "api";
 
+// llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] `gh` publishes neither its debug format nor its rule for the two variables, so there is no source to read them from. `tests/smoke/recording.rs` holds both to the `gh` installed, in `smoke.yml` on every pull request; the gate beside it is offline and installs no `gh`.
 const REQUEST_AT: &str = "* Request at ";
 const REQUEST_TO: &str = "* Request to ";
 const REQUEST_TOOK: &str = "* Request took ";
 /// How each command line `gh` traces begins: `[git remote -v]`.
 const TRACES: [&str; 2] = ["[git ", "[git.exe "];
+// llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 
 /// The most of one response's body that is kept to be read. `gh` itself prints none of a
 /// body past 100,000 bytes.
@@ -50,6 +52,7 @@ pub(crate) enum Setting {
 }
 
 impl Setting {
+    // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] as above: `gh` states this rule nowhere, and `tests/smoke/recording.rs` holds it to the installed one under each of its settings.
     /// What `gh` reads from its two variables: `GH_DEBUG` wherever it is set, even to
     /// nothing, and otherwise the four words `DEBUG` is taken for.
     pub fn read(gh_debug: Option<OsString>, debug: Option<OsString>) -> Self {
@@ -67,6 +70,21 @@ impl Setting {
             },
             (None, None) => Self::Off,
         }
+    }
+}
+
+/// An HTTP status, between 100 and 599.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Status(u16);
+
+impl Status {
+    fn read(written: &str) -> Option<Self> {
+        let code = written.parse().ok()?;
+        (100..600).contains(&code).then_some(Self(code))
+    }
+
+    pub fn code(self) -> u16 {
+        self.0
     }
 }
 
@@ -105,7 +123,7 @@ pub(super) struct Request {
     pub cacheable: bool,
     /// The GraphQL operation its body names.
     pub operation: Option<String>,
-    pub status: Option<u16>,
+    pub status: Option<Status>,
     /// When the server says it answered.
     pub date: Option<OffsetDateTime>,
     pub retry_after: bool,
@@ -154,7 +172,7 @@ impl Request {
     /// Whether its response's body says something no header does: a GraphQL answer's cost
     /// and errors, and which limit refused a request.
     fn is_body_read(&self) -> bool {
-        self.is_graphql() || matches!(self.status, Some(403 | 429))
+        self.is_graphql() || matches!(self.status, Some(Status(403 | 429)))
     }
 
     /// Takes response header `name`, unless one like it was already read.
@@ -476,7 +494,7 @@ impl Reader {
 
     fn response_head(&mut self, line: &str) {
         if line.starts_with("HTTP/") {
-            let status = line.split(' ').nth(1).and_then(|code| code.parse().ok());
+            let status = line.split(' ').nth(1).and_then(Status::read);
             if let Some(request) = self.first_open(|request| request.status.is_none()) {
                 request.status = status;
                 request.phase = Phase::ResponseHead;
@@ -571,57 +589,86 @@ fn say(said: &[u8]) {
     }
 }
 
-/// Reads `stderr` to its end on a thread of its own.
-pub(super) fn follow(
-    mut stderr: impl Read + Send + 'static,
-    setting: Setting,
-    passing: Passing,
-) -> Following {
-    let shared = Arc::new((
-        Mutex::new(Progress {
-            reader: Reader::new(setting),
-            kept: Vec::new(),
-            bytes: 0,
-            waiting: false,
-            ended: false,
-        }),
-        Condvar::new(),
-    ));
-    let of_the_thread = Arc::clone(&shared);
-    std::thread::spawn(move || {
-        /// Says the reading is over however it came to be.
-        struct Ended(Arc<(Mutex<Progress>, Condvar)>);
-        impl Drop for Ended {
-            fn drop(&mut self) {
-                locked(&self.0).ended = true;
-                self.0 .1.notify_all();
-            }
-        }
-        let ended = Ended(of_the_thread);
-        let mut chunk = vec![0; 64 * 1024];
-        loop {
-            locked(&ended.0).waiting = true;
-            let read = match stderr.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => read,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
-            };
-            let said = {
-                let mut progress = locked(&ended.0);
-                progress.waiting = false;
-                progress.bytes += read as u64;
-                let mut said = progress.reader.read(&chunk[..read]);
-                if passing == Passing::Back {
-                    progress.kept.append(&mut said);
+/// A thread ready to read one `gh`'s standard error, made before that `gh` is started: where
+/// the system has no thread to give, the call is made unrecorded rather than not at all. No
+/// journey takes a system's last thread from this process alone; a limit on its user's would
+/// refuse the `gh` it starts as well.
+#[derive(Debug)]
+pub(crate) struct Follower {
+    pipe: mpsc::Sender<Box<dyn Read + Send>>,
+    following: Following,
+}
+
+impl Follower {
+    pub(super) fn ready(setting: Setting, passing: Passing) -> Option<Self> {
+        let shared = Arc::new((
+            Mutex::new(Progress {
+                reader: Reader::new(setting),
+                kept: Vec::new(),
+                bytes: 0,
+                waiting: false,
+                ended: false,
+            }),
+            Condvar::new(),
+        ));
+        let (pipe, given) = mpsc::channel::<Box<dyn Read + Send>>();
+        let of_the_thread = Arc::clone(&shared);
+        std::thread::Builder::new()
+            .spawn(move || {
+                let ended = Ended(of_the_thread);
+                // A `gh` that never started has nothing to read.
+                if let Ok(stderr) = given.recv() {
+                    drain(stderr, &ended.0, passing);
                 }
-                said
-            };
-            // With nothing held: a caller slow to read this must not keep anybody else.
-            say(&said);
-        }
-    });
-    Following { shared, passing }
+            })
+            .ok()?;
+        Some(Self {
+            pipe,
+            following: Following { shared, passing },
+        })
+    }
+
+    /// Reads `stderr` to its end.
+    pub fn follow(self, stderr: impl Read + Send + 'static) -> Following {
+        // The thread takes it or, having panicked, has said it ended.
+        let _ = self.pipe.send(Box::new(stderr));
+        self.following
+    }
+}
+
+/// Says the reading is over however it came to be.
+struct Ended(Arc<(Mutex<Progress>, Condvar)>);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        locked(&self.0).ended = true;
+        self.0 .1.notify_all();
+    }
+}
+
+fn drain(mut stderr: Box<dyn Read + Send>, shared: &(Mutex<Progress>, Condvar), passing: Passing) {
+    let mut chunk = vec![0; 64 * 1024];
+    loop {
+        locked(shared).waiting = true;
+        let read = match stderr.read(&mut chunk) {
+            Ok(0) => return,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        let said = {
+            let mut progress = locked(shared);
+            progress.waiting = false;
+            progress.bytes += read as u64;
+            let mut said = progress.reader.read(&chunk[..read]);
+            if passing == Passing::Back {
+                progress.kept.append(&mut said);
+            }
+            said
+        };
+        // With nothing held: a caller slow to read this must not keep anybody else.
+        say(&said);
+    }
 }
 
 impl Following {

@@ -8,7 +8,7 @@ use onevcs_usage::{
 };
 use serde_json::Value;
 
-use super::capture::Request;
+use super::capture::{Request, Status};
 use super::credential::Tokens;
 
 /// The program whose requests are recorded, and who asked it for them.
@@ -53,7 +53,7 @@ pub(super) fn record(requests: &[Request], writer: &Writer, tokens: Option<&Toke
             route,
             operation: request.operation.clone(),
             repository,
-            status: request.status,
+            status: request.status.map(Status::code),
             outcome,
             ambiguous: request.ambiguous,
             rate_limit_kind: refusal.flatten(),
@@ -144,7 +144,10 @@ fn refusal(request: &Request) -> Option<Option<RateLimitKind>> {
             return Some(kind_named(&message));
         }
     }
-    let status = request.status.filter(|code| matches!(code, 403 | 429))?;
+    let status = request.status?.code();
+    if !matches!(status, 403 | 429) {
+        return None;
+    }
     let exhausted = request.limits.remaining == Some(0);
     let named = match kind_named(&request.body) {
         // A 403 whose body says something else is about something else, even where the
@@ -191,7 +194,7 @@ fn outcome(request: &Request, rate_limited: bool) -> Outcome {
         Outcome::Cached
     } else if rate_limited {
         Outcome::RateLimited
-    } else if status < 400 {
+    } else if status.code() < 400 {
         Outcome::Answered
     } else {
         Outcome::Refused

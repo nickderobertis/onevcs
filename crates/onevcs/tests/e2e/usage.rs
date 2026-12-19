@@ -223,6 +223,20 @@ fn a_request_names_the_session_it_was_made_from_and_the_labels_it_inherited() {
     assert_eq!(desk.records()[0]["labels"], labels);
 }
 
+/// Windows alone has a status wider than a byte, and one whose low byte is 0 is no success.
+#[cfg(windows)]
+#[test]
+fn a_status_wider_than_a_byte_is_passed_on_whole() {
+    let desk = Desk::new();
+    desk.gh
+        .answers("", &Answer::default().with("status", "256"));
+    let ran = run(desk
+        .onevcs()
+        .args(["gh", "api", "user"])
+        .stdin(Stdio::null()));
+    assert_eq!(ran.status.code(), Some(256), "{ran:?}");
+}
+
 #[test]
 fn what_follows_gh_is_gh_s_own_whatever_onevcs_would_make_of_it() {
     let desk = Desk::new();

@@ -160,12 +160,13 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> std::result::Result<std::process:
     use std::io::Read as _;
 
     let program = program();
-    let recorder = Recorder::of(&program, env);
-    let mut started = start(args, env, recorder.as_ref(), Stdio::piped())?;
-    let Some(recorder) = recorder else {
+    let recording = Recorder::of(&program, env).and_then(|it| Some((it.follower()?, it)));
+    let recorder = recording.as_ref().map(|(_, recorder)| recorder);
+    let mut started = start(args, env, recorder, Stdio::piped())?;
+    let Some((follower, recorder)) = recording else {
         return started.wait_with_output().map_err(Fault::after_start);
     };
-    let following = started.stderr.take().map(|said| recorder.follow(said));
+    let following = started.stderr.take().map(|said| follower.follow(said));
     let mut stdout = Vec::new();
     let read = match started.stdout.take() {
         Some(mut out) => out.read_to_end(&mut stdout),
