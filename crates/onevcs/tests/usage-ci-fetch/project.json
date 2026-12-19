@@ -29,8 +29,9 @@
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store/**/*",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage/desk.rs",
-      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*",
-      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-windows/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/download.txt",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-windows/artifact.json",
       "{workspaceRoot}/docs/contract.md",
       "{workspaceRoot}/scripts/coverage.sh"
     ]

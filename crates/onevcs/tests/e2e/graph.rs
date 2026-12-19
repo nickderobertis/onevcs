@@ -433,6 +433,8 @@ fn the_recording_journeys_follow_what_records_and_not_the_rest_of_the_crate() {
         ("crates/onevcs-usage/src/store.rs", true),
         ("crates/onevcs/tests/e2e/usage/unix.rs", true),
         ("crates/onevcs/tests/fixtures/gh-debug/rest-query.txt", true),
+        ("crates/onevcs/tests/fixtures/gh-debug/graphql.txt", true),
+        ("crates/onevcs/tests/fixtures/gh-debug/README.md", false),
         ("crates/onevcs/tests/e2e/usage_store.rs", false),
         ("crates/onevcs/tests/e2e/cli.rs", false),
         ("crates/onevcs/src/release.rs", false),
@@ -459,6 +461,16 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
         ("crates/onevcs-usage/src/store.rs", true),
         ("crates/onevcs/src/usage.rs", true),
         ("crates/onevcs/tests/e2e/usage_store.rs", true),
+        (
+            "crates/onevcs/tests/fixtures/usage-windows/artifact.json",
+            true,
+        ),
+        // What `gh` prints of a request is read by the CI fetch's journeys alone.
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+            false,
+        ),
+        ("crates/onevcs/tests/e2e/usage/desk.rs", false),
         ("crates/onevcs/tests/e2e/cli.rs", false),
         ("crates/onevcs/src/retire.rs", false),
         ("crates/onevcs-testing/src/recovery.rs", false),
@@ -470,6 +482,30 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
         );
         assert_eq!(
             projects_running(&tasks, "test").contains("onevcs-usage-report"),
+            expected,
+            "a change to {path} selected {tasks:?}"
+        );
+    }
+}
+
+#[test]
+fn the_ci_fetch_journeys_follow_the_two_captures_they_replay_and_no_other() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("crates/onevcs/tests/fixtures/gh-debug/rest-query.txt", true),
+        ("crates/onevcs/tests/fixtures/gh-debug/download.txt", true),
+        ("crates/onevcs/tests/e2e/usage/desk.rs", true),
+        ("crates/onevcs/tests/fixtures/gh-debug/graphql.txt", false),
+        ("crates/onevcs/tests/fixtures/gh-debug/pr-checks.txt", false),
+        ("crates/onevcs/tests/fixtures/gh-debug/README.md", false),
+    ] {
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-usage-ci-fetch"),
             expected,
             "a change to {path} selected {tasks:?}"
         );

@@ -38,7 +38,7 @@
       "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_launcher.rs",
       "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
-      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/*.txt",
       "{workspaceRoot}/scripts/coverage.sh"
     ]
   },
