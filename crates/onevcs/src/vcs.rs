@@ -217,6 +217,7 @@ impl Vcs for Git {
     }
 
     fn open_session(&self, req: SessionRequest) -> Result<Session> {
+        let _running = crate::usage::running("session open");
         let registry = store::load()?;
         Ok(workspace::open(&registry, &req)?.session())
     }

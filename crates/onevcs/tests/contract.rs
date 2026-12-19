@@ -7863,6 +7863,102 @@ fn the_recording_amendment_s_surface_and_verbs_are_the_crate_s() {
 }
 
 #[test]
+fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
+    let mut sources = Vec::new();
+    let mut unread = vec![repo_root().join("crates/onevcs/src")];
+    while let Some(directory) = unread.pop() {
+        for entry in std::fs::read_dir(&directory).expect("the crate's sources") {
+            let path = entry.expect("an entry").path();
+            match path.is_dir() {
+                true => unread.push(path),
+                false => sources.push(std::fs::read_to_string(&path).expect("a source")),
+            }
+        }
+    }
+    // Each label a function says, by the function it is said in.
+    let mut said: BTreeSet<(String, String)> = BTreeSet::new();
+    for source in &sources {
+        let mut within = String::new();
+        for line in source.lines().map(str::trim) {
+            let declared = ["pub fn ", "pub(crate) fn ", "fn "]
+                .iter()
+                .find_map(|opening| line.strip_prefix(opening));
+            if let Some(rest) = declared {
+                let name = rest.split(['(', '<']).next().unwrap_or(rest);
+                within = name.to_owned();
+            }
+            let label = line
+                .split_once("running(\"")
+                .and_then(|(_, rest)| rest.split_once('"'));
+            if let Some((label, _)) = label {
+                said.insert((within.clone(), label.to_owned()));
+            }
+        }
+    }
+    let operations: Vec<(&str, &str)> = operation_of()
+        .into_iter()
+        .map(|(command, path)| (command, path.rsplit("::").next().expect("a name")))
+        .collect();
+    // A label is the command its function is the library form of, under its own name or one
+    // that says which form it is, and otherwise, as no command renders it, that function's.
+    let misnamed: Vec<_> = said
+        .iter()
+        .filter(|(function, label)| {
+            function != label
+                // What `onevcs change standings --reviews` renders beside the standings.
+                && function != "review_standings"
+                && !operations
+                    .iter()
+                    .any(|(command, name)| command == label && function.starts_with(name))
+        })
+        .collect();
+    assert!(misnamed.is_empty(), "{misnamed:?}");
+    // And what says nothing asks GitHub nothing: it reads or writes this host's own records,
+    // a file or a package registry. `reclaim` is `retire` in another mode, and says that;
+    // what `gh` asks behind the shim is its own caller's.
+    const SILENT: [&str; 22] = [
+        "session adopt",
+        "session holders",
+        "recoverable",
+        "events",
+        "artifact cat",
+        "release targets",
+        "release discover",
+        "release latest",
+        "release declaration",
+        "release check-adoption",
+        "pool declaration",
+        "pool status",
+        "pool prune",
+        "pool maintain",
+        "reclaim",
+        "supersede",
+        "boundary schema",
+        "rules apply",
+        "host schema",
+        "gh",
+        "usage shim install",
+        "usage shim remove",
+    ];
+    let silent: Vec<&str> = operations
+        .iter()
+        .filter(|(command, name)| {
+            !said
+                .iter()
+                .any(|(function, label)| label == command && function.starts_with(name))
+        })
+        .map(|(command, _)| *command)
+        .collect();
+    assert_eq!(silent, SILENT);
+    for function in ["classify_retirement", "landing_status", "landing_statuses"] {
+        assert!(
+            said.contains(&(function.to_owned(), function.to_owned())),
+            "{function} says what it is"
+        );
+    }
+}
+
+#[test]
 fn the_usage_report_s_help_and_readme_say_what_the_amendment_does() {
     let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut cli = Cli::command();

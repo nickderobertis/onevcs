@@ -528,6 +528,94 @@ fn a_signal_sent_to_the_shim_ends_gh_and_what_gh_asked_is_recorded() {
     }
 }
 
+/// A terminal of this test's own, and what `command` starts as the one program at it.
+#[cfg(target_os = "linux")]
+fn at_a_terminal(command: &mut Command) -> (std::fs::File, std::process::Child) {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::unix::process::CommandExt as _;
+
+    let (mut keyboard, mut screen) = (-1, -1);
+    // SAFETY: both are written by the call, and what it is to say of either is left out.
+    let opened = unsafe {
+        libc::openpty(
+            &mut keyboard,
+            &mut screen,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", std::io::Error::last_os_error());
+    // SAFETY: each is a descriptor opened above that nothing else owns.
+    let (keyboard, screen) = unsafe {
+        (
+            std::fs::File::from_raw_fd(keyboard),
+            OwnedFd::from_raw_fd(screen),
+        )
+    };
+    command.stdin(Stdio::from(screen));
+    // SAFETY: both are system calls alone, which is all a forked child may make.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY, 0) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let running = command.spawn().expect("the shim");
+    // This process's copy of the screen goes with the command.
+    command.stdin(Stdio::null());
+    (keyboard, running)
+}
+
+/// Only Linux says which signals a terminal sent, and so only there is one not sent on.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_interrupt_typed_at_a_terminal_reaches_gh_from_the_terminal_alone() {
+    use std::os::unix::process::ExitStatusExt as _;
+
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let pid = desk.path("pid");
+    let gh = waiting(&desk);
+    let watching = || {
+        let mut command = desk.shim(&["run", "watch"]);
+        command
+            .env("ONEVCS_USAGE_REAL_GH", &gh)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    let (mut keyboard, mut running) = at_a_terminal(&mut watching());
+    World::until("gh waits", || runs_still(&pid).is_some());
+    keyboard.write_all(b"\x03").expect("an interrupt is typed");
+    let ended = running.wait().expect("it ends");
+    assert_eq!(ended.signal(), Some(libc::SIGINT), "{ended:?}");
+    assert_eq!(desk.records().len(), 1);
+    std::fs::remove_file(&pid).expect("the next one writes its own");
+
+    // A `gh` that left the terminal hears nothing typed there, and is not told of it by the
+    // shim: one sent on would end it, and would be a second to a `gh` that stayed.
+    let script = std::fs::read_to_string(&gh).expect("the gh that waits");
+    std::fs::write(&gh, script.replace("exec sleep", "exec setsid sleep")).expect("one that left");
+    let (mut keyboard, mut running) = at_a_terminal(&mut watching());
+    let left = || {
+        let pid = runs_still(&pid)?;
+        // SAFETY: this asks which session a process is in and changes nothing.
+        (unsafe { libc::getsid(pid) } == pid).then_some(pid)
+    };
+    World::until("gh has left the terminal", || left().is_some());
+    keyboard.write_all(b"\x03").expect("an interrupt is typed");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(left().is_some(), "gh goes on");
+    assert!(running.try_wait().expect("its state").is_none());
+    // SAFETY: this names the one process started above, which hands it to `gh`.
+    unsafe { libc::kill(running.id().cast_signed(), libc::SIGTERM) };
+    running.wait().expect("it ends");
+    World::until("gh is gone", || runs_still(&pid).is_none());
+}
+
 /// Only Linux has a parent's death end its child; elsewhere `gh` is left to finish.
 #[cfg(target_os = "linux")]
 #[test]

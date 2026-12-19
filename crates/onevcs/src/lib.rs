@@ -765,6 +765,7 @@ pub fn acknowledge_release(
     version: &str,
     supersede: bool,
 ) -> Result<Acknowledgement> {
+    let _running = crate::usage::running("release acknowledge");
     release::acknowledge(
         &store::load()?,
         reference,

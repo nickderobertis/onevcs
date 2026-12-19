@@ -45,6 +45,12 @@ fn say(said: Said) -> Saying {
 
 /// This thread is running `verb`, unless it already said what it is running: a command runs
 /// library operations, and an operation runs others.
+///
+/// A journey drives each kind of caller: a command, an operation one renders, and one none
+/// does (`tests/e2e/usage/unix.rs`). One apiece for some fifty operations would each set up
+/// the repository, change request or release it is about, to see one literal again. That every
+/// operation says its own is held by `tests/contract.rs` instead, read out of these sources
+/// against the table of what each command renders.
 pub(crate) fn running(verb: &str) -> Saying {
     let is_named = |one: &Rc<Said>| matches!(**one, Said::Running(_));
     if SAID.with(|said| said.borrow().iter().any(is_named)) {

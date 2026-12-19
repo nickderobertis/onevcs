@@ -123,6 +123,37 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
 }
 
 #[test]
+fn a_shim_runs_an_onevcs_whose_path_holds_what_its_script_would_read() {
+    let desk = Desk::new();
+    desk.gh
+        .answers("", &desk.captured("not-found").with("stdout", "through\n"));
+    // A link beside the binary itself: no copy of it, and no other filesystem to link across.
+    // Unescaped, the one quote would end the shell's, and `%PATH%` be what the batch file's
+    // interpreter puts there.
+    let built = assert_cmd::cargo::cargo_bin("onevcs");
+    let name = format!(
+        "onevcs-{}-it's %PATH%{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    );
+    let linked = built.with_file_name(name);
+    std::fs::hard_link(&built, &linked).expect("another name for the binary");
+    let installed = desk
+        .command(&linked)
+        .args(["usage", "shim", "install", "--dir"])
+        .arg(desk.shims())
+        .output();
+    let called = desk.shim(&["api", "it"]).output();
+    std::fs::remove_file(&linked).expect("the name is taken back");
+    let installed = installed.expect("it runs");
+    assert!(installed.status.success(), "{installed:?}");
+    let called = called.expect("the shim runs");
+    assert_eq!(text(&called.stdout), "through\n", "{called:?}");
+    assert!(called.status.success(), "{called:?}");
+    assert_eq!(desk.records().len(), 1);
+}
+
+#[test]
 fn what_is_piped_to_the_shim_reaches_gh_whole_and_gh_s_answer_comes_back() {
     use std::io::Write as _;
 
