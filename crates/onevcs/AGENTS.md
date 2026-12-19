@@ -997,8 +997,9 @@ probe is held through the lease API retirement, a slot's return and reclamation 
 and the read and the close beside it are the real ones —
 `Stream` is private and no kind nests an object in its payload, so no verb can be
 driven into writing one. Healing a torn record sits beside it on the same call, and
-`lifecycle.rs` also drives that through `session close`. A stopped push's wait for its
-process group (`git.rs`'s `reaping`) is one more: macOS answers `EPERM` for a killed
+`lifecycle.rs` also drives that through `session close`. Labels said of one repository
+inside another (`usage/operation.rs`) are there because no verb nests two today. A stopped
+push's wait for its process group (`git.rs`'s `reaping`) is one more: macOS answers `EPERM` for a killed
 group whose members are not yet reaped, and Linux has no spelling of that answer, so
 the test answers for a real unreaped group as macOS does; the unreaped-member journey
 in `publication_watch.rs` drives the bound through a publication on either. Reading

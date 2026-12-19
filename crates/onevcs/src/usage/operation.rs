@@ -62,6 +62,9 @@ pub(crate) fn running(verb: &str) -> Saying {
 /// What this thread is running is about the repository `identity` and, where it has one,
 /// `branch`. Said inside another, it stands over it, and where it names no branch it keeps
 /// the one already said of the same repository.
+///
+/// `tests` below holds one repository said inside another, and guards dropped out of order:
+/// no verb nests two repositories today, and a journey for it would have to add one that does.
 pub(crate) fn about(identity: &str, branch: Option<&str>) -> Saying {
     let branch = branch.map(str::to_owned).or_else(|| {
         SAID.with(
@@ -97,4 +100,50 @@ pub(super) fn labelled<T>(act: impl FnOnce() -> T) -> T {
         labels.extend(branch.as_ref().map(|branch| (BRANCH, branch.as_str())));
     }
     onevcs_usage::with_labels(&labels, act)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The labels a request made now is recorded with, as a child process is handed them.
+    fn said() -> serde_json::Value {
+        let env = labelled(onevcs_usage::child_env);
+        let labels = env
+            .iter()
+            .find(|(name, _)| *name == onevcs_usage::LABELS_ENV);
+        serde_json::from_str(&labels.expect("the labels").1).expect("JSON")
+    }
+
+    fn of(identity: &str, branch: Option<&str>) -> serde_json::Value {
+        let mut labels = serde_json::json!({ IDENTITY: identity });
+        if let Some(branch) = branch {
+            labels[BRANCH] = branch.into();
+        }
+        labels
+    }
+
+    #[test]
+    fn a_repository_said_inside_another_takes_no_branch_of_it_and_gives_it_back() {
+        let outer = about("github.com/acme/alpha", Some("feature"));
+        {
+            let _same = about("github.com/acme/alpha", None);
+            assert_eq!(said(), of("github.com/acme/alpha", Some("feature")));
+            let _other = about("github.com/acme/beta", None);
+            assert_eq!(said(), of("github.com/acme/beta", None));
+        }
+        assert_eq!(said(), of("github.com/acme/alpha", Some("feature")));
+        drop(outer);
+        assert_eq!(said(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn what_was_said_since_outlasts_what_was_said_before_it() {
+        let older = about("github.com/acme/alpha", Some("older"));
+        let newer = about("github.com/acme/beta", Some("newer"));
+        drop(older);
+        assert_eq!(said(), of("github.com/acme/beta", Some("newer")));
+        drop(newer);
+        assert_eq!(said(), serde_json::json!({}));
+    }
 }

@@ -380,6 +380,42 @@ fn a_call_is_read_the_same_in_the_colours_gh_gives_a_terminal() {
 }
 
 #[test]
+fn a_call_at_a_terminal_is_read_the_same_wherever_one_write_of_it_ends() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let whole = desk
+        .captured("not-found-at-a-terminal")
+        .with("said", "gh: Not Found (HTTP 404)\n");
+    // Each `¦` is where one write ends and the next begins.
+    for (piece, broken) in [
+        ("\u{1b}]11;?", "\u{1b}¦]11;?"),
+        ("]11;?", "]1¦1;?"),
+        ("?\u{1b}\\", "?\u{1b}¦\\"),
+        ("[6n", "[¦6n"),
+        ("[6n*", "[6n¦*"),
+        ("* Request at", "* Requ¦est at"),
+        ("[6n* Request at", "¦[6n¦* ¦Request at"),
+        ("* Request to", "* Requ¦est to"),
+        ("\u{1b}[34mhttps", "\u{1b}[3¦4mhttps"),
+    ] {
+        desk.gh
+            .answers_only(&whole.clone().saying(piece, &broken.replace('¦', "\0")));
+        let behind = run(&mut desk.shim(&["api", "repos/acme/alpha/nope"]));
+        assert_eq!(
+            text(&behind.stderr),
+            "\u{1b}]11;?\u{1b}\\\u{1b}[6ngh: Not Found (HTTP 404)\n",
+            "{broken:?}"
+        );
+        let expected = desk.record(&json!({
+            "route": "/repos/{owner}/{repo}/nope", "repository": "acme/alpha",
+            "status": 404, "outcome": "refused", "duration_ms": 19,
+        }));
+        assert_eq!(desk.records(), [expected], "{broken:?}");
+        desk.forgets();
+    }
+}
+
+#[test]
 fn a_call_is_recorded_whatever_its_clock_says() {
     let desk = Desk::new();
     desk.installs_the_shim();
@@ -409,6 +445,17 @@ fn a_request_is_recorded_wherever_github_serves_its_api_and_nowhere_else() {
     };
     let nope = "/repos/{owner}/{repo}/nope";
     let released = "/repos/{owner}/{repo}/releases/{n}/assets?name";
+    // Where nothing that answers for GitHub is named, nothing is GitHub's.
+    for address in [
+        "garbage://api.github.com/",
+        "https://api.github.com:port/",
+        "/",
+    ] {
+        let answer = desk.captured("not-found").saying(api, address);
+        desk.gh.answers_only(&answer);
+        run(&mut desk.shim(&["api", "it"]));
+        assert_eq!(desk.records(), [Value::Null; 0], "{address}");
+    }
     for (host, path, recorded) in [
         (
             "api.github.com",
@@ -647,14 +694,63 @@ fn a_request_s_token_is_recorded_by_its_fingerprint_and_kind_and_never_itself() 
 
     // A header of the caller's own is sent instead, and what it holds is not looked at.
     let header = "Authorization: token ghp_stand-in-of-the-caller";
-    printed.push(run(&mut desk.shim(&["api", "rate_limit", "-H", header])));
-    assert_eq!(credentials(&desk), [Value::Null]);
+    let after = |option: &str| format!("{option}{header}");
+    for given in [
+        &["-H", header][..],
+        &["--header", header],
+        &["-H", "Accept: */*", "-iH", header],
+        &[&after("-H")],
+        &[&after("-H=")],
+        &[&after("--header=")],
+        &["--header=authorization:token ghp_stand-in-of-the-caller"],
+    ] {
+        let arguments = [&["api", "rate_limit"], given].concat();
+        printed.push(run(&mut desk.shim(&arguments)));
+        assert_eq!(credentials(&desk), [Value::Null], "{given:?}");
+        desk.forgets();
+    }
+    // What only reads like one is no header, and the token `gh` holds was sent.
+    let held = json!({"fingerprint": fingerprint(HELD), "type": "oauth"});
+    for given in [
+        &["-f", "note=authorization:example"][..],
+        &["-f", "authorization: example"],
+        &["-H", "X-Note: authorization: example"],
+        &["--headers=authorization: example"],
+        &["-H"],
+        &["--", "-H", "authorization: example"],
+    ] {
+        let arguments = [&["api", "rate_limit"], given].concat();
+        printed.push(run(&mut desk.shim(&arguments)));
+        assert_eq!(credentials(&desk), std::slice::from_ref(&held), "{given:?}");
+        desk.forgets();
+    }
     let given: Vec<&str> = tokens.iter().map(|(token, _)| *token).collect();
     holds_no_token(
         &desk,
         &[&given[..], &[HELD, "ghp_stand-in-of-the-caller"]].concat(),
         &printed,
     );
+}
+
+#[test]
+fn a_request_sent_without_a_token_names_none_and_has_gh_asked_for_none() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let authorized = desk.captured("rate-limit");
+    let debug = authorized.debug();
+    let header = debug
+        .split_inclusive('\n')
+        .find(|line| line.starts_with("> Authorization: "))
+        .expect("the header gh sends its token in");
+    desk.gh.answers_only(&authorized.saying(header, ""));
+    for token in [None, Some("ghp_stand-in")] {
+        run(desk
+            .shim(&["api", "rate_limit"])
+            .envs(token.map(|token| ("GH_TOKEN", token))));
+        assert_eq!(credentials(&desk), [Value::Null], "{token:?}");
+        desk.forgets();
+    }
+    assert_eq!(desk.gh.calls(), ["api rate_limit"; 2]);
 }
 
 #[test]

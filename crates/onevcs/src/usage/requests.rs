@@ -56,7 +56,7 @@ pub(super) fn record(requests: &[Request], writer: &Writer, tokens: Option<&Toke
         .filter(|_| asked.iter().any(authorized))
         .and_then(Tokens::credential);
     for (request, address) in asked {
-        let (route, repository) = addressed(address.path());
+        let (route, repository) = addressed(address);
         let source = onevcs_usage::rate_limit_source(&route);
         let refusal = refusal(request);
         let outcome = outcome(request, refusal.is_some());
@@ -121,9 +121,9 @@ fn is_api(address: &Address) -> bool {
         || server.iter().any(|path| address.path().starts_with(path))
 }
 
-/// `path` as a route, and the `owner/name` it addresses.
-fn addressed(path: &str) -> (String, Option<String>) {
-    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+/// `address` as a route, and the `owner/name` it is of.
+fn addressed(address: &Address) -> (String, Option<String>) {
+    let path = address.path();
     let path = ["/api/v3", "/api/uploads", "/api"]
         .iter()
         .find_map(|server| path.strip_prefix(server).filter(|it| it.starts_with('/')))
@@ -144,7 +144,8 @@ fn addressed(path: &str) -> (String, Option<String>) {
         }
     }
     let mut route = segments.join("/");
-    let keys: BTreeSet<&str> = query
+    let keys: BTreeSet<&str> = address
+        .query()
         .split('&')
         .filter_map(|pair| pair.split('=').next())
         .filter(|key| !key.is_empty())

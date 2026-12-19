@@ -160,6 +160,47 @@ fn real_gh() -> Result<PathBuf> {
     Ok(named)
 }
 
+/// Whether `arguments` give `gh` an `Authorization` header, as `gh api` takes one: it is sent
+/// instead of the token `gh` holds, and what it holds is not read here.
+///
+/// Asked of every command, as an alias of `gh api` takes the same option under another name. One
+/// of another meaning, such as `gh pr create --head`'s `-H`, can only be taken for a header
+/// where it names `authorization:…`, and then the record names no credential.
+fn names_authorization_header(arguments: &[OsString]) -> bool {
+    let is_authorization = |header: &str| {
+        let name = header.split_once(':').map(|(name, _)| name.trim());
+        name.is_some_and(|name| name.eq_ignore_ascii_case("authorization"))
+    };
+    let mut options = arguments.iter().map(|argument| argument.to_string_lossy());
+    while let Some(option) = options.next().filter(|option| option != "--") {
+        let written = if let Some(long) = option.strip_prefix("--header") {
+            match long.strip_prefix('=') {
+                None if !long.is_empty() => continue,
+                written => written,
+            }
+        } else {
+            // `-i` is the one short option of `gh api` that others may follow in one word.
+            let short = option
+                .strip_prefix('-')
+                .map(|it| it.trim_start_matches('i'));
+            let Some(short) = short.and_then(|it| it.strip_prefix('H')) else {
+                continue;
+            };
+            (!short.is_empty()).then_some(short.strip_prefix('=').unwrap_or(short))
+        };
+        let is_named = match written {
+            Some(header) => is_authorization(header),
+            None => options
+                .next()
+                .is_some_and(|header| is_authorization(&header)),
+        };
+        if is_named {
+            return true;
+        }
+    }
+    false
+}
+
 /// Runs the real `gh` with `arguments` in this process's place: on its standard input, output
 /// and error, reached by the signals sent to this process, and recorded.
 pub(super) fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
@@ -191,12 +232,7 @@ pub(super) fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
         tool: Tool::PassThrough,
         caller: caller.unwrap_or_else(unknown),
     };
-    // A header the caller wrote is sent instead of the token `gh` holds, and is not read here.
-    let overridden = arguments.iter().any(|argument| {
-        let argument = argument.to_string_lossy().to_ascii_lowercase();
-        argument.contains("authorization:")
-    });
-    let tokens = (!overridden).then_some(Tokens { gh: &gh, env: &[] });
+    let tokens = (!names_authorization_header(arguments)).then_some(Tokens { gh: &gh, env: &[] });
     requests::record(&asked.unwrap_or_default(), &writer, tokens.as_ref());
     ended.map_err(error::at("read the end of", &gh))
 }

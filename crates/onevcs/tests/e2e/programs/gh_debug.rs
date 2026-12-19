@@ -11,7 +11,7 @@
 //! | `requests` | every request made, as `METHOD path`, written here |
 //! | `token` | what `gh auth token` prints where neither variable gives one |
 //! | `answers/<n>/match` | text some argument of a call holds for this to be its answer |
-//! | `answers/<n>/debug` | its debug output, as `GH_DEBUG=api` shows it |
+//! | `answers/<n>/debug` | its debug output, as `GH_DEBUG=api` shows it, a NUL wherever one write ends and the next begins |
 //! | `answers/<n>/{stdout,said,status}` | what it prints, says on standard error and exits with |
 //! | `answers/<n>/reads` | what its standard input has to hold, read to its end first |
 //! | `answers/<n>/asks` | a prompt, whose answer is read before anything is sent |
@@ -98,7 +98,13 @@ fn main() {
                 append(&directory.join("requests"), &request);
             }
             if shown(line) {
-                say(line.as_bytes());
+                for (number, written) in line.split('\0').enumerate() {
+                    if number > 0 {
+                        // Long enough that whoever reads this has read what came before.
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    say(written.as_bytes());
+                }
             }
         }
     }

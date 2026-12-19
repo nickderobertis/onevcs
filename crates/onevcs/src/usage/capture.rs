@@ -22,6 +22,7 @@ use time::format_description::well_known::Rfc2822;
 use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 use time::OffsetDateTime;
+use url::Url;
 
 /// The variable `gh` reads its debug setting from, over the older `DEBUG`.
 pub(crate) const DEBUG_ENV: &str = "GH_DEBUG";
@@ -95,37 +96,33 @@ pub(super) struct Limits {
     pub reset: Option<u32>,
 }
 
-/// Where a request was sent.
+/// Where a request was sent: an `http` or `https` URL, which always has a host.
 #[derive(Debug, Clone)]
-pub(super) struct Address {
-    host: String,
-    path: String,
-}
+pub(super) struct Address(Url);
 
 impl Address {
     fn read(url: &str) -> Option<Self> {
-        let (_, rest) = url.split_once("://")?;
-        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-        (!host.is_empty()).then(|| Self {
-            host: host.to_owned(),
-            path: if path.is_empty() { "/" } else { path }.to_owned(),
-        })
+        let url = Url::parse(url).ok()?;
+        matches!(url.scheme(), "https" | "http").then_some(Self(url))
     }
 
-    /// The host, and the port where the URL names one.
+    /// The host, without a port.
     pub fn host(&self) -> &str {
-        &self.host
+        self.0.host_str().unwrap_or_default()
     }
 
-    /// The path and query, the path beginning with `/`.
+    /// The path, beginning with `/`.
     pub fn path(&self) -> &str {
-        &self.path
+        self.0.path()
+    }
+
+    pub fn query(&self) -> &str {
+        self.0.query().unwrap_or_default()
     }
 
     /// Whether this is the GraphQL API, of github.com or of a server's own host.
     pub fn is_graphql(&self) -> bool {
-        let path = self.path.split('?').next().unwrap_or_default();
-        matches!(path, "/graphql" | "/api/graphql")
+        matches!(self.path(), "/graphql" | "/api/graphql")
     }
 }
 
@@ -240,6 +237,24 @@ impl Request {
     }
 }
 
+const ESCAPE: u8 = 0x1b;
+
+/// How long the terminal escape `text` begins with is, where it is all there.
+fn escape_length(text: &[u8]) -> Option<usize> {
+    let ends = |from: usize, is: &dyn Fn(&[u8]) -> Option<usize>| {
+        (from..text.len()).find_map(|at| Some(at + is(&text[at..])?))
+    };
+    match text.get(1)? {
+        b'[' => ends(2, &|rest| (b'@'..=b'~').contains(&rest[0]).then_some(1)),
+        b']' => ends(2, &|rest| match rest {
+            [0x07, ..] => Some(1),
+            [ESCAPE, b'\\', ..] => Some(2),
+            _ => None,
+        }),
+        _ => Some(1),
+    }
+}
+
 /// `line` without its terminal escapes: `gh` colours its debug output where its standard
 /// output is a terminal.
 fn uncoloured(line: &str) -> Cow<'_, str> {
@@ -248,23 +263,10 @@ fn uncoloured(line: &str) -> Cow<'_, str> {
     }
     let mut text = String::with_capacity(line.len());
     let mut rest = line;
-    while let Some((before, escape)) = rest.split_once('\u{1b}') {
-        text.push_str(before);
-        rest = if let Some(control) = escape.strip_prefix('[') {
-            control
-                .find(|c: char| ('@'..='~').contains(&c))
-                .map_or("", |end| &control[end + 1..])
-        } else if let Some(command) = escape.strip_prefix(']') {
-            let bell = command.find('\u{7}').map(|at| (at, 1));
-            let terminator = command.find("\u{1b}\\").map(|at| (at, 2));
-            [bell, terminator]
-                .into_iter()
-                .flatten()
-                .min()
-                .map_or("", |(at, length)| &command[at + length..])
-        } else {
-            escape
-        };
+    while let Some(at) = rest.find('\u{1b}') {
+        text.push_str(&rest[..at]);
+        let escape = &rest[at..];
+        rest = escape_length(escape.as_bytes()).map_or("", |length| &escape[length..]);
     }
     text.push_str(rest);
     Cow::Owned(text)
@@ -373,8 +375,18 @@ impl Reader {
             self.line(&mut relayed);
         }
         self.partial.extend_from_slice(rest);
-        if self.open.is_empty() && !self.may_open_debug_output() {
-            relayed.append(&mut self.partial);
+        if self.open.is_empty() {
+            // `gh` asks a terminal about itself in front of its first debug line, and waits
+            // for the answer.
+            while self.partial.first() == Some(&ESCAPE) {
+                let Some(length) = escape_length(&self.partial) else {
+                    return relayed;
+                };
+                relayed.extend(self.partial.drain(..length));
+            }
+            if !self.may_open_debug_output() {
+                relayed.append(&mut self.partial);
+            }
         }
         relayed
     }

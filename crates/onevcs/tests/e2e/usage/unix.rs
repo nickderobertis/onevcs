@@ -172,6 +172,47 @@ fn every_request_of_a_publication_is_labelled_with_the_repository_and_branch_it_
 }
 
 #[test]
+fn every_request_of_a_verb_that_finds_its_change_request_first_is_labelled_the_same() {
+    let desk = Desk::new();
+    let working = Working::at(&desk);
+    let url = "https://github.com/acme/alpha/pull/7";
+    let change = json!([{
+        "number": 7, "html_url": url, "title": "feat: a thing", "body": null, "draft": true,
+        "head": {"sha": "1".repeat(40), "ref": working.branch},
+    }]);
+    let listing = desk
+        .captured("rest-query")
+        .with("stdout", included(&change.to_string()));
+    // What was found is said of the change request before the search for it has ended.
+    let none = json!({"pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []});
+    let comments = json!({"data": {"rateLimit": {"cost": 1}, "repository": {"pullRequest": {
+        "url": url, "reviewThreads": none, "comments": none, "reviews": none,
+    }}}});
+    let comments = desk
+        .captured("graphql-cost")
+        .with("stdout", comments.to_string());
+    std::fs::remove_dir_all(desk.gh.file("answers")).expect("what it answered");
+    std::fs::create_dir(desk.gh.file("answers")).expect("a directory");
+    desk.gh.answers("api graphql", &comments);
+    desk.gh.answers("", &listing);
+    let read = run(working
+        .command(&desk)
+        .args(["change", "comments", &working.token]));
+    assert!(read.status.success(), "{}", text(&read.stderr));
+    let records = desk.records();
+    let kinds: Vec<&Value> = records.iter().map(|record| &record["kind"]).collect();
+    assert_eq!(kinds, ["rest", "graphql"]);
+    for record in &records {
+        let expected = json!({
+            "onevcs.verb": "change comments",
+            "onevcs.identity": "github.com/acme/alpha",
+            "onevcs.branch": working.branch,
+        });
+        assert_eq!(record["labels"], expected, "{record:#}");
+    }
+}
+
+#[test]
 fn a_library_operation_labels_what_it_asks_and_nothing_after_it() {
     use onevcs::RemoteHost as _;
 
