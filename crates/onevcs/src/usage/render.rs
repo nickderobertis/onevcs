@@ -208,7 +208,7 @@ fn owner_name(owner: &OwnerName) -> String {
 }
 
 fn token_name(token: &Token) -> String {
-    format!("{} ({})", token.fingerprint.as_str(), token.token_type)
+    format!("{} ({})", token.id().as_str(), token.recorded_type())
 }
 
 fn token_list(tokens: &[Token]) -> String {

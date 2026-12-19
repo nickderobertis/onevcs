@@ -51,21 +51,41 @@ impl PartialOrd for TokenId {
     }
 }
 
-/// One token as a record tells it apart.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub(super) struct Token {
-    pub fingerprint: TokenId,
-    // llmlint: ignore[invalid_states_unrepresentable] the record's own free-form field, which the contract leaves open so that a kind GitHub adds later is reported as it was recorded.
-    #[serde(rename = "type")]
-    pub token_type: String,
+/// One token as a record tells it apart, ordered by its fingerprint and then its type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(super) struct Token(Credential);
+
+impl Token {
+    pub fn id(&self) -> TokenId {
+        TokenId(self.0.fingerprint.clone())
+    }
+
+    /// Its type as it was recorded, one this build does not know included.
+    pub fn recorded_type(&self) -> &str {
+        &self.0.token_type
+    }
+
+    fn key(&self) -> (&str, &str) {
+        (self.0.fingerprint.as_str(), self.recorded_type())
+    }
+}
+
+impl Ord for Token {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+
+impl PartialOrd for Token {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl From<&Credential> for Token {
     fn from(credential: &Credential) -> Self {
-        Self {
-            fingerprint: TokenId(credential.fingerprint.clone()),
-            token_type: credential.token_type.clone(),
-        }
+        Self(credential.clone())
     }
 }
 
@@ -85,7 +105,7 @@ impl Owner {
     pub fn account_is_unknown(&self) -> bool {
         match self {
             Self::Credential(token) => {
-                token.token_type == "unknown" || is_personal(&token.token_type)
+                token.recorded_type() == "unknown" || is_personal(token.recorded_type())
             }
             Self::Account(_) | Self::Unidentified => false,
         }
@@ -265,8 +285,8 @@ impl Accounts {
         let token = Token::from(credential);
         let account = self
             .by_fingerprint
-            .get(&token.fingerprint)
-            .filter(|_| is_personal(&token.token_type));
+            .get(&token.id())
+            .filter(|_| is_personal(token.recorded_type()));
         match account {
             Some(id) => Owner::Account(*id),
             None => Owner::Credential(token),

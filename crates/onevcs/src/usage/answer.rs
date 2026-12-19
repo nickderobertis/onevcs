@@ -365,7 +365,7 @@ fn total(window: &Window<'_>, highest: &Reading) -> Total {
             let highest = window::highest(readings.iter().copied())?;
             let fingerprints: BTreeSet<TokenId> = readings
                 .iter()
-                .filter_map(|reading| Some(reading.token.as_ref()?.fingerprint.clone()))
+                .filter_map(|reading| Some(reading.token.as_ref()?.id()))
                 .collect();
             Some(Sequence {
                 reset,
