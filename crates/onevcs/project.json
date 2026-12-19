@@ -52,6 +52,7 @@
             "onevcs-check-watch",
             "onevcs-usage-report",
             "onevcs-usage-ci-fetch",
+            "onevcs-usage-compaction",
             "onevcs-usage-recording",
             "onevcs-usage-operations"
           ]

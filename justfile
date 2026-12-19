@@ -269,6 +269,11 @@ check-watch-tier := "binary(e2e) & test(/^check_executions::two_runs_sharing_che
 # budgets reads, so they own their edge: a change to nothing they test never runs them.
 usage-ci-fetch-tier := "binary(e2e) & test(/^usage_store::ci_fetch_/)"
 
+# The journeys of the store's compaction, which no change to how a report groups or prints
+# its answer is to run: their own edge, whose inputs are the store, the compaction, what
+# records into it and what reads it.
+usage-compaction-tier := "binary(e2e) & test(/^usage_store::compaction_/)"
+
 # What this crate's own operations are recorded as: their sessions and publications run most of
 # its sources, so they are kept apart from the two tiers beside them, which run few.
 usage-operations-tier := "binary(e2e) & test(/^(request_labels|usage::operations)::/)"
@@ -279,7 +284,7 @@ usage-recording-tier := "binary(e2e) & test(/^usage::/) & not (" + usage-operati
 
 # The usage report's other journeys belong to the report's own project, beside its crate:
 # they drive the built `onevcs`, so they stay in its `e2e` binary.
-usage-report-tier := "binary(e2e) & test(/^usage_store::/) & not (" + usage-ci-fetch-tier + ")"
+usage-report-tier := "binary(e2e) & test(/^usage_store::/) & not (" + usage-ci-fetch-tier + ") & not (" + usage-compaction-tier + ")"
 
 # The project graph's journeys run the real Nx over copies of this checkout, and what they
 # read is its configuration and the scripts that select from it: their own edge.
@@ -290,7 +295,7 @@ graph-tier := "binary(e2e) & test(/^graph::/)"
 coverage-script-tier := "binary(e2e) & test(/^coverage::/)"
 
 # `onevcs-e2e:test` — the binary's remaining journeys.
-e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + usage-ci-fetch-tier + ") & not (" + usage-recording-tier + ") & not (" + usage-operations-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
+e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + usage-ci-fetch-tier + ") & not (" + usage-compaction-tier + ") & not (" + usage-recording-tier + ") & not (" + usage-operations-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
 # `onevcs-scripts-e2e:test` — the journeys over the scripts and packaging.
 scripts-tier := "binary(e2e) & " + scripts-suites
 # `onevcs-contract:test` — the contract tests over workflows, manifests and docs.
@@ -334,6 +339,10 @@ _usage-ci-fetch-test: (_cover "onevcs-usage-ci-fetch" usage-ci-fetch-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _usage-ci-fetch-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-ci-fetch-tier)}} {{recovery-no-tests}}
+_usage-compaction-test: (_cover "onevcs-usage-compaction" usage-compaction-tier)
+# The journeys are Unix-only, so on Windows the tier selects nothing.
+_usage-compaction-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-compaction-tier)}} {{recovery-no-tests}}
 _usage-recording-test: (_cover "onevcs-usage-recording" usage-recording-tier)
 _usage-recording-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-recording-tier)}}
@@ -420,7 +429,7 @@ _contract-test-quick: (_quick contract-tier)
 
 # The coverage floor over every instrumented tier's profile, merged into one report.
 _crate-coverage:
-    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-usage-ci-fetch onevcs-usage-recording onevcs-usage-operations onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
+    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-usage-ci-fetch onevcs-usage-compaction onevcs-usage-recording onevcs-usage-operations onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
 
 # A build of `onevcs` that actually shipped, reading what this one writes. It is a
 # separate cargo project, and `compat/Cargo.toml` says why: two packages named

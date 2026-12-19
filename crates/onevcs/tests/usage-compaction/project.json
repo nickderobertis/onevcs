@@ -1,0 +1,65 @@
+{
+  "name": "onevcs-usage-compaction",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "compactionSource": [
+      "{projectRoot}/project.json",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage-report/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "!{workspaceRoot}/crates/onevcs/src/usage/shim.rs",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/app.rs",
+      "{workspaceRoot}/crates/onevcs/src/cli.rs",
+      "{workspaceRoot}/crates/onevcs/src/home.rs",
+      "{workspaceRoot}/crates/onevcs/src/ids.rs",
+      "{workspaceRoot}/crates/onevcs/src/lock.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/desk.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/download.txt",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-windows/artifact.json",
+      "{workspaceRoot}/docs/contract.md",
+      "{workspaceRoot}/scripts/coverage.sh"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _usage-compaction-test",
+      "inputs": [
+        "compactionSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-usage-compaction.profdata"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-compaction-test-quick",
+      "inputs": [
+        "compactionSource"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}
