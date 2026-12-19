@@ -149,10 +149,10 @@ impl Desk {
     }
 
     /// Has the store's own file of its compactions hold `state`.
-    // llmlint: ignore[tests_mirror_real_usage] the rule is a day long and the binary has no clock to hand it; the file is the stored shape the contract fixes, and another journey holds the binary to writing it.
     pub fn says_of_compaction(&self, state: &str) {
         std::fs::create_dir_all(self.store()).expect("a store");
         let file = self.store().join("compaction.json");
+        // llmlint: ignore[tests_mirror_real_usage] the rule is a day long and the binary has no clock to hand it; the file is the stored shape the contract fixes, and another journey holds the binary to writing it.
         std::fs::write(file, format!("{state}\n")).expect("the compaction's file");
     }
 

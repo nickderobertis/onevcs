@@ -234,7 +234,6 @@ pub fn keep(root: &Path, env: &[(&str, &str)], records: &[Record]) {
 ///
 /// `record()` puts a record this old in a file of its own, so a store that was written to at
 /// the time can only be laid out, in the files the contract names.
-// llmlint: ignore[tests_mirror_real_usage] the thresholds are days long and the binary has no clock to hand it, so only the times of what `record()` itself wrote are changed.
 fn age(from: &Path, to: &Path, days: i64) {
     let by = time::Duration::days(days);
     for file in tree(&from.join("records")) {
@@ -251,6 +250,7 @@ fn age(from: &Path, to: &Path, days: i64) {
             .create(true)
             .open(day.join(name))
             .expect("an earlier hour");
+        // llmlint: ignore-block[tests_mirror_real_usage] the thresholds are days long and the binary has no clock to hand it, so only the times of what `record()` itself wrote are changed.
         for line in std::fs::read_to_string(&file).expect("records").lines() {
             let mut record: Record = serde_json::from_str(line).expect("a record");
             record.at -= by;
@@ -260,6 +260,7 @@ fn age(from: &Path, to: &Path, days: i64) {
             let line = serde_json::to_string(&record).expect("a record") + "\n";
             aged.write_all(line.as_bytes()).expect("a record");
         }
+        // llmlint: ignore-end[tests_mirror_real_usage]
     }
 }
 
