@@ -2315,6 +2315,8 @@ fn an_answer_standard_output_will_not_take_is_an_error_and_not_a_panic() {
 
 #[test]
 fn a_session_s_runs_are_told_apart_by_the_label_every_launcher_links() {
+    // Records already stored, and a launcher that only sets the variable, carry the spelling.
+    assert_eq!(RUN_ID_LABEL, "onepipeline.run_id");
     let desk = Desk::new();
     let mine = pat("mine");
     let reset = now() - 3 * HOUR;
