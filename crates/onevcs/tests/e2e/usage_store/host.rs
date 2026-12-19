@@ -424,7 +424,8 @@ pub fn permit(path: &Path, mode: u32) {
 /// it arrives, and drops the connection on one with nothing routed, answering nothing. Two
 /// reports of `Desk::both_at_once` each wait there for the other, so both have found the
 /// same lookup due before either sends it, and GitHub is then slow to answer anything. On a
-/// desk of [`Desk::shows_its_requests`] it prints what real `gh` does under `GH_DEBUG=api`.
+/// desk of [`Desk::shows_its_requests`] it prints what real `gh` does under `GH_DEBUG=api`,
+/// a refusal's status in place of the one captured.
 const DOUBLE: &str = r#"#!/bin/sh
 dir="$(dirname "$0")/.."
 if [ "$1" = auth ]; then
@@ -442,18 +443,23 @@ if [ "$1" = auth ]; then
 fi
 for arg in "$@"; do last="$arg"; done
 printf '%s\n' "$last" >> "$dir/served"
-case "$GH_DEBUG" in
-  *api*)
-    case "$last" in */zip) shown=download ;; *) shown=rest-query ;; esac
-    path="$(printf '%s' "$last" | sed 's/[&|]/\\&/g')"
-    [ ! -f "$dir/debug/$shown" ] || sed "s|{path}|/$path|" "$dir/debug/$shown" >&2
-    ;;
-esac
 if [ "$last" = user ]; then
   answer="$dir/users/$GH_TOKEN"
 else
   answer="$dir/responses/$(printf '%s' "$last" | tr '/?&=' '____')"
 fi
+case "$GH_DEBUG" in
+  *api*)
+    case "$last" in */zip) shown=download ;; *) shown=rest-query ;; esac
+    status=200
+    if [ -f "$answer.refusal" ]; then
+      shown=rest-query status="$(sed 's/.*HTTP \([0-9]*\).*/\1/' "$answer.refusal")"
+    fi
+    path="$(printf '%s' "$last" | sed 's/[&|]/\\&/g')"
+    [ ! -f "$dir/debug/$shown" ] \
+      || sed "s|{path}|/$path|; s|^< HTTP/2.0 200 OK|< HTTP/2.0 $status .|" "$dir/debug/$shown" >&2
+    ;;
+esac
 [ -d "$dir/meet" ] && sleep 1
 if [ ! -f "$answer" ]; then
   echo "error connecting to api.github.com" >&2

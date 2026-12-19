@@ -1921,6 +1921,63 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
 }
 
 #[test]
+fn ci_fetch_records_a_download_that_was_ended_for_its_size_or_refused_and_shows_no_debug_output() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    desk.set("GH_TOKEN", &mine.value());
+    desk.knows(mine, 1, "dana");
+    let span = (reset - 3000, reset - 300);
+    let named = |id: u64| {
+        let name = Artifact::job_name(&id.to_string(), "build", span);
+        Artifact::named(id, &name, reset - 200)
+    };
+    let large = vec![0; (64 << 20) + 1];
+    desk.lists("acme/alpha", &[vec![named(1).holding(&large), named(2)]]);
+    desk.refuses(&zip_of("acme/alpha", 2), 410, "", "Artifact has expired");
+    desk.shows_its_requests();
+    let before = desk.records().len();
+
+    let report = desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    sent(&report, &desk.served());
+    let undone = list(&report["sources"]["ci"]["not_downloaded"]);
+    let mut why: Vec<&str> = undone
+        .iter()
+        .map(|missed| missed["because"].as_str().expect("why"))
+        .collect();
+    why.sort_unstable();
+    assert_eq!(
+        why,
+        [
+            "the archive is over 67108864 bytes",
+            "the download was refused: gh: refused (HTTP 410)",
+        ]
+    );
+    let records = desk.records();
+    let mut made: Vec<(&str, Option<u16>, onevcs_usage::Outcome)> = records[before..]
+        .iter()
+        .map(|record| {
+            assert_eq!(record.labels["onevcs.verb"], "usage report");
+            (record.route.as_str(), record.status, record.outcome)
+        })
+        .collect();
+    made.sort_by_key(|(route, status, _)| (*route, *status));
+    let zip = "/repos/{owner}/{repo}/actions/artifacts/{n}/zip";
+    assert_eq!(
+        made,
+        [
+            (zip, Some(302), onevcs_usage::Outcome::Answered),
+            (zip, Some(410), onevcs_usage::Outcome::Refused),
+            (
+                "/repos/{owner}/{repo}/actions/artifacts?per_page",
+                Some(200),
+                onevcs_usage::Outcome::Answered
+            ),
+        ]
+    );
+    desk.holds_no_token();
+}
+
+#[test]
 fn a_lookup_nothing_came_of_is_counted_only_if_it_was_sent() {
     let desk = Desk::new();
     let mine = pat("mine");
