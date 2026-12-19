@@ -260,6 +260,7 @@ impl Desk {
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         self.settle(&mut command);
+        command.env("ONEVCS_HOME", self.path("home"));
         command
     }
 
@@ -267,6 +268,7 @@ impl Desk {
     pub fn onevcs(&self) -> Command {
         let mut command = Command::cargo_bin("onevcs").expect("the binary must be built");
         self.settle(&mut command);
+        command.env("ONEVCS_HOME", self.path("home"));
         command
     }
 
@@ -279,7 +281,6 @@ impl Desk {
             .env_clear()
             .env("PATH", std::env::join_paths(path).expect("a PATH"))
             .env("HOME", self.dir.path())
-            .env("ONEVCS_HOME", self.path("home"))
             .env(onevcs_usage::MACHINE_ENV, MACHINE)
             .current_dir(self.dir.path());
         for name in [

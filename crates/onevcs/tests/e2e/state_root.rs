@@ -56,6 +56,9 @@ const HELPERS: &[(&str, &str)] = &[
     // The recorded-stream tier is its own binary, and reads a stream an earlier
     // build wrote out of a state root it makes for itself.
     ("crates/onevcs/tests/recorded.rs", "onevcs"),
+    // The recording journeys' machine, and the live tier's `gh` behind the pass-through.
+    ("crates/onevcs/tests/e2e/usage/desk.rs", "onevcs"),
+    ("crates/onevcs/tests/smoke/recording.rs", "gh"),
 ];
 
 /// What starting this crate's binary looks like in a test source.
