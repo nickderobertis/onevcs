@@ -971,6 +971,75 @@ fn every_remainder_is_exact_where_no_account_is_unknown_and_spans_two_unknowns_o
 }
 
 #[test]
+fn an_oauth_token_is_looked_up_and_joined_to_its_account_as_a_personal_access_token_is() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let [held, unread] = ["held", "unread"].map(|name| token(name, "oauth"));
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(held, 20, span, &core(700, reset), |_, _| {}));
+    desk.set("GH_TOKEN", &mine.value());
+    desk.set("GITHUB_TOKEN", &held.value());
+    desk.names(mine, 1, "dana");
+    desk.names(held, 1, "dana");
+    let asked = ["--window", &reset.to_string()];
+    let report = desk.json(&asked);
+    assert_eq!(desk.served(), ["user"; 2], "one lookup for each token");
+    assert_eq!(
+        desk.owner(held)["account"],
+        json!({"id": 1, "login": "dana"})
+    );
+    let answered = window(&report);
+    assert_eq!(list(&answered["sections"]).len(), 1);
+    let dana = account(answered, "dana");
+    assert_eq!(fingerprints(dana), sorted(&[mine, held]));
+    assert_eq!(figures(dana), exact(700, 30, 670));
+
+    // One whose account nobody has named may be dana's, so both remainders are ranges.
+    desk.keep(&climbing(unread, 40, span, &core(300, reset), |_, _| {}));
+    let report = desk.report(&asked);
+    assert_eq!(desk.served(), [""; 0]);
+    let dana = account(window(&report), "dana");
+    assert!(is_credential(&dana["may_be_one_account_with"][0], unread));
+    assert_eq!(figures(dana), (700, 30, 630, 670));
+    let section = credential(window(&report), unread);
+    assert_eq!(section["owner"]["account_unknown"], true);
+    assert_eq!(figures(section), (300, 40, 260, 630));
+}
+
+#[test]
+fn a_token_whose_window_has_another_limit_is_never_taken_for_the_same_account() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    desk.knows(mine, 1, "dana");
+    let span = (reset - 3000, reset - 300);
+    let [same, other] = ["same", "other"].map(pat);
+    let lower = limit("core", 1000, 350, reset);
+    desk.keep(&climbing(other, 100, span, &lower, |_, _| {}));
+    let asked = ["--window", &reset.to_string()];
+    let apart = |report: &Value| {
+        let section = credential(window(report), other);
+        assert_eq!(section["owner"]["account_unknown"], true);
+        assert_eq!(section["may_be_one_account_with"], json!([]));
+        assert_eq!(figures(section), exact(350, 100, 250));
+    };
+    let report = desk.report(&asked);
+    apart(&report);
+    let dana = account(window(&report), "dana");
+    assert_eq!(dana["may_be_one_account_with"], json!([]));
+    assert_eq!(figures(dana), exact(500, 10, 490));
+
+    // The same calls under the account's own limit do widen its remainder.
+    desk.keep(&climbing(same, 100, span, &core(350, reset), |_, _| {}));
+    let report = desk.report(&asked);
+    apart(&report);
+    let dana = account(window(&report), "dana");
+    let named = list(&dana["may_be_one_account_with"]);
+    assert_eq!(named.len(), 1);
+    assert!(is_credential(&named[0], same));
+    assert_eq!(figures(dana), (500, 10, 390, 490));
+}
+
+#[test]
 fn an_account_lookup_is_tried_three_times_at_most_and_an_hour_apart() {
     let reset = now() - 3 * HOUR;
     let span = (reset - 3000, reset - 300);
@@ -1902,6 +1971,46 @@ fn ci_fetch_stops_downloading_at_a_rate_limit_and_takes_an_artifact_with_no_stat
         let because = one["because"].as_str().expect("why");
         assert!(because.contains("HTTP 429"), "{because}");
     }
+}
+
+#[test]
+fn an_artifact_with_no_stated_end_is_taken_to_last_ninety_days_from_its_creation() {
+    const NINETY_DAYS: i64 = 90 * 24 * HOUR;
+    let desk = Desk::new();
+    let mine = pat("mine");
+    // A window both artifacts hold calls of, which ended before either was uploaded.
+    let reset = now() - NINETY_DAYS - 2 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let held = |id: u64, n: usize, created: i64| {
+        let its = climbing(mine, n, span, &core(400, reset), |_, _| {});
+        let ci = job("acme/alpha", "build", &id.to_string());
+        Artifact::of(id, &ci, its, created).without_expiry()
+    };
+    let kept = held(2, 5, now() - NINETY_DAYS + HOUR);
+    let ended = held(1, 7, now() - NINETY_DAYS - HOUR);
+    let until = |artifact: &Artifact| stamp(artifact.created + NINETY_DAYS);
+    let (kept_until, ended_at) = (until(&kept), until(&ended));
+    desk.lists("acme/alpha", &[vec![kept, ended]]);
+    let window_arg = reset.to_string();
+    let report = desk.report(&["--window", &window_arg, "--ci", "acme/alpha"]);
+    assert_eq!(
+        desk.served(),
+        [page("acme/alpha", 1), zip_of("acme/alpha", 2)],
+        "the one past its ninety days is not asked for"
+    );
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(400, 5, 395)
+    );
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    let listing = read_json(&cache.join("listing.json"));
+    let ends: Vec<&Value> = list(&listing["artifacts"])
+        .iter()
+        .map(|artifact| &artifact["expires_at"])
+        .collect();
+    assert_eq!(ends, [&kept_until, &ended_at]);
+    let entry = read_json(&cache.join("2/artifact.json"));
+    assert_eq!(entry["expires_at"], kept_until);
 }
 
 #[test]
