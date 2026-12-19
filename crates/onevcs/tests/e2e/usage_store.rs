@@ -1066,6 +1066,17 @@ fn a_lookup_is_not_spent_on_a_token_that_could_not_answer_or_that_nobody_here_us
     );
     assert_eq!(lookups(&desk), 0);
 
+    // Spent GraphQL points refuse nothing `GET /user` is charged to.
+    let desk = Desk::new();
+    let points = limit("graphql", 5000, 5000, reset);
+    desk.keep(&climbing(mine, 2, span, &points, |_, record| {
+        graphql(record, 1, CostBasis::Reported);
+    }));
+    desk.names(mine, 1, "dana");
+    desk.set("GH_TOKEN", &mine.value());
+    account_of(window(&desk.json(&[])), "dana", "graphql");
+    assert_eq!(lookups(&desk), 1);
+
     // One only a CI job used, though this machine could read it.
     let desk = Desk::new();
     let theirs = pat("theirs");
@@ -1592,6 +1603,7 @@ fn ci_fetch_replaces_what_it_kept_and_can_no_longer_read() {
         "{".to_owned(),
         changed("schema_version", 2.into()),
         changed("next_page", 0.into()),
+        changed("listed_at", "yesterday".into()),
         changed("listed_at", "0000-01-01T00:00:00Z".into()),
         changed("complete_from", stamp(now() + 24 * HOUR).into()),
     ] {
@@ -2377,9 +2389,8 @@ fn a_lookup_lost_after_gh_started_counts_for_good_and_one_that_never_started_doe
     // A parent that ignores its children's ends has the system discard them, so `gh` runs
     // and sends its request and how it ended cannot be read.
     desk.set("ONEVCS_GH", &gh);
-    let ignoring = ["perl", "-e", "$SIG{CHLD} = 'IGNORE'; exec @ARGV"];
     for attempt in 1..=3 {
-        assert_eq!(counted(&ignoring), 1);
+        assert_eq!(counted(&ENDS_UNREAD), 1);
         assert_eq!(lookups(&desk), 1, "it was sent");
         assert_eq!(desk.owner(mine)["state"], "pending");
         assert_eq!(desk.owner(mine)["attempts"], attempt);
@@ -2545,8 +2556,9 @@ fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_re
     // Where nothing may be written to a file, whatever else the process may do.
     const NO_FILE_GROWS: [&str; 4] = ["sh", "-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"];
     // What stops it being kept: no place to unpack it, a record file that cannot be
-    // written, the mark of a whole entry that cannot be, or a place already taken.
-    for stopped_at in ["unpacking", "records", "mark", "place"] {
+    // written, the mark of a whole entry that cannot be, a place already taken, or a name
+    // that leads nowhere.
+    for stopped_at in ["unpacking", "records", "mark", "place", "name"] {
         let desk = Desk::new();
         let (mine, reset) = an_ended_window(&desk);
         let held = match stopped_at {
@@ -2579,6 +2591,7 @@ fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_re
                 std::fs::create_dir_all(closed.join("2026-01-01")).expect("a half-kept entry");
                 permit(&closed, 0o555);
             }
+            "name" => std::os::unix::fs::symlink("nowhere", &entry).expect("a stray link"),
             _ => {}
         }
         let mut command = desk.launched(launcher, &asked);
@@ -2588,6 +2601,7 @@ fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_re
         match stopped_at {
             "unpacking" => permit(&cache, 0o755),
             "place" => permit(&closed, 0o755),
+            "name" => std::fs::remove_file(&entry).expect("the link goes"),
             _ => {}
         }
         let said = String::from_utf8_lossy(&run.stderr);
@@ -2746,5 +2760,468 @@ fn a_floor_in_the_spend_of_a_token_that_may_share_the_account_bounds_the_remaind
         assert_eq!(figures(section(who)), expected);
         assert_eq!(section(who)["recorded_spend"]["at_least"], floor);
         assert_eq!(section(who)["remainder"]["at_most"], true);
+    }
+}
+
+/// The one reason a list of missed jobs or repositories gives.
+fn only_because(missed: &Value) -> &str {
+    let missed = list(missed);
+    assert_eq!(missed.len(), 1, "{missed:#?}");
+    missed[0]["because"].as_str().expect("why")
+}
+
+/// Runs a report as a child of a process whose system discards how its children end, so
+/// `gh` runs to its end and that end cannot be read.
+const ENDS_UNREAD: [&str; 3] = ["perl", "-e", "$SIG{CHLD} = 'IGNORE'; exec @ARGV"];
+
+#[test]
+fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_it_started_is() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let held = five_calls(mine, reset, 7);
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha", "--json"];
+    desk.lists(
+        "acme/alpha",
+        &[vec![Artifact::named(7, &held.name, held.created)]],
+    );
+    desk.json(&asked[..4]);
+    desk.lists("acme/alpha", &[vec![held]]);
+    desk.served();
+    let entry = desk.store().join("ci-cache/acme/alpha/7");
+    let missed = |launcher: &[&str], downloads: u64| {
+        let run = desk.launched(launcher, &asked).output();
+        let run = run.expect("the binary runs");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{said}");
+        let report: Value = serde_json::from_slice(&run.stdout).expect("a report");
+        let requests = &report["sources"]["requests"];
+        assert_eq!(requests["downloads"], downloads);
+        assert_eq!(requests["sent"], downloads);
+        assert_eq!(
+            figures(credential(window(&report), mine)),
+            exact(500, 10, 490),
+            "its spend is left in the remainder"
+        );
+        assert!(!entry.exists());
+        only_because(&report["sources"]["ci"]["not_downloaded"]).to_owned()
+    };
+
+    let nowhere = desk.path().join("absent").display().to_string();
+    desk.set("TMPDIR", &nowhere);
+    let because = missed(&["env"], 0);
+    assert!(because.contains("cannot keep what is said by"), "{because}");
+    assert_eq!(desk.served(), [""; 0], "gh was never started");
+    desk.unset("TMPDIR");
+
+    let because = missed(&ENDS_UNREAD, 1);
+    assert!(because.contains("cannot read the answer of"), "{because}");
+    assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "it was sent");
+
+    let report = desk.report(&asked[..4]);
+    assert_eq!(report["sources"]["ci"]["not_downloaded"], json!([]));
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 15, 485)
+    );
+    assert_eq!(desk.served(), [zip_of("acme/alpha", 7)]);
+}
+
+#[test]
+fn a_kept_listing_answers_where_its_turn_cannot_be_taken_or_github_not_asked_again() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let unread = Artifact::named(
+        2,
+        &Artifact::job_name("2", "build", (reset - 3000, reset - 300)),
+        reset - 200,
+    );
+    desk.lists("acme/alpha", &[vec![five_calls(mine, reset, 1), unread]]);
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha"];
+    let first = desk.json(&asked);
+    desk.served();
+    let kept_answers = |report: &Value| {
+        let ci = &report["sources"]["ci"];
+        assert_eq!(ci["repositories"][0]["kept"], true);
+        assert_eq!(
+            ci["repositories"][0]["listed_at"],
+            first["sources"]["ci"]["repositories"][0]["listed_at"]
+        );
+        assert_eq!(
+            figures(credential(window(report), mine)),
+            exact(500, 15, 485),
+            "the job already downloaded still counts"
+        );
+        only_because(&ci["not_listed"]).to_owned()
+    };
+
+    let lock = desk.store().join("ci-cache/acme/alpha/listing.lock");
+    std::fs::remove_file(&lock).expect("the lock goes");
+    std::fs::create_dir(&lock).expect("a directory where the lock goes");
+    let report = desk.report(&asked);
+    let because = kept_answers(&report);
+    assert!(because.contains("listing.lock"), "{because}");
+    // Nor can a job that is not kept be downloaded without that turn.
+    let because = only_because(&report["sources"]["ci"]["not_downloaded"]);
+    assert!(because.contains("listing.lock"), "{because}");
+    assert_eq!(desk.served(), [""; 0]);
+    std::fs::remove_dir(&lock).expect("the lock's place is cleared");
+
+    // Asked to list again with no `gh` to ask.
+    let gh = desk.path().join("bin/gh").display().to_string();
+    let missing = desk.path().join("bin/absent").display().to_string();
+    desk.set("ONEVCS_GH", &missing);
+    let refreshed = [&asked[..], &["--refresh"]].concat();
+    let report = desk.report(&refreshed);
+    let because = kept_answers(&report);
+    assert!(because.contains("bin/absent"), "{because}");
+    assert_eq!(report["sources"]["requests"]["sent"], 0);
+    desk.set("ONEVCS_GH", &gh);
+
+    // And asked of a GitHub that refuses without saying why.
+    desk.prints(&page("acme/alpha", 1), "HTTP/2.0 404 Not Found\r\n\r\n{}");
+    let because = kept_answers(&desk.report(&refreshed));
+    assert!(because.contains("GitHub answered HTTP 404"), "{because}");
+}
+
+#[test]
+fn account_lookups_stop_at_sixty_and_the_next_report_asks_for_the_tokens_left() {
+    let desk = Desk::new();
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let tokens: Vec<host::Token> = (0..62)
+        .map(|at| pat(Box::leak(format!("person-{at}").into_boxed_str())))
+        .collect();
+    for (at, token) in tokens.iter().enumerate() {
+        desk.keep(&climbing(*token, 1, span, &core(10, reset), |_, _| {}));
+        desk.names(*token, at as u64 + 1, &format!("person-{at}"));
+    }
+    desk.signed_in_to_each(&tokens);
+    desk.lists("acme/alpha", &[vec![]]);
+    let unasked = || {
+        let of = |token: &&host::Token| !desk.owner_path(**token).exists();
+        tokens.iter().filter(of).count()
+    };
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha"];
+    let accounts = |report: &Value| {
+        let named = |section: &&Value| section["owner"]["kind"] == "account";
+        let sections = list(&window(report)["sections"]);
+        assert_eq!(sections.len(), 62);
+        sections.iter().filter(named).count()
+    };
+
+    let report = desk.json(&asked);
+    let requests = &report["sources"]["requests"];
+    assert_eq!(requests["account_lookups"], 60);
+    assert_eq!(requests["sent"], 60);
+    assert_eq!(desk.served(), ["user"; 60], "and nothing of CI's");
+    assert_eq!(accounts(&report), 60);
+    assert_eq!(unasked(), 2, "no attempt is written for one not asked");
+    let because = only_because(&report["sources"]["ci"]["not_listed"]);
+    assert!(because.contains("60 requests"), "{because}");
+
+    let report = desk.json(&asked);
+    let listing = page("acme/alpha", 1);
+    assert_eq!(desk.served(), ["user", "user", listing.as_str()]);
+    assert_eq!(accounts(&report), 62);
+    assert_eq!(unasked(), 0);
+    assert_eq!(report["sources"]["ci"]["not_listed"], json!([]));
+}
+
+#[test]
+fn a_search_for_the_last_exhausted_window_says_what_it_could_not_read() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let counted = |report: &Value, lines: u64| {
+        assert_eq!(report["sources"]["unreadable"], lines);
+        let said = strings(&report["statements"]).join("\n");
+        let unread = format!("{lines} of the records asked for could not be read");
+        assert_eq!(said.contains(&unread), lines > 0, "{said}");
+        said
+    };
+    let asked = ["--window", "last-exhausted"];
+    // What the torn line said is anybody's guess, a window running out included.
+    desk.keep(&[call(mine, at(now() - 5 * HOUR))]);
+    counted(&desk.report(&asked), 0);
+    let recent = tree(&desk.store().join("records"));
+    assert_eq!(recent.len(), 1);
+    let mut text = std::fs::read_to_string(&recent[0]).expect("records");
+    text.push_str("torn\n");
+    std::fs::write(&recent[0], text).expect("a torn line");
+    let report = desk.report(&asked);
+    assert_eq!(report["windows"], json!([]));
+    let said = counted(&report, 1);
+    assert!(said.contains("recorded no exhausted window"), "{said}");
+
+    // An earlier window that did run out is answered, the line after it still counted.
+    let reset = now() - 48 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(5000, reset), |_, _| {}));
+    let report = desk.report(&asked);
+    assert_eq!(window(&report)["reset"], reset);
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(5000, 10, 4990)
+    );
+    counted(&report, 1);
+    // Asked for by its reset, nothing that far on is read.
+    counted(&desk.report(&["--window", &reset.to_string()]), 0);
+    assert_eq!(desk.served(), [""; 0]);
+}
+
+#[test]
+fn an_account_file_nothing_can_read_is_named_and_its_token_never_asked_about() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    desk.names(mine, 1, "dana");
+    desk.signed_in("dana", mine);
+    let window_arg = reset.to_string();
+    let asked = ["--window", window_arg.as_str()];
+    let named = |why: &str| {
+        let report = desk.report(&asked);
+        credential(window(&report), mine);
+        let said = strings(&report["statements"]).join("\n");
+        assert!(said.contains(why), "{why}: {said}");
+        assert!(said.contains(&mine.fingerprint()), "{said}");
+        assert_eq!(desk.served(), [""; 0], "{why}");
+    };
+    desk.knows(mine, 1, "dana");
+    let kept = desk.owner(mine);
+    for (key, value, why) in [
+        ("schema_version", json!(2), "schema_version 2"),
+        ("attempts", json!(0), "attempts 0"),
+        ("attempts", json!(4), "attempts 4"),
+        ("last_attempt_at", json!("yesterday"), "not an account file"),
+    ] {
+        let mut other = kept.clone();
+        other[key] = value;
+        desk.owner_file(mine, &other);
+        named(why);
+    }
+    desk.owner_file(mine, &kept);
+    permit(&desk.owner_path(mine), 0o000);
+    named("cannot read ");
+    permit(&desk.owner_path(mine), 0o644);
+
+    // One damaged after the lookup was found due, while `gh` was handing over the token.
+    std::fs::remove_file(desk.owner_path(mine)).expect("the file goes");
+    desk.before_each_answer(&format!(
+        "printf '{{' > '{}'",
+        desk.owner_path(mine).display()
+    ));
+    named("not an account file");
+    desk.before_each_answer("");
+    std::fs::remove_file(desk.owner_path(mine)).expect("a person deletes it");
+    account(window(&desk.report(&asked)), "dana");
+    assert_eq!(lookups(&desk), 1);
+}
+
+#[test]
+fn gh_is_asked_for_its_active_token_where_its_configuration_lists_no_account() {
+    let others = "git.example.com:\n    users:\n        dana:\n";
+    for hosts in [
+        others,
+        "github.com:\n    user: dana\n",
+        "github.com:\n    users: 3\n",
+        "{",
+    ] {
+        let desk = Desk::new();
+        let (mine, reset) = an_ended_window(&desk);
+        desk.names(mine, 1, "dana");
+        desk.signed_in("active", mine);
+        let listed = desk.path().join(".config/gh/hosts.yml");
+        std::fs::write(listed, hosts).expect("hosts.yml");
+        let report = desk.json(&["--window", &reset.to_string()]);
+        account(window(&report), "dana");
+        assert_eq!(lookups(&desk), 1, "{hosts}");
+    }
+}
+
+#[test]
+fn ci_fetch_names_each_artifact_whose_name_or_archive_is_damaged() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let (first, last) = (reset - 3000, reset - 300);
+    let entry = "records/2026-01-01/00.jsonl";
+    let whole = archive(entry, b"{}");
+    // The entry's own header, then what follows that header's 30 bytes and the name, then
+    // the name.
+    let mut headless = whole.clone();
+    headless[0] = 0;
+    let mut torn = whole.clone();
+    torn[30 + entry.len()] ^= 0xff;
+    let mut unnamed = archive("records/2026-01-01/é.jsonl", b"{}");
+    for at in 0..unnamed.len() - 1 {
+        if unnamed[at..].starts_with("é".as_bytes()) {
+            unnamed[at] = 0xff;
+        }
+    }
+    let strays = archive_of(&[
+        ("notes", b"x"),
+        ("records", b"x"),
+        ("records/00.jsonl", b"x"),
+    ]);
+    let damaged: Vec<Artifact> = [&headless, &torn, &unnamed, &strays]
+        .iter()
+        .zip(10..)
+        .map(|(bytes, id)| {
+            let name = Artifact::job_name(&id.to_string(), "build", (first, last));
+            Artifact::named(id, &name, reset - 200).holding(bytes)
+        })
+        .collect();
+    let misnamed: Vec<Artifact> = [
+        format!("github-usage-{first}"),
+        format!("github-usage-{first}-soon-1-1-build"),
+        format!("github-usage-{first}-{last}"),
+        format!("github-usage-{first}-{last}-"),
+        format!("github-usage-{last}-{first}-1-1-build"),
+    ]
+    .iter()
+    .zip(20..)
+    .map(|(name, id)| Artifact::named(id, name, reset - 200))
+    .collect();
+    desk.lists("acme/alpha", &[damaged, misnamed]);
+    let report = desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    let archives = |path: &String| path.ends_with("/zip");
+    assert_eq!(
+        desk.served().into_iter().filter(archives).count(),
+        4,
+        "none is asked for by a name that says nothing"
+    );
+    let undone = list(&report["sources"]["ci"]["not_downloaded"]);
+    let of = |why: &str| {
+        let says = |one: &&Value| one["because"].as_str().expect("why").contains(why);
+        undone.iter().filter(says).count()
+    };
+    assert_eq!(undone.len(), 9, "{undone:#?}");
+    assert_eq!(
+        of("it is not an archive of usage records"),
+        4,
+        "{undone:#?}"
+    );
+    assert_eq!(of("it holds no record file"), 2, "{undone:#?}");
+    assert_eq!(
+        of("does not say when its calls were made"),
+        5,
+        "{undone:#?}"
+    );
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 10, 490)
+    );
+}
+
+#[test]
+fn ci_fetch_of_registered_repositories_passes_over_other_hosts_and_refuses_a_registry_it_cannot_read(
+) {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    desk.registers("acme/alpha");
+    desk.registers_from("gitlab.com", "acme/beta");
+    desk.lists("acme/alpha", &[vec![five_calls(mine, reset, 1)]]);
+    desk.served();
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "registered"];
+    let report = desk.report(&asked);
+    let listed = list(&report["sources"]["ci"]["repositories"]);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["repository"], "acme/alpha");
+    assert_eq!(report["sources"]["ci"]["not_listed"], json!([]));
+    assert_eq!(
+        desk.served(),
+        [page("acme/alpha", 1), zip_of("acme/alpha", 1)]
+    );
+
+    let registry = desk.path().join("home/registry.json");
+    std::fs::write(&registry, "{").expect("a damaged registry");
+    desk.onevcs()
+        .args(["usage", "report"])
+        .args(asked)
+        .assert()
+        .code(2)
+        .stderr(predicates::str::contains("registry.json"));
+    assert_eq!(desk.served(), [""; 0]);
+}
+
+#[test]
+fn a_call_naming_no_token_or_repository_and_a_job_silent_in_the_window_are_shown_as_that() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() + 1800;
+    let span = (now() - 900, now() - 60);
+    let mut made = climbing(mine, 3, span, &core(50, reset), |_, record| {
+        record.repository = None;
+    });
+    // Beside its `core` window, a query nothing read a limit off.
+    made.extend(calls(mine, 1, span, |_, record| {
+        graphql(record, 1, CostBasis::Reported);
+    }));
+    made.extend(climbing(mine, 1, span, &core(9, reset), |_, record| {
+        record.credential = None;
+    }));
+    desk.keep(&made);
+    // Its name spans the window, and its one call was made long before it.
+    let before = (now() - 9 * HOUR, now() - 9 * HOUR + 60);
+    let its = calls(mine, 1, before, |_, _| {});
+    let mut silent = Artifact::of(1, &job("acme/alpha", "build", "1"), its, now() - 30);
+    silent.name = Artifact::job_name("1", "build", (before.0, now() - 60));
+    desk.lists("acme/alpha", &[vec![silent]]);
+    // The signed-in token is asked about: what nobody's token read says nothing of it.
+    desk.names(mine, 1, "dana");
+    desk.set("GH_TOKEN", &mine.value());
+
+    let asked = ["--ci", "acme/alpha", "--by", "repository"];
+    let report = desk.report(&asked);
+    let answered = window(&report);
+    let dana = account(answered, "dana");
+    assert_eq!(figures(dana), exact(50, 3, 47));
+    assert_eq!(rows(&dana["answered"], "repository"), [(Value::Null, 3)]);
+    let queries = account_of(answered, "dana", "graphql");
+    assert_eq!(queries["answered"]["calls"], 1);
+    assert_eq!(queries["total"], Value::Null);
+    let by_reset = desk.report(&["--window", &reset.to_string(), "--by", "repository"]);
+    assert_eq!(
+        account_of(window(&by_reset), "dana", "graphql")["answered"],
+        queries["answered"]
+    );
+    let unidentified = |section: &&Value| section["owner"]["kind"] == "unidentified";
+    let nobody_s: Vec<&Value> = list(&answered["sections"])
+        .iter()
+        .filter(unidentified)
+        .collect();
+    assert_eq!(nobody_s.len(), 1);
+    assert_eq!(figures(nobody_s[0]), exact(9, 1, 8));
+    assert_eq!(report["sources"]["ci"]["jobs"][0]["job"], Value::Null);
+    let human = desk.human(&asked);
+    for said in [
+        "unidentified: calls whose token could not be read",
+        "acme/alpha · no record near this window",
+        "over 1 call\n",
+        "(none named)",
+    ] {
+        assert!(human.contains(said), "{said} in {human}");
+    }
+}
+
+#[test]
+fn a_range_of_times_is_the_range_of_their_epoch_seconds() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let seconds = format!("{}..{}", reset - 1800, reset - 600);
+    let times = format!("{}..{}", stamp(reset - 1800), stamp(reset - 600));
+    let report = desk.report(&["--window", &times]);
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 10, 490)
+    );
+    assert_eq!(report, desk.report(&["--window", &seconds]));
+    for wrong in ["1969-12-31T00:00:00Z..100", "soon..100"] {
+        desk.onevcs()
+            .args(["usage", "report", "--window", wrong])
+            .assert()
+            .code(2)
+            .stderr(predicates::str::contains("an RFC 3339 time"));
     }
 }

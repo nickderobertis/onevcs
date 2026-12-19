@@ -384,7 +384,9 @@ fn look_up_one(
     store(root, fingerprint, learned, attempts, now)
 }
 
-/// Undoes the attempt written for a request that never left: it cost GitHub nothing.
+/// Undoes the attempt written for a request that never left: it cost GitHub nothing. No
+/// test fails the undoing itself, which takes the directory changing between the write
+/// just made and this one; it is the error the write before it is driven to.
 fn put_back(root: &Path, fingerprint: &TokenId, before: &Standing) -> crate::Result<()> {
     match before {
         Standing::Pending { attempts, last } => store(

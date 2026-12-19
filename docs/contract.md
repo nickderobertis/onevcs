@@ -8384,7 +8384,8 @@ them. Nothing is summed across owners or windows.
 **Choosing.** A range answers every window overlapping it, each whole and as naming its
 reset answers it. For a window named by reset, another owner's calls in the same hour are
 listed with the reset to ask for. `last-exhausted` reads this machine's records alone,
-within their 30 days, and where they show no exhausted window says so and sends nothing.
+within their 30 days, and where they show no exhausted window says so and sends nothing;
+records it could not read on the way there are counted in `unreadable`, as any others are.
 
 **What it sends**, 60 requests at most, the report giving the count:
 

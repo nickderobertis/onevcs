@@ -20,6 +20,9 @@ use super::{records, ReportRequest, Unreadable, WindowChoice, HOUR, SAME_RESET};
 /// How far back this machine keeps its records.
 const RETENTION_DAYS: i64 = 30;
 
+/// The clock hours those days touch, the one being written to included.
+const SEARCHED_HOURS: i64 = RETENTION_DAYS * 24 + 1;
+
 /// A window choice with nothing left to find out: what to answer, at what moment.
 #[derive(Debug, Clone, Copy)]
 enum Chosen {
@@ -69,6 +72,9 @@ pub(super) fn answer(
         .resource
         .as_ref()
         .map(|name| name.as_str().to_owned());
+    // Where `last-exhausted` met a record it could not read: how far on from its answer the
+    // search had begun, since any such record may have shown a later window running out.
+    let mut searched_to = None;
     let chosen = match &request.window {
         WindowChoice::Current => Chosen::Live { now: seconds },
         WindowChoice::Reset(reset) => Chosen::Reset(i64::from(*reset)),
@@ -76,18 +82,29 @@ pub(super) fn answer(
             from: i64::from(range.from),
             to: i64::from(range.to),
         },
-        WindowChoice::LastExhausted => match last_exhausted(root, resource.as_deref(), seconds) {
-            Some((exhausted, reset)) => {
-                resource = Some(exhausted);
-                Chosen::Reset(reset)
-            }
-            None => return Ok(no_exhausted_window(request)),
-        },
+        WindowChoice::LastExhausted => {
+            let search = last_exhausted(root, resource.as_deref(), seconds);
+            let Some((exhausted, reset)) = search.latest else {
+                let unreadable = search
+                    .damaged_to
+                    .map_or_else(Unreadable::default, |newest| {
+                        records(root, newest - SEARCHED_HOURS * HOUR, newest).1
+                    });
+                return Ok(no_exhausted_window(request, &unreadable));
+            };
+            resource = Some(exhausted);
+            searched_to = search.damaged_to;
+            Chosen::Reset(reset)
+        }
     };
     let resource = resource.as_deref();
 
     let (from, to) = chosen.read_span();
     let (local, mut unreadable) = records(root, from, to);
+    if let Some(newest) = searched_to.filter(|newest| *newest > to) {
+        // Read as one span, so that nothing both reads met is counted twice.
+        unreadable = records(root, from, newest).1;
+    }
     let mut requests = Requests::default();
     {
         let accounts = Accounts::known(root, local.iter());
@@ -163,7 +180,12 @@ fn unread_lines(unreadable: &Unreadable) -> Option<String> {
     ))
 }
 
-fn no_exhausted_window(request: &ReportRequest) -> Report {
+fn no_exhausted_window(request: &ReportRequest, unreadable: &Unreadable) -> Report {
+    let none_recorded = format!(
+        "this machine recorded no exhausted window within its {RETENTION_DAYS}-day retention; \
+         name the window to ask about, --window <the epoch second it resets at> or --window \
+         <from>..<to>, with --ci <owner/name> for its CI jobs"
+    );
     Report {
         schema_version: Report::SCHEMA_VERSION,
         asked: request.window.to_string(),
@@ -171,22 +193,28 @@ fn no_exhausted_window(request: &ReportRequest) -> Report {
             machine: onevcs_usage::machine(),
             ci: None,
             requests: Requests::default().sent(),
-            unreadable: 0,
+            unreadable: unreadable.count,
         },
         windows: Vec::new(),
-        statements: vec![format!(
-            "this machine recorded no exhausted window within its {RETENTION_DAYS}-day retention; \
-             name the window to ask about, --window <the epoch second it resets at> or --window \
-             <from>..<to>, with --ci <owner/name> for its CI jobs"
-        )],
+        statements: std::iter::once(none_recorded)
+            .chain(unread_lines(unreadable))
+            .collect(),
     }
 }
 
-/// The resource and reset of the latest window this machine recorded running out.
+/// What looking for the latest exhausted window came to.
+struct Search {
+    /// Its resource and reset.
+    latest: Option<(String, i64)>,
+    /// The end of the span searched, where something in it could not be read.
+    damaged_to: Option<i64>,
+}
+
+/// The latest window this machine recorded running out.
 ///
 /// Read backwards an hour at a time, so the usual answer costs a few hours' files rather
 /// than the whole store.
-fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Option<(String, i64)> {
+fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Search {
     let ran_out = |record: &Record| {
         record.rate_limit_kind == Some(RateLimitKind::Primary)
             || (record.outcome != Outcome::Cached
@@ -195,9 +223,12 @@ fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Option<(Stri
                 }))
     };
     let newest = (now.div_euclid(HOUR) + 1) * HOUR;
-    for hour in 0..=RETENTION_DAYS * 24 {
+    let mut damaged_to = None;
+    for hour in 0..SEARCHED_HOURS {
         let end = newest - hour * HOUR;
-        if !records(root, end - HOUR, end).0.iter().any(ran_out) {
+        let (recorded, unreadable) = records(root, end - HOUR, end);
+        damaged_to = damaged_to.or((unreadable.count > 0).then_some(newest));
+        if !recorded.iter().any(ran_out) {
             continue;
         }
         // Two hours further back holds every window the evidence could belong to, and any
@@ -214,10 +245,16 @@ fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Option<(Stri
             })
             .max();
         if let Some((reset, _, resource)) = latest {
-            return Some((resource, reset));
+            return Search {
+                latest: Some((resource, reset)),
+                damaged_to,
+            };
         }
     }
-    None
+    Search {
+        latest: None,
+        damaged_to,
+    }
 }
 
 fn asked_for(resource: Option<&str>, of: &str) -> bool {

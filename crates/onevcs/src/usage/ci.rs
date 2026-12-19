@@ -573,8 +573,7 @@ fn unpack(archive: &[u8], into: &Path) -> Result<(), String> {
         let mut file = archive
             .by_index(index)
             .map_err(|e| unusable(e.to_string()))?;
-        let named = file.name().map_err(|e| unusable(e.to_string()))?;
-        let Some((day, hour)) = record_file(&named) else {
+        let Some((day, hour)) = file.name().ok().and_then(|named| record_file(&named)) else {
             continue;
         };
         let directory = into.join("records").join(day);

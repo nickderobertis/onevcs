@@ -539,6 +539,17 @@ impl Desk {
         std::fs::write(held, token.value()).expect("the token gh holds");
     }
 
+    /// Signs `gh` in to an account of its own for each of `tokens`.
+    pub fn signed_in_to_each(&self, tokens: &[Token]) {
+        let mut hosts = "github.com:\n    users:\n".to_owned();
+        for token in tokens {
+            self.signed_in(token.name, *token);
+            hosts.push_str(&format!("        {}:\n", token.name));
+        }
+        let listed = self.path().join(".config/gh/hosts.yml");
+        std::fs::write(listed, hosts).expect("hosts.yml");
+    }
+
     /// GitHub answers `GET /user` with `token` by naming an account.
     pub fn names(&self, token: Token, id: u64, login: &str) {
         self.answers_user(
@@ -627,6 +638,11 @@ impl Desk {
 
     /// Registers `repository` the way an operator does, over a real checkout.
     pub fn registers(&self, repository: &str) {
+        self.registers_from("github.com", repository);
+    }
+
+    /// The same, its origin on `host`.
+    pub fn registers_from(&self, host: &str, repository: &str) {
         let checkout = self.path().join("src").join(repository);
         std::fs::create_dir_all(&checkout).expect("a checkout");
         let made = std::process::Command::new("git")
@@ -638,7 +654,7 @@ impl Desk {
         self.onevcs()
             .arg("register")
             .arg(&checkout)
-            .args(["--origin", &format!("https://github.com/{repository}.git")])
+            .args(["--origin", &format!("https://{host}/{repository}.git")])
             .assert()
             .success();
     }

@@ -192,7 +192,9 @@ pub(crate) fn output_within(
     use std::io::{Read as _, Seek as _};
 
     // A file rather than a second pipe: a `gh` blocked writing one pipe never closes the
-    // other, and only one is read at a time here.
+    // other, and only one is read at a time here. The suite fails its creation and the wait
+    // below; duplicating it and reading either back take the same two paths, and fail only
+    // where the system runs out of descriptors or its own pipe or disk breaks.
     let unsaid = |cause| Fault::NotStarted(error::at("keep what is said by", &program())(cause));
     let mut said = tempfile::tempfile().map_err(unsaid)?;
     let saying = said.try_clone().map_err(unsaid)?;
