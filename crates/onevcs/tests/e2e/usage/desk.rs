@@ -28,6 +28,12 @@ pub const HELD: &str = "gho_stand-in-held-token";
 const SUFFIX: &str = std::env::consts::EXE_SUFFIX;
 
 #[cfg(unix)]
+/// The response `gh api --include` prints of a body.
+pub fn included(body: &str) -> String {
+    format!("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{body}")
+}
+
+#[cfg(unix)]
 pub fn fingerprint(token: &str) -> String {
     let digest = sha2::Sha256::digest(token);
     digest[..4].iter().map(|b| format!("{b:02x}")).collect()

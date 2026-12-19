@@ -47,7 +47,7 @@ fn say(said: Said) -> Saying {
 /// library operations, and an operation runs others.
 ///
 /// A journey drives each kind of caller: a command, an operation one renders, and one none
-/// does (`tests/e2e/usage/unix.rs`). One apiece for some fifty operations would each set up
+/// does (`tests/e2e/usage/operations.rs`). One apiece for some fifty operations would each set up
 /// the repository, change request or release it is about, to see one literal again. That every
 /// operation says its own is held by `tests/contract.rs` instead, read out of these sources
 /// against the table of what each command renders.

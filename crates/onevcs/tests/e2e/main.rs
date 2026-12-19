@@ -483,12 +483,14 @@ mod sweep;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod term_levels;
-// The shim's journeys run on every platform; what needs a POSIX host is in `usage/unix.rs`.
+// The shim's journeys run on every platform; what needs a POSIX host is in `usage/unix.rs`,
+// and what this crate's own verbs are recorded as in `usage/operations.rs`.
 // `usage/desk.rs` carries the reason for the one program substituted in full.
 // llmlint: ignore[e2e_not_mocked] the substitution is the one noted above.
 mod usage;
 // Unix only: built on `world.rs`'s POSIX fixture. Its own header carries the reason for the
-// one program substituted.
+// one program substituted. It runs in `onevcs-usage-operations`, whose inputs are the
+// sources these operations run, and never in `onevcs-e2e`.
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] the substitution is the one noted above.
 mod request_labels;

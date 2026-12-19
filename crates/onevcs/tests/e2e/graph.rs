@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 20] = [
+const GATE_PROJECTS: [&str; 21] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -44,6 +44,7 @@ const GATE_PROJECTS: [&str; 20] = [
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
     "onevcs-usage-ci-fetch",
+    "onevcs-usage-operations",
     "onevcs-usage-recording",
     "onevcs-usage-report",
     "onevcs-usage-workload",
@@ -335,6 +336,7 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
                 "onevcs-scripts-e2e",
                 "onevcs-sessionless-e2e",
                 "onevcs-usage-ci-fetch",
+                "onevcs-usage-operations",
                 "onevcs-usage-recording",
                 "onevcs-usage-report",
             ][..],
@@ -426,28 +428,61 @@ fn export_bounds_only_follow_the_files_their_journeys_read() {
 #[test]
 fn the_recording_journeys_follow_what_they_drive_and_not_other_commands_or_suites() {
     let checkout = Checkout::new();
-    for (path, expected) in [
-        ("crates/onevcs/src/usage/shim.rs", true),
-        ("crates/onevcs/src/gh.rs", true),
-        ("crates/onevcs/src/publish.rs", true),
-        ("crates/onevcs-usage/src/store.rs", true),
-        ("crates/onevcs/tests/e2e/usage/unix.rs", true),
-        ("crates/onevcs/tests/fixtures/gh-debug/rest-query.txt", true),
-        ("crates/onevcs/tests/fixtures/gh-debug/graphql.txt", true),
-        ("crates/onevcs/tests/fixtures/gh-debug/README.md", false),
-        ("crates/onevcs/tests/e2e/usage_store.rs", false),
-        ("crates/onevcs/tests/e2e/cli.rs", false),
-        ("crates/onevcs/src/release.rs", false),
-        ("crates/onevcs-testing/src/recovery.rs", false),
+    // Beside each path, whether the shim's journeys follow it, and whether those of this
+    // crate's own operations do.
+    for (path, recording, operations) in [
+        ("crates/onevcs/src/usage/shim.rs", true, true),
+        ("crates/onevcs/src/gh.rs", true, true),
+        ("crates/onevcs/src/publish.rs", true, true),
+        ("crates/onevcs-usage/src/store.rs", true, true),
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+            true,
+            true,
+        ),
+        ("crates/onevcs/tests/e2e/usage/desk.rs", true, true),
+        // The local report alone is read behind the shim, and no job's records are fetched.
+        ("crates/onevcs-usage-report/src/window.rs", true, false),
+        ("crates/onevcs-usage-report/src/ci.rs", false, false),
+        ("crates/onevcs/tests/e2e/usage/unix.rs", true, false),
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/pr-checks.txt",
+            true,
+            false,
+        ),
+        // A session and its publication are the operations' alone.
+        ("crates/onevcs/src/workspace.rs", false, true),
+        ("crates/onevcs/src/retire.rs", false, true),
+        ("crates/onevcs/tests/e2e/world.rs", false, true),
+        ("crates/onevcs/tests/e2e/request_labels.rs", false, true),
+        ("crates/onevcs/tests/e2e/usage/operations.rs", false, true),
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/README.md",
+            false,
+            false,
+        ),
+        ("crates/onevcs/tests/e2e/usage_store.rs", false, false),
+        ("crates/onevcs/tests/e2e/cli.rs", false, false),
+        (
+            "crates/onevcs/tests/usage-workload/budgets.yaml",
+            false,
+            false,
+        ),
+        ("crates/onevcs/src/import.rs", false, false),
+        ("crates/onevcs-testing/src/recovery.rs", false, false),
     ] {
         checkout.branch_changing("change", &[path]);
         let tasks = checkout.selected(
             &["bash", "scripts/nx-affected.sh", "-t", "test"],
             &[("ONEVCS_NX_BASE_REF", "main")],
         );
+        let running = projects_running(&tasks, "test");
         assert_eq!(
-            projects_running(&tasks, "test").contains("onevcs-usage-recording"),
-            expected,
+            (
+                running.contains("onevcs-usage-recording"),
+                running.contains("onevcs-usage-operations"),
+            ),
+            (recording, operations),
             "a change to {path} selected {tasks:?}"
         );
     }
@@ -471,6 +506,9 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
             false,
         ),
         ("crates/onevcs/tests/e2e/usage/desk.rs", false),
+        // Nor is the registry read where no CI job's records are asked for.
+        ("crates/onevcs/src/registry.rs", false),
+        ("crates/onevcs/src/workspace.rs", false),
         ("crates/onevcs/tests/e2e/cli.rs", false),
         ("crates/onevcs/src/retire.rs", false),
         ("crates/onevcs-testing/src/recovery.rs", false),
@@ -798,6 +836,7 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
             "onevcs-scripts-e2e",
             "onevcs-sessionless-e2e",
             "onevcs-usage-ci-fetch",
+            "onevcs-usage-operations",
             "onevcs-usage-recording",
             "onevcs-usage-report"
         ]),

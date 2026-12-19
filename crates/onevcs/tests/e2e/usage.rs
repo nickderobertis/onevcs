@@ -17,6 +17,8 @@ pub mod desk;
 #[cfg(unix)]
 mod header_forms;
 #[cfg(unix)]
+mod operations;
+#[cfg(unix)]
 mod unix;
 
 use desk::{run, text, Answer, Desk};

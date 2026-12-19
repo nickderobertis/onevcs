@@ -2,8 +2,8 @@
 //! operation that says so for itself, driven until it asks its host something, and every
 //! record that leaves read back.
 //!
-//! `usage/unix.rs` holds what a record is; this holds the labels alone, over the whole
-//! crate's operations, and so runs with the crate's journeys rather than with recording's.
+//! `usage/operations.rs` holds what such a record is; this holds the labels alone, over many
+//! more operations. The two are one tier, `onevcs-usage-operations`.
 
 // llmlint: ignore-file[e2e_not_mocked] the remote host's own decisioning is the one boundary
 // an offline gate cannot drive: `world.rs` installs a program that answers it as `gh` and says
