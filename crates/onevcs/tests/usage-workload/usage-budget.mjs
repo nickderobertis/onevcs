@@ -43,10 +43,11 @@ const figures = {
 };
 // llmlint: ignore-end[boundary_inputs_validated]
 
-const figure = figures[process.argv[2]];
+const name = process.argv[2] ?? "";
+const figure = Object.hasOwn(figures, name) ? figures[name] : undefined;
 if (!figure) {
   console.error(
-    `usage budget: ${JSON.stringify(process.argv[2])} names no figure\nnext: pass one of ${Object.keys(figures).join(", ")}`,
+    `usage budget: ${JSON.stringify(name)} names no figure\nnext: pass one of ${Object.keys(figures).join(", ")}`,
   );
   process.exit(2);
 }
