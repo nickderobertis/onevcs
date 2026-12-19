@@ -1885,8 +1885,9 @@ Six things are easy to undo.
 - **A capture is its starter's, by pid** (`Handover`). Everything under `gh` inherits the
   marker, and a `gh` an extension runs is a call of its own, told no debug output.
 - **A label is said where it is known**: `usage::running` at each library operation that can
-  reach the host, `usage::about` beside each `for_repo`. A new one of either says its own, or
-  its calls are recorded under nothing.
+  reach the host, `usage::about` beside each `for_repo`, or where the branch is known for one
+  that is handed only a commit (`base_merge`). A new one of either says its own, or its calls
+  are recorded under nothing; `tests/e2e/request_labels.rs` holds each to its records.
 
 ## Everything durable lives under one state root
 

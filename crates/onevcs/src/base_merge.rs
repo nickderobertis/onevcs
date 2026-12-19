@@ -211,6 +211,9 @@ pub(crate) fn decide(setting: BaseMerge, asked: &Merging<'_>) -> Result<Decision
 }
 
 /// The host's answer, or `None` for an identity that has no host to answer at all.
+///
+/// Recorded as about what the caller says it is: what is compared here may be a commit of the
+/// branch, and only the caller knows its name.
 fn requires_up_to_date(asked: &Merging<'_>) -> Result<Option<bool>> {
     let slug = match crate::publish::change_host(asked.identity) {
         Ok(slug) => slug,
@@ -218,7 +221,6 @@ fn requires_up_to_date(asked: &Merging<'_>) -> Result<Option<bool>> {
         Err(Error::Invalid { .. }) => return Ok(None),
         Err(unhosted) => return Err(unhosted),
     };
-    let _about = crate::usage::about(asked.identity, None);
     asked
         .hosting
         .for_repo(&slug)?

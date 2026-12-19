@@ -2687,6 +2687,7 @@ fn decide_base_merge(
     branch: &Ref,
     brought_in: crate::base_merge::BaseBroughtIn,
 ) -> Result<crate::base_merge::Decision> {
+    let _about = crate::usage::about(&resolution.key, Some(branch));
     crate::base_merge::decide(
         setting,
         &crate::base_merge::Merging {

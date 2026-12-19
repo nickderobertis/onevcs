@@ -487,6 +487,11 @@ mod term_levels;
 // `usage/desk.rs` carries the reason for the one program substituted in full.
 // llmlint: ignore[e2e_not_mocked] the substitution is the one noted above.
 mod usage;
+// Unix only: built on `world.rs`'s POSIX fixture. Its own header carries the reason for the
+// one program substituted.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] the substitution is the one noted above.
+mod request_labels;
 // Unix only: the program it installs as `gh` is POSIX shell. Its own header carries the
 // reason for that one substitution in full.
 #[cfg(unix)]
