@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.0](https://github.com/nickderobertis/onevcs/compare/v0.74.0...v0.75.0) - 2026-12-19
+
+### Added
+
+- *(usage)* record every GitHub request onevcs's gh and the gh shim make ([#809](https://github.com/nickderobertis/onevcs/pull/809))
+
 ## [0.74.0](https://github.com/nickderobertis/onevcs/compare/v0.73.9...v0.74.0) - 2026-12-19
 
 ### Added
