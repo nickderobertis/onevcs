@@ -2,7 +2,7 @@
 
 use serde::Serialize;
 
-use crate::gh::{self, Response, Unanswered, HOST};
+use crate::gh::{self, Fault, Response, Unanswered, HOST};
 
 /// The most requests one report sends, account lookups included.
 pub(super) const REQUEST_CEILING: u32 = 60;
@@ -28,7 +28,8 @@ pub(super) enum Purpose {
 pub(super) enum Reply {
     /// GitHub answered, whatever the status.
     Answered(Response),
-    /// It did not: a rate limit, a failure on its side, or no response.
+    /// It did not, as far as can be told: a rate limit, a failure on its side, no response,
+    /// or a `gh` that started and could not be read.
     Unanswered(String),
     /// Nothing was sent, because `gh` would not start.
     NotStarted(String),
@@ -74,15 +75,19 @@ impl Requests {
             HOST,
             path,
         ];
-        let answer = match gh::attempt_with_env(&args, &env) {
-            Ok(answer) => answer,
-            Err(error) => return Reply::NotStarted(error.to_string()),
-        };
+        let answer = gh::attempt_or_fault(&args, &env);
+        if let Err(Fault::NotStarted(error)) = answer {
+            return Reply::NotStarted(error.to_string());
+        }
         self.sent.sent += 1;
         match purpose {
             Purpose::Account => self.sent.account_lookups += 1,
             Purpose::Listing => self.sent.listings += 1,
         }
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(fault) => return Reply::Unanswered(fault.into_error().to_string()),
+        };
         let response = Response::read(&answer.stdout);
         match Unanswered::read("GitHub's REST API", &answer) {
             Some(unanswered) => {
@@ -102,9 +107,12 @@ impl Requests {
     /// are in, which is no GitHub request. One of over `limit` bytes is refused.
     pub fn download(&mut self, path: &str, limit: u64) -> Result<Vec<u8>, String> {
         let args = ["api", "--method", "GET", "--hostname", HOST, path];
-        let answer = gh::output_within(&args, limit).map_err(|error| error.to_string())?;
-        self.sent.sent += 1;
-        self.sent.downloads += 1;
+        let answer = gh::output_within(&args, limit);
+        if !matches!(answer, Err(Fault::NotStarted(_))) {
+            self.sent.sent += 1;
+            self.sent.downloads += 1;
+        }
+        let answer = answer.map_err(|fault| fault.into_error().to_string())?;
         let Some(output) = answer else {
             return Err(format!("the archive is over {limit} bytes"));
         };

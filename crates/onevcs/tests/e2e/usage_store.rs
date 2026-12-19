@@ -11,7 +11,7 @@
 // shape and headers GitHub itself answered (`tests/fixtures/usage-windows/`); the binary,
 // the store, the archives, the registry and every lock are real.
 
-use onevcs_usage::{CostBasis, RateLimitKind, RateLimitSource, Record};
+use onevcs_usage::{CostBasis, RateLimitKind, RateLimitSource, Record, RUN_ID_LABEL};
 use serde_json::{json, Value};
 
 use crate::support::documented_usage;
@@ -20,8 +20,9 @@ mod host;
 mod reading;
 
 use host::{
-    archive, by, call, calls, climbing, core, graphql, job, keep, now, pat, permit, rate_limited,
-    read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk, HOUR, MACHINE,
+    archive, archive_of, by, call, calls, climbing, core, graphql, job, keep, now, pat, permit,
+    rate_limited, read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk, HOUR,
+    MACHINE,
 };
 use reading::{
     account, account_of, agree, credential, figures, fingerprints, groups, is_credential, list,
@@ -199,8 +200,8 @@ fn a_live_window(desk: &Desk) -> host::Token {
         }
     });
     let own = first.split_off(450);
-    let of_a_run = r#"{"onevcs.branch":"feat/a","onepipeline.run_id":"run-a"}"#;
-    written(450, Some(of_a_run), Some("mgr-a"), &first);
+    let of_a_run = json!({"onevcs.branch": "feat/a", RUN_ID_LABEL: "run-a"}).to_string();
+    written(450, Some(&of_a_run), Some("mgr-a"), &first);
     let of_itself = r#"{"onevcs.branch":"feat/a"}"#;
     written(250, Some(of_itself), Some("mgr-a"), &own);
     let mut second = climbing(
@@ -1045,7 +1046,7 @@ fn a_lookup_is_not_spent_on_a_token_that_could_not_answer_or_that_nobody_here_us
     desk.names(mine, 1, "dana");
     desk.signed_in("dana", mine);
     // One waits for the other's answer rather than asking, or answering without it.
-    for report in desk.both_at_once() {
+    for report in desk.both_at_once(&[]) {
         assert_eq!(
             figures(account(window(&report), "dana")),
             exact(100, 10, 90)
@@ -1450,12 +1451,10 @@ fn the_json_report_carries_every_field_the_contract_spells() {
     let span = (reset - 3000, reset - 300);
     let (mine, theirs, unknown) = (pat("mine"), pat("theirs"), pat("unknown"));
     desk.knows(mine, 1, "dana");
+    let of_a_run = json!({RUN_ID_LABEL: "run-a"}).to_string();
     let env = [
         (onevcs_usage::MANAGER_SESSION_ENV, "mgr-a"),
-        (
-            onevcs_usage::LABELS_ENV,
-            r#"{"onepipeline.run_id":"run-a"}"#,
-        ),
+        (onevcs_usage::LABELS_ENV, of_a_run.as_str()),
     ];
     let mut own = climbing(mine, 10, span, &core(40, reset), |_, _| {});
     let mut said = call(mine, at(reset - 1000));
@@ -1886,6 +1885,8 @@ fn a_token_gh_holds_is_found_wherever_gh_keeps_its_configuration() {
     for (variable, directory) in [
         (Some("GH_CONFIG_DIR"), "elsewhere"),
         (Some("XDG_CONFIG_HOME"), "xdg"),
+        // Where Windows has it, which is looked in wherever the variable is set.
+        (Some("AppData"), "roaming"),
         // No configuration to read the accounts from: gh answers for the active one.
         (None, ""),
     ] {
@@ -1898,6 +1899,7 @@ fn a_token_gh_holds_is_found_wherever_gh_keeps_its_configuration() {
                 desk.set(variable, &directory.display().to_string());
                 let config = match variable {
                     "XDG_CONFIG_HOME" => directory.join("gh"),
+                    "AppData" => directory.join("GitHub CLI"),
                     _ => directory,
                 };
                 desk.signed_in_at(&config, "dana", mine);
@@ -2224,7 +2226,7 @@ fn a_cost_known_only_as_a_floor_marks_every_figure_it_is_in_and_no_other() {
     let desk = Desk::new();
     let mine = pat("mine");
     let reset = now() - 3 * HOUR;
-    let run = |id: &str| format!(r#"{{"onepipeline.run_id":"{id}"}}"#);
+    let run = |id: &str| json!({RUN_ID_LABEL: id}).to_string();
     // Of one session's calls only run-b's had a cost GitHub never reported.
     for (session, labels, points, basis) in [
         ("mgr-a", "{}".to_owned(), 5, CostBasis::Reported),
@@ -2271,5 +2273,476 @@ fn a_cost_known_only_as_a_floor_marks_every_figure_it_is_in_and_no_other() {
         ("mgr-b", false),
     ] {
         assert_eq!(line(named).contains("at least"), bounded, "{human}");
+    }
+}
+
+#[test]
+fn an_answer_standard_output_will_not_take_is_an_error_and_not_a_panic() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    let window_arg = reset.to_string();
+    let closed = || {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        std::process::Stdio::from(writer)
+    };
+    let mut outputs = vec![closed(), closed()];
+    if cfg!(target_os = "linux") {
+        for _ in 0..2 {
+            let full = std::fs::File::options().write(true).open("/dev/full");
+            outputs.push(full.expect("a full device").into());
+        }
+    }
+    let asked = ["--window", window_arg.as_str()];
+    let forms = [asked.to_vec(), [&asked[..], &["--json"]].concat()];
+    for (output, args) in outputs.into_iter().zip(forms.iter().cycle()) {
+        let run = desk.launched(&["env"], args).stdout(output).output();
+        let run = run.expect("the binary runs");
+        let said = String::from_utf8(run.stderr).expect("UTF-8");
+        assert_eq!(run.status.code(), Some(2), "{args:?}: {said}");
+        assert!(
+            said.starts_with(
+                "onevcs: invalid input: cannot write the usage report to standard output: "
+            ),
+            "{said}"
+        );
+        assert_eq!(said.lines().count(), 1, "{said}");
+    }
+}
+
+#[test]
+fn a_session_s_runs_are_told_apart_by_the_label_every_launcher_links() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let made = climbing(mine, 4, span, &core(500, reset), |_, _| {});
+    let env = [(onevcs_usage::MANAGER_SESSION_ENV, "mgr-a")];
+    let labelled = |key: &str, run: &str, records: &[Record]| {
+        onevcs_usage::with_labels(&[(key, run)], || keep(&desk.store(), &env, records));
+    };
+    // What a launcher does with the published constant, then one spelling it otherwise.
+    labelled(RUN_ID_LABEL, "run-a", &made[..3]);
+    labelled("onepipeline.run", "run-b", &made[3..]);
+    let by_label = format!("manager-session,label:{RUN_ID_LABEL}");
+    let report = desk.report(&["--window", &reset.to_string(), "--by", &by_label]);
+    let tables = &window(&report)["sections"][0]["answered"]["tables"];
+    let session = &tables[0]["rows"][0];
+    assert_eq!(session["value"], "mgr-a");
+    assert_eq!(session["own"]["calls"], 1);
+    let runs = list(&session["runs"]);
+    assert_eq!(runs.len(), 1, "{runs:#?}");
+    assert_eq!(
+        (&runs[0]["run_id"], &runs[0]["calls"]),
+        (&json!("run-a"), &json!(3))
+    );
+    assert_eq!(tables[1]["rows"][0]["value"], "run-a");
+}
+
+#[test]
+fn a_lookup_lost_after_gh_started_counts_for_good_and_one_that_never_started_does_not() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    desk.set("GH_TOKEN", &mine.value());
+    desk.names(mine, 1, "dana");
+    let window_arg = reset.to_string();
+    let asked = ["--window", window_arg.as_str(), "--json"];
+    let counted = |launcher: &[&str]| {
+        let run = desk.launched(launcher, &asked).output();
+        let run = run.expect("the binary runs");
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{said}");
+        let report: Value = serde_json::from_slice(&run.stdout).expect("a report");
+        credential(window(&report), mine);
+        report["sources"]["requests"]["account_lookups"].clone()
+    };
+
+    // More than the three a token has, none of them spent.
+    let gh = desk.path().join("bin/gh").display().to_string();
+    let missing = desk.path().join("bin/absent").display().to_string();
+    desk.set("ONEVCS_GH", &missing);
+    for _ in 0..4 {
+        assert_eq!(counted(&["env"]), 0);
+        assert!(!desk.owner_path(mine).exists(), "nothing was asked");
+    }
+
+    // A parent that ignores its children's ends has the system discard them, so `gh` runs
+    // and sends its request and how it ended cannot be read.
+    desk.set("ONEVCS_GH", &gh);
+    let ignoring = ["perl", "-e", "$SIG{CHLD} = 'IGNORE'; exec @ARGV"];
+    for attempt in 1..=3 {
+        assert_eq!(counted(&ignoring), 1);
+        assert_eq!(lookups(&desk), 1, "it was sent");
+        assert_eq!(desk.owner(mine)["state"], "pending");
+        assert_eq!(desk.owner(mine)["attempts"], attempt);
+        desk.looked_up_hours_ago(mine, 2);
+        // One that never starts in between takes nothing back and adds nothing.
+        desk.set("ONEVCS_GH", &missing);
+        assert_eq!(counted(&["env"]), 0);
+        assert_eq!(desk.owner(mine)["attempts"], attempt);
+        desk.set("ONEVCS_GH", &gh);
+    }
+    assert_eq!(counted(&["env"]), 0, "its three are spent");
+    assert_eq!(lookups(&desk), 0);
+}
+
+/// An ended window of ten of this machine's calls, total 500, and the question about it.
+fn an_ended_window(desk: &Desk) -> (host::Token, i64) {
+    let mine = pat("mine");
+    let reset = now() - 5 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    (mine, reset)
+}
+
+/// A job of `repository` that made five calls of that window.
+fn five_calls(token: host::Token, reset: i64, id: u64) -> Artifact {
+    let span = (reset - 3000, reset - 300);
+    let its = climbing(token, 5, span, &core(400, reset), |_, _| {});
+    let ci = job("acme/alpha", "build", &id.to_string());
+    Artifact::of(id, &ci, its, reset - 200)
+}
+
+#[test]
+fn ci_fetch_reads_an_archive_however_much_gh_says_beside_it() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let mut absent = Artifact::named(2, "", reset - 200);
+    absent.name = Artifact::job_name("2", "build", (reset - 3000, reset - 300));
+    desk.lists("acme/alpha", &[vec![five_calls(mine, reset, 1), absent]]);
+    // Sixteen times what a pipe holds, before the first byte of the archive.
+    desk.before_each_answer(
+        "for last; do :; done\n\
+         case \"$last\" in */zip) head -c 1048576 /dev/zero | tr '\\0' x >&2 ;; esac",
+    );
+    let window_arg = reset.to_string();
+    let run = desk
+        .onevcs()
+        .args(["usage", "report", "--json", "--window", &window_arg])
+        .args(["--ci", "acme/alpha"])
+        .timeout(std::time::Duration::from_secs(60))
+        .output()
+        .expect("the binary runs");
+    assert!(run.status.success(), "it ended by itself: {:?}", run.status);
+    let report: Value = serde_json::from_slice(&run.stdout).expect("a report");
+    let section = credential(window(&report), mine);
+    assert_eq!(figures(section), exact(500, 15, 485));
+    let undone = list(&report["sources"]["ci"]["not_downloaded"]);
+    assert_eq!(undone.len(), 1);
+    let because = undone[0]["because"].as_str().expect("why");
+    assert!(because.contains("the download was refused: xxx"));
+    assert!(because.len() < 10_000, "{} bytes", because.len());
+}
+
+#[test]
+fn the_current_window_lists_recent_calls_that_no_reading_places() {
+    let desk = Desk::new();
+    let now = now();
+    let reset = now + HOUR / 2;
+    let (mine, quiet) = (pat("mine"), pat("quiet"));
+    let unread = |_: usize, record: &mut Record| refused(record);
+    desk.keep(&climbing(
+        mine,
+        10,
+        (now - 900, now - 60),
+        &core(500, reset),
+        |_, _| {},
+    ));
+    // Before its own window began, so the hour before's: not a second section for it.
+    desk.keep(&calls(mine, 2, (now - 3000, now - 2000), unread));
+    desk.keep(&calls(quiet, 3, (now - 3000, now - 60), unread));
+    desk.keep(&calls(quiet, 4, (now - 3 * HOUR, now - 2 * HOUR), unread));
+
+    let report = desk.report(&["--window", "current", "--by", "outcome"]);
+    let answered = window(&report);
+    assert_eq!(list(&answered["sections"]).len(), 2);
+    assert_eq!(figures(credential(answered, mine)), exact(500, 10, 490));
+    let section = credential(answered, quiet);
+    assert_eq!(section["total"], Value::Null);
+    assert_eq!(section["remainder"], Value::Null);
+    let because = section["total_unknown_because"].as_str().expect("why");
+    assert!(because.contains("charged rate-limit reading"), "{because}");
+    assert_eq!(section["recorded_spend"]["amount"], 3);
+    assert_eq!(rows(&section["answered"], "outcome"), [row("refused", 3)]);
+}
+
+#[test]
+fn a_token_whose_only_reading_came_with_a_call_of_the_window_before_is_still_listed() {
+    let desk = Desk::new();
+    let reset = now() - 6 * HOUR;
+    let next = reset + HOUR;
+    let (mine, also) = (pat("mine"), token("also", "fine-grained-pat"));
+    desk.knows(mine, 1, "dana");
+    desk.knows(also, 1, "dana");
+    for (top, reset) in [(900, reset), (500, next)] {
+        let span = (reset - 3000, reset - 300);
+        desk.keep(&climbing(mine, 10, span, &core(top, reset), |_, _| {}));
+    }
+    // Sent in the window's last second and answered in the next one's first.
+    let mut across = call(also, at(reset - 1));
+    across.rate_limit = Some(core(1, next));
+    desk.keep(&[across]);
+
+    let both = sorted(&[mine, also]);
+    for (window_arg, expected) in [(reset, exact(900, 11, 889)), (next, exact(500, 10, 490))] {
+        let report = desk.report(&["--window", &window_arg.to_string()]);
+        let section = account(window(&report), "dana");
+        assert_eq!(figures(section), expected);
+        assert_eq!(fingerprints(section), both, "{window_arg}");
+        let kinds: Vec<&Value> = list(&section["tokens"])
+            .iter()
+            .filter(|listed| listed["fingerprint"] == also.fingerprint())
+            .map(|listed| &listed["type"])
+            .collect();
+        assert_eq!(kinds, ["fine-grained-pat"]);
+    }
+}
+
+#[test]
+fn two_reports_at_once_download_an_artifact_once_between_them_and_both_read_it() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let held = five_calls(mine, reset, 7);
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha,acme/beta"];
+    // Listed while its archive could not be served. The other repository is listed by one
+    // of them while the other waits, so both come to the download together.
+    let unserved = Artifact::named(7, &held.name, held.created);
+    desk.lists("acme/alpha", &[vec![unserved]]);
+    desk.json(&["--window", &window_arg, "--ci", "acme/alpha"]);
+    desk.lists("acme/alpha", &[vec![held]]);
+    desk.lists("acme/beta", &[vec![]]);
+    desk.served();
+
+    let reports = desk.both_at_once(&asked);
+    assert_eq!(
+        desk.served(),
+        [page("acme/beta", 1), zip_of("acme/alpha", 7)]
+    );
+    let downloads: Vec<u64> = reports
+        .iter()
+        .filter_map(|report| report["sources"]["requests"]["downloads"].as_u64())
+        .collect();
+    assert_eq!(downloads.len(), 2);
+    assert_eq!(downloads.iter().sum::<u64>(), 1);
+    for report in &reports {
+        let section = credential(window(report), mine);
+        assert_eq!(figures(section), exact(500, 15, 485));
+        assert_eq!(report["sources"]["ci"]["not_downloaded"], json!([]));
+    }
+}
+
+#[test]
+fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_report() {
+    // Where nothing may be written to a file, whatever else the process may do.
+    const NO_FILE_GROWS: [&str; 4] = ["sh", "-c", "trap '' XFSZ; ulimit -f 0; exec \"$@\"", "sh"];
+    // What stops it being kept: no place to unpack it, a record file that cannot be
+    // written, the mark of a whole entry that cannot be, or a place already taken.
+    for stopped_at in ["unpacking", "records", "mark", "place"] {
+        let desk = Desk::new();
+        let (mine, reset) = an_ended_window(&desk);
+        let held = match stopped_at {
+            // An hour's file with nothing in it is written whole where nothing grows.
+            "mark" => {
+                let name = Artifact::job_name("7", "build", (reset - 3000, reset - 300));
+                let empty = archive("records/2026-01-01/00.jsonl", b"");
+                Artifact::named(7, &name, reset - 200).holding(&empty)
+            }
+            _ => five_calls(mine, reset, 7),
+        };
+        let window_arg = reset.to_string();
+        let asked = ["--window", &window_arg, "--ci", "acme/alpha", "--json"];
+        let unserved = Artifact::named(7, &held.name, held.created);
+        desk.lists("acme/alpha", &[vec![unserved]]);
+        desk.json(&asked[..4]);
+        desk.lists("acme/alpha", &[vec![held]]);
+        desk.served();
+
+        let cache = desk.store().join("ci-cache/acme/alpha");
+        let entry = cache.join("7");
+        let launcher = match stopped_at {
+            "records" | "mark" => &NO_FILE_GROWS[..],
+            _ => &["env"],
+        };
+        let closed = entry.join("records");
+        match stopped_at {
+            "unpacking" => permit(&cache, 0o555),
+            "place" => {
+                std::fs::create_dir_all(closed.join("2026-01-01")).expect("a half-kept entry");
+                permit(&closed, 0o555);
+            }
+            _ => {}
+        }
+        let mut command = desk.launched(launcher, &asked);
+        // Its coverage goes beside the desk, where a file that could not grow is no loss.
+        command.env_remove("LLVM_PROFILE_FILE");
+        let run = command.output().expect("the binary runs");
+        match stopped_at {
+            "unpacking" => permit(&cache, 0o755),
+            "place" => permit(&closed, 0o755),
+            _ => {}
+        }
+        let said = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{stopped_at}: {said}");
+        let report: Value = serde_json::from_slice(&run.stdout).expect("a report");
+        assert_eq!(
+            report["sources"]["requests"]["downloads"], 1,
+            "{stopped_at}"
+        );
+        let undone = list(&report["sources"]["ci"]["not_downloaded"]);
+        assert_eq!(undone.len(), 1, "{stopped_at}");
+        let because = undone[0]["because"].as_str().expect("why");
+        assert!(because.contains("it could not be kept"), "{because}");
+        assert_eq!(
+            figures(credential(window(&report), mine)),
+            exact(500, 10, 490),
+            "{stopped_at}: its spend is not read"
+        );
+        assert!(!entry.join("artifact.json").exists(), "{stopped_at}");
+        desk.served();
+
+        let report = desk.json(&asked[..4]);
+        assert_eq!(desk.served(), [zip_of("acme/alpha", 7)], "{stopped_at}");
+        assert_eq!(report["sources"]["ci"]["not_downloaded"], json!([]));
+        let read = if stopped_at == "mark" { 10 } else { 15 };
+        assert_eq!(
+            figures(credential(window(&report), mine)),
+            exact(500, read, 500 - read),
+            "{stopped_at}"
+        );
+        assert!(entry.join("artifact.json").exists(), "{stopped_at}");
+        desk.json(&asked[..4]);
+        assert_eq!(desk.served(), [""; 0], "{stopped_at}: now it is kept");
+    }
+}
+
+#[test]
+fn ci_fetch_refuses_an_archive_whose_files_are_only_together_too_much() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    // Either file alone is within the 64 MiB an artifact may unpack to.
+    let hour = vec![0; 33 << 20];
+    let both = archive_of(&[
+        ("records/2026-01-01/00.jsonl", &hour),
+        ("records/2026-01-01/01.jsonl", &hour),
+    ]);
+    let name = Artifact::job_name("1", "build", (reset - 3000, reset - 300));
+    let held = Artifact::named(1, &name, reset - 200).holding(&both);
+    desk.lists("acme/alpha", &[vec![held]]);
+    let report = desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    let undone = list(&report["sources"]["ci"]["not_downloaded"]);
+    assert_eq!(undone.len(), 1);
+    let because = undone[0]["because"].as_str().expect("why");
+    assert!(because.contains("it unpacks to over"), "{because}");
+    assert_eq!(
+        figures(credential(window(&report), mine)),
+        exact(500, 10, 490)
+    );
+    assert!(!desk.store().join("ci-cache/acme/alpha/1").exists());
+}
+
+#[test]
+fn each_instance_of_a_matrix_job_is_its_own_group_named_by_its_instance() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let instances = [("m0-1a2b3c4d", 7), ("m1-5e6f7a8b", 5)];
+    let span = (reset - 3000, reset - 300);
+    let held = instances.iter().zip(1..).map(|((instance, made), id)| {
+        let mut ci = job("acme/alpha", "build", "77");
+        ci.instance = (*instance).to_owned();
+        let its = climbing(mine, *made, span, &core(400, reset), |_, _| {});
+        Artifact::of(id, &ci, its, reset - 200)
+    });
+    desk.lists("acme/alpha", &[held.collect()]);
+    let window_arg = reset.to_string();
+    let asked = ["--window", &window_arg, "--ci", "acme/alpha", "--by", "ci"];
+    let report = desk.report(&asked);
+    let section = credential(window(&report), mine);
+    let by_job: Vec<(Value, u64)> = rows(&section["answered"], "ci")
+        .into_iter()
+        .map(|(job, calls)| (job["instance"].clone(), calls))
+        .collect();
+    let expected = [row("m0-1a2b3c4d", 7), row("m1-5e6f7a8b", 5)];
+    assert_eq!(
+        by_job,
+        [vec![(Value::Null, 10)], expected.to_vec()].concat()
+    );
+    let human = desk.human(&asked);
+    for (instance, _) in instances {
+        let named = format!("acme/alpha · ci.yml / build [{instance}] · run 77 attempt 1");
+        // Once among the sources and once in the table.
+        assert_eq!(human.matches(&named).count(), 2, "{named} in {human}");
+    }
+}
+
+#[test]
+fn another_window_with_no_reading_to_trust_is_listed_without_a_highest() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    let other = pat("other");
+    let span = (reset - 2000, reset - 300);
+    desk.keep(&climbing(
+        other,
+        3,
+        span,
+        &core(70, reset + 900),
+        |_, record| {
+            record.ambiguous = true;
+        },
+    ));
+    let asked = ["--window", &reset.to_string()];
+    let report = desk.report(&asked);
+    let answered = window(&report);
+    assert_eq!(figures(credential(answered, mine)), exact(500, 10, 490));
+    let others = list(&answered["other_windows"]);
+    assert_eq!(others.len(), 1);
+    assert!(is_credential(&others[0]["owner"], other));
+    assert_eq!(others[0]["calls"], 3);
+    assert_eq!(others[0]["reset"], reset + 900);
+    for unknown in ["highest_used", "limit", "read_at"] {
+        assert_eq!(others[0][unknown], Value::Null, "{unknown}");
+    }
+    let line = format!(
+        "core · 3 calls · no reading of its own · ask --window {}",
+        reset + 900
+    );
+    let human = desk.human(&asked);
+    assert!(human.contains(&line), "{line} in {human}");
+}
+
+#[test]
+fn a_floor_in_the_spend_of_a_token_that_may_share_the_account_bounds_the_remainder_too() {
+    let desk = Desk::new();
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let (mine, other) = (pat("mine"), pat("other"));
+    for (who, used, basis) in [
+        (mine, 300, CostBasis::Reported),
+        (other, 200, CostBasis::LowerBound),
+    ] {
+        let top = limit("graphql", 5000, used, reset);
+        desk.keep(&climbing(who, 5, span, &top, |_, record| {
+            graphql(record, 1, basis);
+        }));
+    }
+    let report = desk.report(&["--window", &reset.to_string()]);
+    let section = |who| {
+        let sections = list(&window(&report)["sections"]).iter();
+        let mut its = sections.filter(move |section| is_credential(&section["owner"], who));
+        its.next().expect("its section")
+    };
+    for (who, expected, floor) in [
+        (mine, (300, 5, 290, 295), false),
+        (other, (200, 5, 195, 290), true),
+    ] {
+        assert_eq!(figures(section(who)), expected);
+        assert_eq!(section(who)["recorded_spend"]["at_least"], floor);
+        assert_eq!(section(who)["remainder"]["at_most"], true);
     }
 }

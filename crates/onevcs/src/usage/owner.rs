@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use onevcs_usage::{Credential, RateLimitSource, Record};
+use onevcs_usage::{Credential, Fingerprint, RateLimitSource, Record};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
@@ -21,16 +21,61 @@ use crate::{gh, home, ids, lock, yaml};
 const SCHEMA_VERSION: u32 = 1;
 const ATTEMPTS: u8 = 3;
 
+/// A token's fingerprint, ordered by its digits so that owners and tokens can be listed
+/// in one order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(super) struct TokenId(Fingerprint);
+
+impl TokenId {
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The one a token itself has.
+    fn of(token: &str) -> Option<Self> {
+        let digits = ids::digest(token).get(..8)?.to_owned();
+        digits.try_into().ok().map(Self)
+    }
+}
+
+impl Ord for TokenId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl PartialOrd for TokenId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// One token as a record tells it apart.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub(super) struct Token {
+    pub fingerprint: TokenId,
+    // llmlint: ignore[invalid_states_unrepresentable] the record's own free-form field, which the contract leaves open so that a kind GitHub adds later is reported as it was recorded.
+    #[serde(rename = "type")]
+    pub token_type: String,
+}
+
+impl From<&Credential> for Token {
+    fn from(credential: &Credential) -> Self {
+        Self {
+            fingerprint: TokenId(credential.fingerprint.clone()),
+            token_type: credential.token_type.clone(),
+        }
+    }
+}
+
 /// Who a window's calls are charged to.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Owner {
     /// The account GitHub named for one or more personal tokens, by its id.
     Account(u64),
     /// One token nothing joins to another.
-    Credential {
-        fingerprint: String,
-        token_type: String,
-    },
+    Credential(Token),
     /// The calls whose token could not be read.
     Unidentified,
 }
@@ -39,8 +84,8 @@ impl Owner {
     /// Whether this is one token that may belong to an account another owner also holds.
     pub fn account_is_unknown(&self) -> bool {
         match self {
-            Self::Credential { token_type, .. } => {
-                token_type == "unknown" || is_personal(token_type)
+            Self::Credential(token) => {
+                token.token_type == "unknown" || is_personal(&token.token_type)
             }
             Self::Account(_) | Self::Unidentified => false,
         }
@@ -127,14 +172,15 @@ impl Standing {
     }
 }
 
-fn file_of(root: &Path, fingerprint: &str) -> PathBuf {
-    root.join("owners").join(format!("{fingerprint}.json"))
+fn file_of(root: &Path, fingerprint: &TokenId) -> PathBuf {
+    root.join("owners")
+        .join(format!("{}.json", fingerprint.as_str()))
 }
 
 /// What the store holds about `fingerprint`. A file this build cannot read is never asked
 /// about again, because it may already stand for three requests: it is an `Err` naming
 /// the file a person can delete.
-fn standing(root: &Path, fingerprint: &str) -> Result<Standing, String> {
+fn standing(root: &Path, fingerprint: &TokenId) -> Result<Standing, String> {
     let path = file_of(root, fingerprint);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -170,7 +216,7 @@ fn standing(root: &Path, fingerprint: &str) -> Result<Standing, String> {
 
 fn store(
     root: &Path,
-    fingerprint: &str,
+    fingerprint: &TokenId,
     state: State,
     attempts: u8,
     at: OffsetDateTime,
@@ -189,7 +235,7 @@ fn store(
 /// The accounts GitHub has named for the tokens a report meets.
 #[derive(Debug, Default)]
 pub(super) struct Accounts {
-    by_fingerprint: BTreeMap<String, u64>,
+    by_fingerprint: BTreeMap<TokenId, u64>,
     logins: BTreeMap<u64, String>,
     /// Account files that could not be read, each with what to do about it.
     pub warnings: Vec<String>,
@@ -216,17 +262,14 @@ impl Accounts {
         let Some(credential) = credential else {
             return Owner::Unidentified;
         };
-        let fingerprint = credential.fingerprint.as_str();
+        let token = Token::from(credential);
         let account = self
             .by_fingerprint
-            .get(fingerprint)
-            .filter(|_| is_personal(&credential.token_type));
+            .get(&token.fingerprint)
+            .filter(|_| is_personal(&token.token_type));
         match account {
             Some(id) => Owner::Account(*id),
-            None => Owner::Credential {
-                fingerprint: fingerprint.to_owned(),
-                token_type: credential.token_type.clone(),
-            },
+            None => Owner::Credential(token),
         }
     }
 
@@ -235,11 +278,11 @@ impl Accounts {
     }
 }
 
-fn personal_tokens<'a>(records: impl Iterator<Item = &'a Record>) -> BTreeSet<String> {
+fn personal_tokens<'a>(records: impl Iterator<Item = &'a Record>) -> BTreeSet<TokenId> {
     records
         .filter_map(|record| record.credential.as_ref())
         .filter(|credential| is_personal(&credential.token_type))
-        .map(|credential| credential.fingerprint.as_str().to_owned())
+        .map(|credential| TokenId(credential.fingerprint.clone()))
         .collect()
 }
 
@@ -257,10 +300,10 @@ pub(super) fn look_up<'a>(
     if std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| !value.is_empty()) {
         return Ok(());
     }
-    let is_due = |fingerprint: &String| {
+    let is_due = |fingerprint: &TokenId| {
         standing(root, fingerprint).is_ok_and(|standing| standing.due(now).is_some())
     };
-    let due: BTreeSet<String> = personal_tokens(answered)
+    let due: BTreeSet<TokenId> = personal_tokens(answered)
         .into_iter()
         .filter(is_due)
         .collect();
@@ -282,7 +325,7 @@ pub(super) fn look_up<'a>(
 
 fn look_up_one(
     root: &Path,
-    fingerprint: &str,
+    fingerprint: &TokenId,
     token: &str,
     requests: &mut Requests,
 ) -> crate::Result<()> {
@@ -290,7 +333,7 @@ fn look_up_one(
     home::ensure_dir(&owners)?;
     // Held across the request, so a report that waited here reads the answer rather than
     // sending a second one.
-    let _turn = lock::exclusive_at(&owners.join(format!("{fingerprint}.lock")))?;
+    let _turn = lock::exclusive_at(&owners.join(format!("{}.lock", fingerprint.as_str())))?;
     let now = OffsetDateTime::now_utc();
     let Ok(before) = standing(root, fingerprint) else {
         return Ok(());
@@ -322,7 +365,7 @@ fn look_up_one(
 }
 
 /// Undoes the attempt written for a request that never left: it cost GitHub nothing.
-fn put_back(root: &Path, fingerprint: &str, before: &Standing) -> crate::Result<()> {
+fn put_back(root: &Path, fingerprint: &TokenId, before: &Standing) -> crate::Result<()> {
     match before {
         Standing::Pending { attempts, last } => store(
             root,
@@ -340,7 +383,7 @@ fn put_back(root: &Path, fingerprint: &str, before: &Standing) -> crate::Result<
 
 /// The tokens whose latest charged `core` reading on this machine left nothing and has not
 /// reset: a lookup now would be one more refusal.
-fn exhausted_now(root: &Path, now: OffsetDateTime) -> BTreeSet<String> {
+fn exhausted_now(root: &Path, now: OffsetDateTime) -> BTreeSet<TokenId> {
     let seconds = now.unix_timestamp();
     let mut latest = BTreeMap::new();
     for record in records(root, seconds - HOUR - 60, seconds + HOUR).0 {
@@ -350,7 +393,7 @@ fn exhausted_now(root: &Path, now: OffsetDateTime) -> BTreeSet<String> {
         if reading.source == RateLimitSource::Charged && reading.resource == "core" {
             let spent = reading.remaining == 0 && i64::from(reading.reset) > seconds;
             let entry = latest
-                .entry(String::from(credential.fingerprint))
+                .entry(TokenId(credential.fingerprint))
                 .or_insert((record.at, spent));
             if record.at >= entry.0 {
                 *entry = (record.at, spent);
@@ -366,11 +409,10 @@ fn exhausted_now(root: &Path, now: OffsetDateTime) -> BTreeSet<String> {
 
 /// Those of `wanted` whose token this process can read, by fingerprint: the environment's
 /// first, and `gh` asked only for what is still missing.
-fn readable_tokens(wanted: &BTreeSet<String>) -> BTreeMap<String, String> {
+fn readable_tokens(wanted: &BTreeSet<TokenId>) -> BTreeMap<TokenId, String> {
     let mut found = BTreeMap::new();
     let mut keep = |token: String| {
-        let fingerprint = ids::digest(&token)[..8].to_owned();
-        if wanted.contains(&fingerprint) {
+        if let Some(fingerprint) = TokenId::of(&token).filter(|id| wanted.contains(id)) {
             found.insert(fingerprint, token);
         }
         found.len() == wanted.len()
@@ -402,28 +444,38 @@ fn readable_tokens(wanted: &BTreeSet<String>) -> BTreeMap<String, String> {
 /// The accounts `gh` is signed in to on github.com, read from its own `hosts.yml`:
 /// `gh auth status` would send GitHub a request for each. `None` alone stands for
 /// whichever account `gh` answers with, where that file lists none.
+///
+/// Where no variable places that file, `gh` keeps it under `AppData` on Windows and the
+/// home directory elsewhere. Both are read: an account listed in the one `gh` does not use
+/// costs a `gh auth token` it answers with nothing, and no request.
 fn signed_in_accounts() -> Vec<Option<String>> {
     let directory = |name: &str| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
     };
-    let platform = || {
-        if cfg!(windows) {
-            directory("AppData").map(|data| data.join("GitHub CLI"))
-        } else {
-            home::home_directory().map(|home| home.join(".config").join("gh"))
-        }
+    let placed = directory("GH_CONFIG_DIR")
+        .or_else(|| directory("XDG_CONFIG_HOME").map(|config| config.join("gh")));
+    let places: Vec<PathBuf> = match placed {
+        Some(placed) => vec![placed],
+        None => directory("AppData")
+            .map(|data| data.join("GitHub CLI"))
+            .into_iter()
+            .chain(home::home_directory().map(|home| home.join(".config").join("gh")))
+            .collect(),
     };
-    let accounts = directory("GH_CONFIG_DIR")
-        .or_else(|| directory("XDG_CONFIG_HOME").map(|config| config.join("gh")))
-        .or_else(platform)
-        .and_then(|config| std::fs::read_to_string(config.join("hosts.yml")).ok())
-        .and_then(|text| yaml::from_str::<Value>(&text).ok())
-        .and_then(|hosts| {
+    let accounts: BTreeSet<String> = places
+        .iter()
+        .filter_map(|config| std::fs::read_to_string(config.join("hosts.yml")).ok())
+        .filter_map(|text| yaml::from_str::<Value>(&text).ok())
+        .filter_map(|hosts| {
             let users = hosts.get(HOST)?.get("users")?.as_object()?;
-            Some(users.keys().cloned().map(Some).collect::<Vec<_>>())
+            Some(users.keys().cloned().collect::<Vec<_>>())
         })
-        .filter(|accounts| !accounts.is_empty());
-    accounts.unwrap_or_else(|| vec![None])
+        .flatten()
+        .collect();
+    if accounts.is_empty() {
+        return vec![None];
+    }
+    accounts.into_iter().map(Some).collect()
 }

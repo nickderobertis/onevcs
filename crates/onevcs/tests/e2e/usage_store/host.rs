@@ -264,13 +264,13 @@ impl Artifact {
         let at = |record: &Record| record.at.unix_timestamp();
         let first = records.iter().map(at).min().expect("a first call");
         let last = records.iter().map(at).max().expect("a last call");
+        let mut name = Self::job_name(&ci.run_id, &ci.job, (first, last));
+        if !ci.instance.is_empty() {
+            name = format!("{name}-{}", ci.instance);
+        }
         Self {
             archive: Some(zipped(store.path())),
-            ..Self::named(
-                id,
-                &Self::job_name(&ci.run_id, &ci.job, (first, last)),
-                created,
-            )
+            ..Self::named(id, &name, created)
         }
     }
 
@@ -344,11 +344,17 @@ impl Artifact {
 
 /// An archive of one entry.
 pub fn archive(name: &str, contents: &[u8]) -> Vec<u8> {
+    archive_of(&[(name, contents)])
+}
+
+pub fn archive_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    archive
-        .start_file(name, zip::write::SimpleFileOptions::default())
-        .expect("an entry");
-    archive.write_all(contents).expect("the entry's bytes");
+    for (name, contents) in entries {
+        archive
+            .start_file(*name, zip::write::SimpleFileOptions::default())
+            .expect("an entry");
+        archive.write_all(contents).expect("the entry's bytes");
+    }
     archive.finish().expect("an archive").into_inner()
 }
 
@@ -405,7 +411,7 @@ pub fn permit(path: &Path, mode: u32) {
 /// token where one is set, else the one it holds for the account. `gh api` serves the
 /// response routed for the path, `user` by whose token asks, and logs every request. Two
 /// reports of `Desk::both_at_once` each wait there for the other, so both have found the
-/// same lookup due before either sends it, and GitHub is then slow to answer it.
+/// same lookup due before either sends it, and GitHub is then slow to answer anything.
 const DOUBLE: &str = r#"#!/bin/sh
 dir="$(dirname "$0")/.."
 if [ "$1" = auth ]; then
@@ -425,10 +431,10 @@ for arg in "$@"; do last="$arg"; done
 printf '%s\n' "$last" >> "$dir/served"
 if [ "$last" = user ]; then
   answer="$dir/users/$GH_TOKEN"
-  [ -d "$dir/meet" ] && sleep 1
 else
   answer="$dir/responses/$(printf '%s' "$last" | tr '/?&=' '____')"
 fi
+[ -d "$dir/meet" ] && sleep 1
 if [ ! -f "$answer" ]; then
   echo "error connecting to api.github.com" >&2
   exit 1
@@ -672,6 +678,26 @@ impl Desk {
         command
     }
 
+    /// `onevcs usage report` with `args`, started by `launcher`: a program and what it is
+    /// told before the command it goes on to run.
+    pub fn launched(&self, launcher: &[&str], args: &[&str]) -> std::process::Command {
+        let report = self.onevcs();
+        let mut command = std::process::Command::new(launcher[0]);
+        command
+            .env_clear()
+            .envs(
+                report
+                    .get_envs()
+                    .filter_map(|(name, value)| Some((name, value?))),
+            )
+            .current_dir(self.path())
+            .args(&launcher[1..])
+            .arg(report.get_program())
+            .args(["usage", "report"])
+            .args(args);
+        command
+    }
+
     /// What `onevcs usage report` prints, as a person reads it.
     pub fn human(&self, args: &[&str]) -> String {
         let output = self
@@ -704,14 +730,14 @@ impl Desk {
         answer
     }
 
-    /// Two reports over one token `gh` holds, both asking whose it is at once.
-    pub fn both_at_once(&self) -> Vec<Value> {
+    /// Two reports over one token, both asking `gh` for it at once.
+    pub fn both_at_once(&self, args: &[&str]) -> Vec<Value> {
         std::fs::create_dir(self.path().join("meet")).expect("a meeting place");
         std::thread::scope(|scope| {
             let running: Vec<_> = (0..2)
                 .map(|_| {
                     let mut command = self.onevcs();
-                    command.args(["usage", "report", "--json"]);
+                    command.args(["usage", "report", "--json"]).args(args);
                     scope.spawn(move || command.output().expect("the binary runs"))
                 })
                 .collect();

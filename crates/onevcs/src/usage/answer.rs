@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::ci::CiSources;
 use super::group::{JobInstance, Split};
-use super::owner::{Accounts, Owner};
+use super::owner::{Accounts, Owner, Token, TokenId};
 use super::requests::Sent;
 use super::window::{self, Ledger, Reading, Window};
 use super::{Dimension, HOUR, SAME_RESET};
@@ -73,20 +73,12 @@ pub(super) enum OwnerName {
         id: u64,
     },
     Credential {
-        fingerprint: String,
-        #[serde(rename = "type")]
-        token_type: String,
+        #[serde(flatten)]
+        token: Token,
         /// Whether it belongs to an account nobody has named.
         account_unknown: bool,
     },
     Unidentified,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-pub(super) struct Token {
-    pub fingerprint: String,
-    #[serde(rename = "type")]
-    pub token_type: String,
 }
 
 /// One owner's window of one resource.
@@ -155,7 +147,7 @@ pub(super) struct Sequence {
     pub reset: u32,
     pub highest_used: u32,
     pub read_at: String,
-    pub fingerprints: Vec<String>,
+    pub fingerprints: Vec<TokenId>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -219,12 +211,8 @@ impl<'a> Sections<'_, 'a> {
                 login: self.accounts.login(*id).to_owned(),
                 id: *id,
             },
-            Owner::Credential {
-                fingerprint,
-                token_type,
-            } => OwnerName::Credential {
-                fingerprint: fingerprint.clone(),
-                token_type: token_type.clone(),
+            Owner::Credential(token) => OwnerName::Credential {
+                token: token.clone(),
                 account_unknown: owner.account_is_unknown(),
             },
             Owner::Unidentified => OwnerName::Unidentified,
@@ -237,9 +225,10 @@ impl<'a> Sections<'_, 'a> {
             let (starts, last) = (window.resets.starts(), window.resets.last);
             (starts, last + SAME_RESET)
         });
-        for reading in &window.readings {
-            section.tokens.extend(self.token(window, reading));
-        }
+        // A call sent before the window began can carry a reading of it, and be the only
+        // word here of its token.
+        let read_with = window.readings.iter().filter_map(|r| r.token.clone());
+        section.tokens.extend(read_with);
         section.tokens.sort();
         section.tokens.dedup();
         section.reset = Some(window.resets.last);
@@ -261,23 +250,6 @@ impl<'a> Sections<'_, 'a> {
         };
         section.may_be_one_account_with = others.iter().map(|o| self.name(&o.owner)).collect();
         section
-    }
-
-    /// The token a reading was taken under. Every one of them is in the window's own
-    /// calls but for a call that straddled the reset.
-    fn token(&self, window: &Window<'_>, reading: &Reading) -> Option<Token> {
-        let fingerprint = reading.fingerprint.clone()?;
-        let token_type = window
-            .calls
-            .iter()
-            .filter_map(|call| call.credential.as_ref())
-            .find(|credential| credential.fingerprint.as_str() == fingerprint)?
-            .token_type
-            .clone();
-        Some(Token {
-            fingerprint,
-            token_type,
-        })
     }
 
     /// An owner's calls in `span` that no charged reading gives a total for.
@@ -308,10 +280,7 @@ impl<'a> Sections<'_, 'a> {
         let tokens: BTreeSet<Token> = calls
             .iter()
             .filter_map(|call| call.credential.as_ref())
-            .map(|credential| Token {
-                fingerprint: credential.fingerprint.as_str().to_owned(),
-                token_type: credential.token_type.clone(),
-            })
+            .map(Token::from)
             .collect();
         Section {
             owner: self.name(owner),
@@ -394,9 +363,9 @@ fn total(window: &Window<'_>, highest: &Reading) -> Total {
         .into_iter()
         .filter_map(|(reset, readings)| {
             let highest = window::highest(readings.iter().copied())?;
-            let fingerprints: BTreeSet<String> = readings
+            let fingerprints: BTreeSet<TokenId> = readings
                 .iter()
-                .filter_map(|reading| reading.fingerprint.clone())
+                .filter_map(|reading| Some(reading.token.as_ref()?.fingerprint.clone()))
                 .collect();
             Some(Sequence {
                 reset,

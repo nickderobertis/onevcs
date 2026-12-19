@@ -193,7 +193,7 @@ fn row_name(dimension: &str, value: &Value) -> Vec<String> {
             _ => "(none named)",
         }
         .to_owned()],
-        job => ["repository", "job", "run_id"]
+        job => ["repository", "job", "run_id", "instance"]
             .iter()
             .map(|key| job[*key].as_str().expect("text").to_owned())
             .collect(),
@@ -274,7 +274,11 @@ pub fn agree(report: &Value, human: &str) {
         for other in list(&window["other_windows"]) {
             whole.has(&[
                 named(&other["owner"]),
-                format!("highest reading {}", thousands(&other["highest_used"])),
+                if other["highest_used"].is_null() {
+                    "no reading of its own".to_owned()
+                } else {
+                    format!("highest reading {}", thousands(&other["highest_used"]))
+                },
                 format!("--window {}", other["reset"]),
             ]);
         }

@@ -3259,10 +3259,19 @@ fn usage_report(args: &UsageReportArgs) -> Result<u8> {
             },
         }),
     })?;
-    if args.json {
-        return print_json(&report);
-    }
-    print!("{report}");
+    let answer = if args.json {
+        serde_json::to_string(&report).map_err(serialization)? + "\n"
+    } else {
+        report.to_string()
+    };
+    let mut out = std::io::stdout().lock();
+    out.write_all(answer.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| {
+            error::invalid(format!(
+                "cannot write the usage report to standard output: {e}"
+            ))
+        })?;
     Ok(0)
 }
 

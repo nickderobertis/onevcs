@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use onevcs_usage::{CostBasis, Kind, Outcome, RateLimitKind, RateLimitSource, Record};
 use time::OffsetDateTime;
 
-use super::owner::{Accounts, Owner};
+use super::owner::{Accounts, Owner, Token};
 use super::{HOUR, SAME_RESET};
 
 /// What one response's headers said, and the call that carried it.
@@ -16,7 +16,7 @@ pub(super) struct Reading {
     pub limit: u32,
     pub remaining: u32,
     pub reset: u32,
-    pub fingerprint: Option<String>,
+    pub token: Option<Token>,
     /// Whether it may belong to another request of the same burst.
     pub ambiguous: bool,
 }
@@ -30,10 +30,7 @@ impl Reading {
             limit: limit.limit,
             remaining: limit.remaining,
             reset: limit.reset,
-            fingerprint: record
-                .credential
-                .as_ref()
-                .map(|credential| credential.fingerprint.as_str().to_owned()),
+            token: record.credential.as_ref().map(Token::from),
             ambiguous: record.ambiguous,
         };
         Some((&limit.resource, limit.source, reading))

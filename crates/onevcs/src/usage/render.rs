@@ -6,9 +6,10 @@ use serde::Serialize;
 
 use super::answer::{
     Amount, EndpointReading, Figures, OtherWindow, OwnerName, RemainderAnswer, Report, Section,
-    Sources, Token, Total, WindowAnswer,
+    Sources, Total, WindowAnswer,
 };
 use super::group::{JobInstance, Row, Split, Tally, Value};
+use super::owner::{Token, TokenId};
 use super::requests::REQUEST_CEILING;
 use super::Dimension;
 
@@ -192,8 +193,7 @@ fn owner_name(owner: &OwnerName) -> String {
     match owner {
         OwnerName::Account { login, .. } => format!("account {login}"),
         OwnerName::Credential {
-            fingerprint,
-            token_type,
+            token,
             account_unknown,
         } => {
             let unknown = if *account_unknown {
@@ -201,17 +201,18 @@ fn owner_name(owner: &OwnerName) -> String {
             } else {
                 ""
             };
-            format!("token {fingerprint} ({token_type}){unknown}")
+            format!("token {}{unknown}", token_name(token))
         }
         OwnerName::Unidentified => "unidentified: calls whose token could not be read".to_owned(),
     }
 }
 
+fn token_name(token: &Token) -> String {
+    format!("{} ({})", token.fingerprint.as_str(), token.token_type)
+}
+
 fn token_list(tokens: &[Token]) -> String {
-    let named: Vec<String> = tokens
-        .iter()
-        .map(|token| format!("{} ({})", token.fingerprint, token.token_type))
-        .collect();
+    let named: Vec<String> = tokens.iter().map(token_name).collect();
     named.join(", ")
 }
 
@@ -328,12 +329,13 @@ fn total(f: &mut Formatter<'_>, total: &Total) -> fmt::Result {
     if total.uncertain {
         line(f, "", "its readings disagree about the reset:")?;
         for sequence in &total.sequences {
+            let with: Vec<&str> = sequence.fingerprints.iter().map(TokenId::as_str).collect();
             let text = format!(
                 "  resetting at {}: {} used, read {} with {}",
                 sequence.reset,
                 count(sequence.highest_used),
                 sequence.read_at,
-                sequence.fingerprints.join(", ")
+                with.join(", ")
             );
             line(f, "", &text)?;
         }
