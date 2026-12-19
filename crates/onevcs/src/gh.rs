@@ -106,7 +106,18 @@ pub fn attempt(args: &[&str]) -> Result<Answer> {
 /// [`attempt`], with `env` set on the `gh` process — how a host query hands `gh` the
 /// token its caller chose, rather than whatever `gh auth` would pick.
 pub fn attempt_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<Answer> {
-    let output = output_with_env(args, env)?;
+    attempt_or_fault(args, env).map_err(Fault::into_error)
+}
+
+/// [`attempt_with_env`], for a caller to whom a request that may have been sent is not
+/// one that never was.
+pub(crate) fn attempt_or_fault(
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> std::result::Result<Answer, Fault> {
+    let output = start(args, env, Stdio::piped())?
+        .wait_with_output()
+        .map_err(Fault::after_start)?;
     Ok(Answer {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -141,18 +152,91 @@ fn kind_of(args: &[&str]) -> &'static str {
 /// is started: a process that started is counted on the calling thread before its answer
 /// is read, so one that exits non-zero is counted and one that never started is not.
 pub(crate) fn output_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output> {
+    start(args, env, Stdio::piped())
+        .and_then(|started| started.wait_with_output().map_err(Fault::after_start))
+        .map_err(Fault::into_error)
+}
+
+/// Why running `gh` gave nothing to read.
+#[derive(Debug)]
+pub(crate) enum Fault {
+    /// It never started, so it sent nothing.
+    NotStarted(Error),
+    /// It started, and then its output or its end could not be read: whatever it was
+    /// asked to send may have been sent.
+    Started(Error),
+}
+
+impl Fault {
+    fn after_start(cause: std::io::Error) -> Self {
+        Self::Started(error::at("read the answer of", &program())(cause))
+    }
+
+    pub fn into_error(self) -> Error {
+        match self {
+            Self::NotStarted(error) | Self::Started(error) => error,
+        }
+    }
+}
+
+/// The most [`output_within`] keeps of what `gh` says on standard error, where a refusal
+/// is a line or two.
+const SAID_LIMIT: u64 = 8 * 1024;
+
+/// [`output_with_env`] for an answer somebody else sized: `None` where its standard output
+/// runs past `limit` bytes, the process ended there rather than read to its end.
+pub(crate) fn output_within(
+    args: &[&str],
+    limit: u64,
+) -> std::result::Result<Option<std::process::Output>, Fault> {
+    use std::io::{Read as _, Seek as _};
+
+    // A file rather than a second pipe: a `gh` blocked writing one pipe never closes the
+    // other, and only one is read at a time here. The suite fails its creation and the wait
+    // below; duplicating it and reading either back take the same two paths, and fail only
+    // where the system runs out of descriptors or its own pipe or disk breaks.
+    let unsaid = |cause| Fault::NotStarted(error::at("keep what is said by", &program())(cause));
+    let mut said = tempfile::tempfile().map_err(unsaid)?;
+    let saying = said.try_clone().map_err(unsaid)?;
+    let mut started = start(args, &[], saying.into())?;
+    let mut stdout = Vec::new();
+    let read = match started.stdout.take() {
+        Some(out) => out.take(limit + 1).read_to_end(&mut stdout),
+        None => Ok(0),
+    };
+    let over = stdout.len() as u64 > limit;
+    if over {
+        // One that has already exited is the same answer.
+        let _ = started.kill();
+    }
+    let status = started.wait().map_err(Fault::after_start)?;
+    read.map_err(Fault::after_start)?;
+    let mut stderr = Vec::new();
+    said.rewind()
+        .and_then(|()| said.take(SAID_LIMIT).read_to_end(&mut stderr))
+        .map_err(Fault::after_start)?;
+    Ok((!over).then_some(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    }))
+}
+
+fn start(
+    args: &[&str],
+    env: &[(&str, &str)],
+    stderr: Stdio,
+) -> std::result::Result<std::process::Child, Fault> {
     let started = Command::new(program())
         .args(args)
         .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(stderr)
         .spawn()
-        .map_err(error::at("run", &program()))?;
+        .map_err(|cause| Fault::NotStarted(error::at("run", &program())(cause)))?;
     crate::remote_calls::count(kind_of(args));
-    started
-        .wait_with_output()
-        .map_err(error::at("run", &program()))
+    Ok(started)
 }
 
 /// Run one `gh` invocation and return its standard output.
@@ -689,6 +773,11 @@ impl Response {
                     .bytes()
                     .all(|byte| byte.is_ascii_graphic() || byte == b' ')
         })
+    }
+
+    /// The response's `Link` header, which names the pages around this one.
+    pub(crate) fn link(&self) -> Option<&str> {
+        self.header("Link")
     }
 
     /// Header `name` as a count — a limit, a remainder, seconds, or an epoch — or

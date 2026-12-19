@@ -98,3 +98,10 @@ git_release_enable = false
 name = "onevcs-usage"
 git_tag_name = "onevcs-usage-v{{ version }}"
 git_release_enable = false
+
+# The report behind `onevcs usage report`, published because `onevcs` depends on it. The
+# same three settings, for the same reasons.
+[[package]]
+name = "onevcs-usage-report"
+git_tag_name = "onevcs-usage-report-v{{ version }}"
+git_release_enable = false

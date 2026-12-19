@@ -1,0 +1,106 @@
+{
+  "name": "onevcs-usage-report",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "crates/onevcs-usage-report/src",
+  "tags": [
+    "scope:usage-report",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "reportSource": [
+      "{projectRoot}/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "sharedGlobals"
+    ],
+    "journeySource": [
+      "reportSource",
+      "contractDocs",
+      "{workspaceRoot}/crates/onevcs/src/app.rs",
+      "{workspaceRoot}/crates/onevcs/src/cli.rs",
+      "{workspaceRoot}/crates/onevcs/src/main.rs",
+      "{workspaceRoot}/crates/onevcs/src/lib.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/publish.rs",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/remote_calls.rs",
+      "{workspaceRoot}/crates/onevcs/src/error.rs",
+      "{workspaceRoot}/crates/onevcs/src/home.rs",
+      "{workspaceRoot}/crates/onevcs/src/ids.rs",
+      "{workspaceRoot}/crates/onevcs/src/lock.rs",
+      "{workspaceRoot}/crates/onevcs/src/yaml.rs",
+      "{workspaceRoot}/crates/onevcs/src/host_query.rs",
+      "{workspaceRoot}/crates/onevcs/src/ops.rs",
+      "{workspaceRoot}/crates/onevcs/src/store.rs",
+      "{workspaceRoot}/crates/onevcs/src/registry.rs",
+      "{workspaceRoot}/crates/onevcs/src/remainder.rs",
+      "{workspaceRoot}/crates/onevcs/src/rules.rs",
+      "{workspaceRoot}/crates/onevcs/src/policy.rs",
+      "{workspaceRoot}/crates/onevcs/src/git.rs",
+      "{workspaceRoot}/crates/onevcs/src/workspace.rs",
+      "{workspaceRoot}/crates/onevcs/src/yaml/options.rs",
+      "{workspaceRoot}/crates/onevcs/src/git/**/*",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-windows/**/*",
+      "{workspaceRoot}/scripts/coverage.sh"
+    ]
+  },
+  "targets": {
+    "bootstrap": {
+      "command": "just _usage-report-bootstrap"
+    },
+    "format": {
+      "command": "just _usage-report-format"
+    },
+    "format-check": {
+      "command": "just _usage-report-fmt-check",
+      "inputs": [
+        "reportSource"
+      ]
+    },
+    "lint": {
+      "command": "just _usage-report-lint",
+      "inputs": [
+        "reportSource"
+      ]
+    },
+    "doc": {
+      "command": "just _usage-report-doc",
+      "inputs": [
+        "reportSource"
+      ]
+    },
+    "test": {
+      "command": "just _usage-report-test",
+      "inputs": [
+        "journeySource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-usage-report.profdata"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-report-test-quick",
+      "inputs": [
+        "journeySource"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "format-check",
+        "lint",
+        "test",
+        "doc"
+      ]
+    }
+  }
+}

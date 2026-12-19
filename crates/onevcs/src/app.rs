@@ -24,7 +24,7 @@ use crate::cli::{
     ReleaseLatestArgs, ReleaseStatusArgs, ReleaseTargetsArgs, ReposArgs, ResolveArgs, RetireArgs,
     RetireFinishedArgs, RulesApplyArgs, RulesCheckArgs, RulesCommand, SessionCommand,
     SessionHoldersArgs, SessionOpenArgs, SessionTokenArgs, StackBaseArgs, StandingCommentCommand,
-    StatusArgs, SupersedeArgs, SweepArgs, SweepFormat, SyncArgs,
+    StatusArgs, SupersedeArgs, SweepArgs, SweepFormat, SyncArgs, UsageCommand, UsageReportArgs,
 };
 use crate::declaration::{RegistryId, RepositoryPath};
 use crate::error::{self, Error, Result};
@@ -167,6 +167,9 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             HostCommand::RunArtifacts(args) => host_run_artifacts(args),
             HostCommand::Artifact(args) => host_artifact(args),
             HostCommand::Schema(args) => host_schema(args),
+        },
+        Command::Usage { command } => match command {
+            UsageCommand::Report(args) => usage_report(args),
         },
     }
 }
@@ -3238,6 +3241,38 @@ fn spell_version(version: &str) -> &str {
         true => "no release",
         false => version,
     }
+}
+
+fn usage_report(args: &UsageReportArgs) -> Result<u8> {
+    use crate::usage::{CiRequest, Listings, ReportRequest};
+
+    let report = crate::usage::report(&ReportRequest {
+        window: args.window.clone(),
+        resource: args.resource.clone(),
+        by: args.by.clone(),
+        ci: args.ci.clone().map(|scope| CiRequest {
+            scope,
+            listings: if args.refresh {
+                Listings::Refreshed
+            } else {
+                Listings::Kept
+            },
+        }),
+    })?;
+    let answer = if args.json {
+        serde_json::to_string(&report).map_err(serialization)? + "\n"
+    } else {
+        report.to_string()
+    };
+    let mut out = std::io::stdout().lock();
+    out.write_all(answer.as_bytes())
+        .and_then(|()| out.flush())
+        .map_err(|e| {
+            error::invalid(format!(
+                "cannot write the usage report to standard output: {e}"
+            ))
+        })?;
+    Ok(0)
 }
 
 fn print_json<T: serde::Serialize>(value: &T) -> Result<u8> {

@@ -1,0 +1,30 @@
+[package]
+name = "onevcs-usage-report"
+# Versioned by release-plz on its own, like `onevcs-usage`: `onevcs` names a version of it.
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Where a window of GitHub quota went: the report behind `onevcs usage report`."
+readme = "README.md"
+keywords = ["github", "api", "usage", "rate-limit"]
+categories = ["development-tools"]
+include = ["src/**/*.rs", "Cargo.toml", "README.md"]
+
+[lib]
+name = "onevcs_usage_report"
+path = "src/lib.rs"
+
+[dependencies]
+flate2 = { workspace = true }
+# The records a report reads. The version is what the registry resolves.
+onevcs-usage = { path = "../onevcs-usage", version = "0.1.0" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tempfile = { workspace = true }
+time = { workspace = true }
+zip = { workspace = true }

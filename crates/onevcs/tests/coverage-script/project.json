@@ -1,0 +1,52 @@
+{
+  "name": "onevcs-coverage-script",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "targets": {
+    "test": {
+      "command": "just _coverage-script-test",
+      "inputs": [
+        "{projectRoot}/project.json",
+        "{workspaceRoot}/justfile",
+        "{workspaceRoot}/rust-toolchain.toml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/coverage.rs",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-coverage-script.profdata"
+      ]
+    },
+    "test-quick": {
+      "command": "just _coverage-script-test-quick",
+      "inputs": [
+        "{projectRoot}/project.json",
+        "{workspaceRoot}/justfile",
+        "{workspaceRoot}/rust-toolchain.toml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/coverage.rs",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

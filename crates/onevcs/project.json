@@ -43,11 +43,14 @@
             "onevcs-sessionless-e2e",
             "onevcs-export-bounds",
             "onevcs-scripts-e2e",
+            "onevcs-graph",
+            "onevcs-coverage-script",
             "onevcs-contract",
             "onevcs-recovery",
             "onevcs-export-cancellation",
             "onevcs-recovery-cost",
-            "onevcs-check-watch"
+            "onevcs-check-watch",
+            "onevcs-usage-report"
           ]
         }
       ],

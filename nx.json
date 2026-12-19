@@ -115,6 +115,8 @@
     "compatSource": [
       "{projectRoot}/**/*",
       "{workspaceRoot}/crates/onevcs/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/**/*",
+      "{workspaceRoot}/crates/onevcs-usage-report/**/*",
       "{workspaceRoot}/Cargo.toml",
       "sharedGlobals"
     ]

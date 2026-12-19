@@ -254,6 +254,24 @@ fn a_tier_whose_tests_fail_keeps_no_profile() {
 }
 
 #[test]
+fn a_compiler_warning_fails_the_tier_that_compiles_it() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "tests/first.rs",
+        "fn unused() {}\n\n#[test]\nfn first() {\n    assert_eq!(scratch::first(1), 4);\n}\n",
+    );
+
+    scratch
+        .coverage(&["run", "first", "binary(first)"])
+        .failed_with(1)
+        .says_on_stderr("error: function `unused` is never used");
+    assert!(
+        !scratch.profile("first").exists(),
+        "a tier that did not compile kept a profile"
+    );
+}
+
+#[test]
 fn malformed_arguments_are_refused_naming_a_valid_form() {
     let scratch = Scratch::new();
 

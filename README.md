@@ -335,6 +335,28 @@ requests — the failing one included — are counted like an answer's; one refu
 asking anything costs zero. The library's `HostQueryError { pub reason: String, pub cost:
 QueryCost }` carries the same two.
 
+### Where the GitHub quota went
+
+`onevcs usage report` says where a rate-limit window went, from the records the tools of
+this stack keep of their own GitHub calls:
+
+```
+onevcs usage report                                              # each owner's live window
+onevcs usage report --window last-exhausted --by tool,caller
+onevcs usage report --window 1797003613 --ci OWNER/NAME          # the CI jobs' calls too
+```
+
+Each owner of quota — an account, or a token nothing ties to one — gets a section: its total
+as GitHub last stated it, the spend recorded, and the remainder, which is what nothing read
+here accounts for. Nothing is estimated. Two personal tokens are one owner only once GitHub
+has named one account for both, and until then each remainder is a range.
+
+It is made to cost almost nothing: without `--ci` it asks GitHub only whose a token it has
+not seen before is. With it, the report fetches the jobs' usage artifacts that window needs,
+each once, and names what it did not read; run it again to read on. A CI job is answered for
+only while GitHub keeps its artifact. `onevcs usage report --help` gives every window,
+grouping and limit.
+
 ## Install
 
 ```console
@@ -358,7 +380,7 @@ onevcs --help
 verification that failed, a request that was invalid, and a base that moved under
 it.
 
-![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary and export — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
+![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, stack-base, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
 
 > Every picture in this README is a real capture of this CLI: the release binary
 > driven against a scratch host of real origins, clones and hooks, with no network

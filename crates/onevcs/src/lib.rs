@@ -128,6 +128,7 @@ mod sweep;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub mod testing;
+pub mod usage;
 mod vcs;
 mod verdict;
 mod verified;

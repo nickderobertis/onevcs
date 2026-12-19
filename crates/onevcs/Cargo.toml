@@ -60,6 +60,8 @@ icu_normalizer = { workspace = true }
 icu_properties = { workspace = true }
 minijinja = { workspace = true }
 onemessagebus = { workspace = true }
+# `onevcs usage report`. The version is what the registry resolves; it is published first.
+onevcs-usage-report = { path = "../onevcs-usage-report", version = "0.1.0" }
 privateterms = { workspace = true }
 schemars = { workspace = true }
 semver = { workspace = true }
@@ -154,6 +156,8 @@ sha2 = { workspace = true }
 # to each other. A dev-dependency cycle, which Cargo allows and `cargo publish`
 # strips: nothing in the packaged crate depends on it.
 onevcs-testing = { path = "../onevcs-testing" }
+# The usage-report journeys write their stores through the real `record()`.
+onevcs-usage = { path = "../onevcs-usage" }
 # The release workflow, parsed as the YAML Actions reads rather than grepped, so
 # the paths a release archive names are the ones the suite checks exist.
 serde-saphyr = { workspace = true }

@@ -1,0 +1,64 @@
+{
+  "name": "onevcs-graph",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "targets": {
+    "test": {
+      "command": "just _graph-test",
+      "inputs": [
+        "{projectRoot}/project.json",
+        "sharedGlobals",
+        "{workspaceRoot}/**/project.json",
+        "{workspaceRoot}/.gitignore",
+        "{workspaceRoot}/scripts/nx.sh",
+        "{workspaceRoot}/scripts/nx-affected.sh",
+        "{workspaceRoot}/scripts/ci-tier.sh",
+        "{workspaceRoot}/scripts/preserved-log.sh",
+        "{workspaceRoot}/.github/workflows/ci.yml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/graph.rs",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-graph.profdata"
+      ]
+    },
+    "test-quick": {
+      "command": "just _graph-test-quick",
+      "inputs": [
+        "{projectRoot}/project.json",
+        "sharedGlobals",
+        "{workspaceRoot}/**/project.json",
+        "{workspaceRoot}/.gitignore",
+        "{workspaceRoot}/scripts/nx.sh",
+        "{workspaceRoot}/scripts/nx-affected.sh",
+        "{workspaceRoot}/scripts/ci-tier.sh",
+        "{workspaceRoot}/scripts/preserved-log.sh",
+        "{workspaceRoot}/.github/workflows/ci.yml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/graph.rs",
+        "{workspaceRoot}/Cargo.toml",
+        "{workspaceRoot}/Cargo.lock",
+        "{workspaceRoot}/.cargo/config.toml",
+        "{workspaceRoot}/crates/onevcs/Cargo.toml",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+        "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+        "{workspaceRoot}/scripts/coverage.sh"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

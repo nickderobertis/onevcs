@@ -1154,6 +1154,7 @@ dependencies = [
  "libz-sys",
  "minijinja",
  "onemessagebus 0.11.0",
+ "onevcs-usage-report",
  "privateterms",
  "schemars",
  "semver",
@@ -1180,6 +1181,30 @@ dependencies = [
  "onevcs 0.73.9",
  "serde_json",
  "serde_yaml_ng",
+]
+
+[[package]]
+name = "onevcs-usage"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "serde",
+ "serde_json",
+ "time",
+]
+
+[[package]]
+name = "onevcs-usage-report"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "onevcs-usage",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "time",
+ "zip",
 ]
 
 [[package]]

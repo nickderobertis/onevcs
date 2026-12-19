@@ -8219,6 +8219,7 @@ no request, and nothing in the `onevcs` crate changes.
 ```rust
 pub const SCHEMA_VERSION: u32 = 1;
 pub const LABELS_ENV: &str = "ONEVCS_USAGE_LABELS";
+pub const RUN_ID_LABEL: &str = "onepipeline.run_id";
 pub const DIR_ENV: &str = "ONEVCS_USAGE_DIR";
 pub const MACHINE_ENV: &str = "ONEVCS_USAGE_MACHINE";
 pub const DISABLE_ENV: &str = "ONEVCS_USAGE_DISABLE";
@@ -8302,6 +8303,7 @@ records/<YYYY-MM-DD>/<HH>.jsonl                  that UTC hour's records
 records/<YYYY-MM-DD>/<HH>.jsonl.gz               the same lines, replacing the plain file
 records/<YYYY-MM-DD>/<HH>.late-<unique>.jsonl    one record of that hour, written late
 ci-cache/<owner>/<repo>/<artifact id>/           a fetched CI artifact's records/ tree
+ci-cache/<owner>/<repo>/<artifact id>/artifact.json    when GitHub lets that artifact go
 ci-cache/<owner>/<repo>/listing.json             that repository's artifacts as last listed
 owners/<fingerprint>.json                        the account one token belongs to
 ```
@@ -8314,6 +8316,285 @@ file beside it is a leftover and is ignored; late files are always part of the h
 `read()` answers each record of `from..to`, `to` excluded, once. What it cannot read — a
 file, a record of another `schema_version`, a line that does not hold exactly the
 schema's keys within their bounds — is an `Err` in its place, and it goes on after it.
+
+Event kinds added: none.
+
+## Amendment: `onevcs usage report`, where a window of GitHub quota went
+
+```
+onevcs usage report [--window WINDOW] [--resource NAME] [--by DIM,...] [--ci SCOPE [--refresh]] [--json]
+```
+
+The report answers from the records of the amendment above, read through
+`onevcs_usage::read()`. `WINDOW` is `current` (the default: each owner's live window),
+`last-exhausted`, the epoch second a window resets at, or `<from>..<to>`, each side an
+epoch second or an RFC 3339 time. `SCOPE` is `<owner>/<name>[,...]` or `registered`. `DIM`
+is `machine`, `manager-session`, `ci`, `tool`, `caller`, `kind`, `route`, `repository`,
+`outcome` or `label:<key>`, and `machine,ci,tool,caller,kind` where none is named. It exits
+0 whatever it could not read, naming it; 2 for a question it does not take, or an answer
+standard output would not take.
+
+```rust
+// onevcs::usage
+pub struct ReportRequest { pub window: WindowChoice, pub resource: Option<ResourceName>, pub by: Vec<Dimension>, pub ci: Option<CiRequest> }
+pub enum WindowChoice { Current, LastExhausted, Reset(u32), Range(WindowRange) }   // FromStr, Display
+pub struct WindowRange                                                             // new(from: u32, to: u32) -> Option<Self>
+pub struct ResourceName                                                            // FromStr, as_str()
+pub enum Dimension { Machine, ManagerSession, Ci, Tool, Caller, Kind, Route, Repository, Outcome, Label(LabelKey) }   // FromStr, Display, DEFAULTS
+pub struct LabelKey                                                                // FromStr, as_str()
+pub struct CiRequest { pub scope: CiScope, pub listings: Listings }
+pub enum CiScope { Registered, Repositories(Vec<RepositorySlug>) }                 // FromStr
+pub enum Listings { Kept, Refreshed }
+pub struct Report                                                                  // Serialize, Display
+pub fn report(request: &ReportRequest) -> Result<Report>
+```
+
+`Report`'s fields are private: its JSON and its text are its surface, and say the same.
+
+The report is a published crate of its own, `crates/onevcs-usage-report`, which sends no
+request and takes no lock itself: it asks the program it runs in. `onevcs::usage` re-exports
+its types, naming a repository by `RepositorySlug`, and is that program's `Host`.
+
+```rust
+// onevcs_usage_report; WindowChoice, WindowRange, ResourceName, Dimension, LabelKey, Listings and Report are the types above
+pub struct ReportRequest<Repository> { pub window: WindowChoice, pub resource: Option<ResourceName>, pub by: Vec<Dimension>, pub ci: Option<CiRequest<Repository>> }
+pub struct CiRequest<Repository> { pub scope: CiScope<Repository>, pub listings: Listings }
+pub enum CiScope<Repository> { Registered, Repositories(Vec<Repository>) }          // FromStr, where Repository is
+pub trait Host {
+    type Repository: Clone;
+    type Error: Display;
+    type Turn;                                                                      // a lock held until it is dropped
+    fn slug(repository: &Self::Repository) -> &str;
+    fn refusal(reason: String) -> Self::Error;
+    fn registered(&self) -> Result<Vec<Self::Repository>, Self::Error>;
+    fn get(&self, path: &str, token: Option<&str>) -> Result<Response, Unanswered>;
+    fn download(&self, path: &str, limit: u64) -> Result<Vec<u8>, Unanswered>;
+    fn signed_in_tokens(&self) -> impl Iterator<Item = String>;
+    fn turn(&self, lock: &Path) -> Result<Self::Turn, Self::Error>;
+    fn replace(&self, path: &Path, contents: &str) -> Result<(), Self::Error>;
+}
+pub struct Response { pub status: u16, pub link: Option<String>, pub body: String }
+pub enum Unanswered { NotSent(String), RateLimited(String), Failed(String) }
+pub fn report<H: Host>(host: &H, request: &ReportRequest<H::Repository>) -> Result<Report, H::Error>
+```
+
+**Windows and owners.** A window is one owner's `charged` readings of one resource whose
+`reset` values lie within 60 seconds of each other, and the calls made in the hour before
+them. Nothing is summed across owners or windows.
+
+- Personal tokens (`classic-pat`, `fine-grained-pat`, `oauth`) whose `owners/` files name
+  one account id are one owner, wherever their records came from. Every other token is its
+  own owner, by fingerprint and type; calls with no credential are one, `unidentified`.
+- A token whose account is unknown — a personal one with no known account, or type
+  `unknown` — may share an account with any account or other such token whose window has
+  the same resource and `limit` and a `reset` within 60 seconds. Two known accounts never
+  share.
+
+**Figures.** None is estimated.
+
+- The total is the highest `used` of the window's charged readings that are not
+  `ambiguous`, with the time of the call that carried it; unknown, with why, where there
+  is none. It is `uncertain` where the window's readings differ about `reset`, and each
+  `reset`'s highest reading is then given with its fingerprints. A `GET /rate_limit`
+  reading sets no total, window or exhaustion, and is given beside the window.
+- Recorded spend is the sum of `cost.amount`, in points for `graphql` and requests
+  otherwise, and "at least" where a cost is a `lower-bound`.
+- The remainder is the total less the recorded spend, never below 0, "at most" where the
+  spend is "at least": spend the report did not read, attributed to nobody. Where other
+  owners may be the same account it runs from the lowest to the highest remainder over
+  every set of them that could be: a set's highest total less its combined spend.
+- A `cached` record is no call. `rate-limited` calls are grouped apart, by
+  `rate_limit_kind`; only a `primary` refusal, or a charged reading with 0 `remaining`,
+  shows a window exhausted. A call with no reading counts against `graphql` for
+  `/graphql` and `core` otherwise.
+
+**Choosing.** A range answers every window overlapping it, each whole and as naming its
+reset answers it. For a window named by reset, another owner's calls in the same hour are
+listed with the reset to ask for. `last-exhausted` reads this machine's records alone,
+within their 30 days, and where they show no exhausted window says so and sends nothing;
+records it could not read on the way there are counted in `unreadable`, as any others are.
+
+**What it sends**, 60 requests at most, the report giving the count:
+
+- One `GET /user` for each personal token of this machine's own records in the windows
+  answered whose account is not known, and which `GH_TOKEN`, `GITHUB_TOKEN` or
+  `gh auth token` hands it: at most three ever per token, at least an hour apart, recorded
+  before each is sent. None with `GITHUB_ACTIONS` set, or for a token whose `core` window
+  is exhausted.
+- With `--ci` only, `GET /repos/{owner}/{repo}/actions/artifacts?per_page=100`, newest
+  first, until an artifact created before the hours asked about or one a kept listing
+  covers; then `.../artifacts/{id}/zip` for each unexpired `github-usage-*` artifact whose
+  span overlaps them and that is not kept. The hours are the one before the reset, or for
+  a range from an hour before `<from>` to an hour after `<to>`. A kept listing taken after
+  those hours ended, and reaching back past their beginning, answers without a request;
+  `--refresh` lists again.
+
+Every repository is listed before anything is downloaded. What the 60, a refusal or a rate
+limit left unread is named, and the next report goes on from it.
+
+**What it stores**, beside `records/` in the layout above, every object with
+`schema_version` 1 and every time RFC 3339:
+
+```json usage-owner
+{"schema_version": 1, "state": "known", "account": {"id": 1, "login": "dana"},
+ "attempts": 1, "last_attempt_at": "2026-12-18T20:00:00.000Z"}
+```
+
+`owners/<fingerprint>.json`: `state` is `known`; `none`, where GitHub named no account; or
+`pending`, where it did not answer. `account` is null but for `known`. `known` and `none`
+are final, as is `pending` after three `attempts`, until a person deletes the file.
+
+```json usage-listing
+{"schema_version": 1, "listed_at": "2026-12-18T20:00:00.000Z",
+ "complete_from": "2026-12-18T10:00:01.000Z", "next_page": 59,
+ "artifacts": [{"id": 1, "name": "github-usage-1797003013-1797003600-77-1-release",
+                "created_at": "2026-12-18T10:05:00.000Z", "expires_at": "2027-03-18T10:05:00.000Z"}]}
+```
+
+`ci-cache/<owner>/<repo>/listing.json` holds the `github-usage-*` artifacts only, complete
+back to `complete_from`. `next_page` is there only where the 60 cut the listing short, and
+is the page the next report goes on from.
+
+```json usage-artifact
+{"schema_version": 1, "expires_at": "2027-03-18T10:05:00.000Z"}
+```
+
+`ci-cache/<owner>/<repo>/<artifact id>/artifact.json`, beside that artifact's `records/`,
+says when GitHub lets the artifact go. An artifact's name is
+`github-usage-<first>-<last>-<run_id>-<run_attempt>-<job>[-<instance>]`, `<first>` and
+`<last>` the epoch seconds of its earliest and latest records. `*.lock` files under
+`owners/` and `ci-cache/` hold nothing.
+
+**What `--json` prints** is this object, `schema_version` 1. `groups` holds the calls that
+agree on every dimension asked for, `tables` one split per dimension; a row of `ci` has the
+job instance as its value, and a row of `manager-session` also `own` and `runs`, the calls
+without and with the label `onevcs_usage::RUN_ID_LABEL`. Each `owner` is one of the three
+forms shown, told apart by `kind`, and `primary`, `secondary` and `unspecified` are each
+shaped as `answered` is.
+
+```json usage-report
+{
+  "schema_version": 1, "asked": "1797000000..1797010000",
+  "sources": {
+    "machine": "workbench",
+    "ci": {
+      "repositories": [{"repository": "acme/alpha", "listed_at": "2026-12-11T17:59:00.000Z", "kept": false}],
+      "jobs": [
+        {
+          "repository": "acme/alpha",
+          "artifact": "github-usage-1797003013-1797003600-77-1-build",
+          "job": {
+            "repository": "acme/alpha", "workflow": "ci.yml", "job": "build",
+            "run_id": "77", "run_attempt": "1", "instance": ""
+          }
+        }
+      ],
+      "not_listed": [{"repository": "acme/beta", "because": "…"}],
+      "not_downloaded": [
+        {
+          "repository": "acme/alpha",
+          "artifact": "github-usage-1797003013-1797003600-77-1-build", "because": "…"
+        }
+      ]
+    },
+    "requests": {"sent": 2, "account_lookups": 0, "listings": 1, "downloads": 1},
+    "unreadable": 0
+  },
+  "windows": [
+    {
+      "reset": 1797003613, "from": "2026-12-11T17:40:13.000Z",
+      "to": "2026-12-11T18:40:13.000Z", "exhausted_at": null,
+      "sections": [
+        {
+          "owner": {"kind": "account", "login": "dana", "id": 1},
+          "tokens": [{"fingerprint": "3fa1c09b", "type": "classic-pat"}],
+          "resource": "core", "unit": "requests", "from": "2026-12-11T17:40:13.000Z",
+          "reset": 1797003613, "exhausted_at": null,
+          "total": {
+            "used": 40, "limit": 5000, "read_at": "2026-12-11T17:59:00.000Z",
+            "uncertain": false,
+            "sequences": [
+              {
+                "reset": 1797003613, "highest_used": 40,
+                "read_at": "2026-12-11T17:59:00.000Z", "fingerprints": ["3fa1c09b"]
+              }
+            ]
+          },
+          "total_unknown_because": null, "recorded_spend": {"amount": 1, "at_least": false},
+          "remainder": {"low": 38, "high": 39, "at_most": false, "is": "spend not read here: …"},
+          "may_be_one_account_with": [
+            {
+              "kind": "credential", "fingerprint": "81d2e7f4", "type": "classic-pat",
+              "account_unknown": true
+            }
+          ],
+          "rate_limit_endpoint": {
+            "label": "GET /rate_limit", "used": 12, "limit": 5000, "reset": 1797003613,
+            "read_at": "2026-12-11T17:59:00.000Z", "readings": 1
+          },
+          "labels_truncated": 0, "fields_truncated": 0,
+          "answered": {
+            "calls": 1, "spend": 1, "spend_at_least": false,
+            "groups": [
+              {
+                "by": {"manager-session": "mgr-a"}, "calls": 1, "spend": 1,
+                "spend_at_least": false
+              }
+            ],
+            "tables": [
+              {
+                "dimension": "manager-session",
+                "rows": [
+                  {
+                    "value": "mgr-a", "calls": 1, "spend": 1, "spend_at_least": false,
+                    "share": 1.0, "own": {"calls": 1, "spend": 1, "spend_at_least": false},
+                    "runs": [{"run_id": "run-a", "calls": 1, "spend": 1, "spend_at_least": false}]
+                  }
+                ]
+              },
+              {
+                "dimension": "ci",
+                "rows": [
+                  {
+                    "value": {
+                      "repository": "acme/alpha", "workflow": "ci.yml", "job": "build",
+                      "run_id": "77", "run_attempt": "1", "instance": ""
+                    },
+                    "calls": 1, "spend": 1, "spend_at_least": false, "share": 1.0
+                  }
+                ]
+              }
+            ]
+          },
+          "rate_limited": {
+            "calls": 0,
+            "primary": {"calls": 0, "spend": 0, "spend_at_least": false, "groups": [], "tables": []},
+            "secondary": {"calls": 0, "spend": 0, "spend_at_least": false, "groups": [], "tables": []},
+            "unspecified": {"calls": 0, "spend": 0, "spend_at_least": false, "groups": [], "tables": []}
+          }
+        }
+      ],
+      "other_windows": [
+        {
+          "owner": {"kind": "unidentified"}, "resource": "core", "reset": 1797004213,
+          "calls": 2, "highest_used": 7, "limit": 5000,
+          "read_at": "2026-12-11T17:59:00.000Z"
+        }
+      ],
+      "nothing_recorded": null
+    },
+    {
+      "reset": null, "from": "2026-12-11T19:00:00.000Z", "to": "2026-12-11T20:00:00.000Z",
+      "exhausted_at": null, "sections": [], "other_windows": [],
+      "nothing_recorded": {
+        "total": null, "remainder": null,
+        "because": "this machine recorded no GitHub call in this window, …"
+      }
+    }
+  ],
+  "statements": ["…"]
+}
+```
 
 Event kinds added: none.
 

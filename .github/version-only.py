@@ -6,7 +6,7 @@ import re
 import sys
 import tomllib
 
-names = {"onevcs", "onevcs-testing", "onevcs-usage"}
+names = {"onevcs", "onevcs-testing", "onevcs-usage", "onevcs-usage-report"}
 version = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 

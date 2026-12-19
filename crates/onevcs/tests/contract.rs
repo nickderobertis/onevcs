@@ -3968,6 +3968,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ),
         ("host artifact", operation!(onevcs::host_query::artifact)),
         ("host schema", operation!(onevcs::host_query::host_schema)),
+        ("usage report", operation!(onevcs::usage::report)),
     ]
 }
 
@@ -6274,6 +6275,22 @@ fn the_release_smoke_script_asserts_the_whole_command_surface() {
         asserted, parsed_commands,
         "crates/onevcs/release/smoke-published.sh and the parser disagree about the command surface"
     );
+
+    // The README spells the same list, as the text of the picture of `--help`.
+    let readme = repo_file("README.md");
+    let pictured: BTreeSet<String> = readme
+        .split_once("the whole command list — ")
+        .and_then(|(_, rest)| rest.split_once(" — each with"))
+        .expect("the README describes the picture of --help")
+        .0
+        .replace(" and ", ", ")
+        .split(", ")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        pictured, parsed_commands,
+        "README.md's description of `onevcs --help` and the parser disagree about the command surface"
+    );
 }
 
 #[test]
@@ -7614,7 +7631,12 @@ fn only_the_cli_crate_tags_a_bare_version_and_cuts_a_release() {
         toml::from_str(&repo_file("release-plz.toml")).expect("release-plz.toml is TOML");
     let workspace = &settings["workspace"];
     let packages = settings["package"].as_array().expect("packages");
-    for name in ["onevcs", "onevcs-testing", "onevcs-usage"] {
+    for name in [
+        "onevcs",
+        "onevcs-testing",
+        "onevcs-usage",
+        "onevcs-usage-report",
+    ] {
         let package = packages
             .iter()
             .find(|package| package["name"].as_str() == Some(name))
@@ -7632,6 +7654,197 @@ fn only_the_cli_crate_tags_a_bare_version_and_cuts_a_release() {
         };
         assert_eq!(tag, Some(&*format!("{prefix}v{{{{ version }}}}")), "{name}");
         assert_eq!(releases, name == "onevcs", "{name}");
+    }
+}
+
+#[test]
+fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_with() {
+    use onevcs::usage::{
+        report, CiRequest, CiScope, Dimension, LabelKey, Listings, Report, ReportRequest,
+        ResourceName, WindowChoice, WindowRange,
+    };
+    // Each public type built field by field and each word read back, so a rename or a
+    // field the amendment does not name stops this compiling or fails it.
+    let _: fn(&ReportRequest) -> onevcs::Result<Report> = report;
+    let range = WindowRange::new(1, 2).expect("a range that ends after it begins");
+    assert_eq!(WindowRange::new(2, 2), None);
+    for (text, choice) in [
+        ("current", WindowChoice::Current),
+        ("last-exhausted", WindowChoice::LastExhausted),
+        ("1797003613", WindowChoice::Reset(1_797_003_613)),
+        ("1..2", WindowChoice::Range(range)),
+    ] {
+        assert_eq!(text.parse(), Ok(choice.clone()));
+        assert_eq!(choice.to_string(), text);
+    }
+    assert_eq!(
+        "1970-01-01T00:00:01Z..1970-01-01T00:00:02Z".parse(),
+        Ok(WindowChoice::Range(range))
+    );
+    let key: LabelKey = "onevcs.branch".parse().expect("a label key");
+    assert_eq!(key.as_str(), "onevcs.branch");
+    let declared = amendment_declaring("pub struct ReportRequest {");
+    let doc = contract();
+    let by = [
+        Dimension::Machine,
+        Dimension::ManagerSession,
+        Dimension::Ci,
+        Dimension::Tool,
+        Dimension::Caller,
+        Dimension::Kind,
+        Dimension::Route,
+        Dimension::Repository,
+        Dimension::Outcome,
+        Dimension::Label(key),
+    ];
+    for dimension in &by {
+        let text = dimension.to_string();
+        assert_eq!(text.parse().as_ref(), Ok(dimension));
+        let word = text.split(':').next().unwrap_or(&text).to_owned();
+        assert!(doc.contains(&format!("`{word}")), "{word}");
+    }
+    let defaults: Vec<String> = Dimension::DEFAULTS
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(doc.contains(&format!("`{}` where none is named", defaults.join(","))));
+    let resource: ResourceName = "core".parse().expect("a resource");
+    assert_eq!(resource.as_str(), "core");
+    let asked = ReportRequest {
+        window: WindowChoice::Current,
+        resource: Some(resource),
+        by: by.to_vec(),
+        ci: Some(CiRequest {
+            scope: "acme/alpha,acme/beta".parse().expect("two repositories"),
+            listings: Listings::Refreshed,
+        }),
+    };
+    assert_ne!(Listings::Kept, Listings::Refreshed);
+    assert!(matches!(
+        asked.ci.map(|ci| ci.scope),
+        Some(CiScope::Repositories(named)) if named.len() == 2
+    ));
+    assert_eq!("registered".parse(), Ok(CiScope::Registered));
+
+    let usage = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs usage report "))
+        .expect("the amendment spells the verb's usage");
+    assert_eq!(spelled_flags(&usage), parser_flags(&["usage", "report"]));
+
+    // The same text of both surfaces: `onevcs::usage`'s, and the crate's it re-exports.
+    let items = |text: &str| -> BTreeSet<String> {
+        let exports = text.replace('\n', " ");
+        let reexported = exports.split("pub use ").skip(1).flat_map(|rest| {
+            let statement = rest.split(';').next().unwrap_or_default();
+            let names = statement.rsplit("::").next().unwrap_or_default();
+            names
+                .split(|c: char| !c.is_alphanumeric())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        });
+        let declared = text.lines().filter_map(|line| {
+            let item = [
+                "pub struct ",
+                "pub enum ",
+                "pub type ",
+                "pub trait ",
+                "pub fn ",
+            ]
+            .iter()
+            .find_map(|keyword| line.strip_prefix(keyword))?;
+            let name = item.split(|c: char| !c.is_alphanumeric()).next()?;
+            Some(name.to_owned())
+        });
+        reexported
+            .chain(declared)
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    let facade = items(&repo_file("crates/onevcs/src/usage.rs"));
+    assert_eq!(items(&declared), facade);
+
+    let of_the_crate = amendment_declaring("pub trait Host {");
+    let library = repo_file("crates/onevcs-usage-report/src/lib.rs");
+    let host = repo_file("crates/onevcs-usage-report/src/host.rs");
+    let spelled: BTreeSet<String> = items(&of_the_crate).union(&facade).cloned().collect();
+    assert_eq!(spelled, items(&library));
+    let spaceless = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| line.split(" //").next().unwrap_or(line))
+            .collect::<String>()
+            .replace(char::is_whitespace, "")
+            .replace(",}", "}")
+            .replace(",)", ")")
+    };
+    let (library, host) = (spaceless(&library), spaceless(&host));
+    let mut declarations = of_the_crate
+        .lines()
+        .filter(|line| line.contains("pub ") && !line.ends_with('{'));
+    assert!(declarations.all(|line| {
+        let declaration = spaceless(line);
+        library.contains(&declaration) || host.contains(&declaration)
+    }));
+    let (_, body) = of_the_crate
+        .split_once("pub trait Host {")
+        .expect("the amendment declares the trait");
+    let (body, _) = body.split_once("\n}").expect("the trait is closed");
+    assert!(host.contains(&format!("pubtraitHost{{{}}}", spaceless(body))));
+}
+
+#[test]
+fn the_usage_report_s_help_and_readme_say_what_the_amendment_does() {
+    let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cli = Cli::command();
+    let report = cli
+        .find_subcommand_mut("usage")
+        .and_then(|usage| usage.find_subcommand_mut("report"))
+        .expect("the parser takes `usage report`");
+    let help = fold(&report.render_long_help().to_string());
+    let amendment = fold(&regions().0);
+
+    let dimensions = "`machine`, `manager-session`, `ci`, `tool`, `caller`, `kind`, `route`, \
+                      `repository`, `outcome` or `label:<key>`";
+    assert!(help.contains(dimensions), "{help}");
+    assert!(amendment.contains(dimensions));
+    let defaults: Vec<String> = onevcs::usage::Dimension::DEFAULTS
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let (last, others) = defaults.split_last().expect("a default");
+    let defaults = format!("{} and {last} by default", others.join(", "));
+    assert!(
+        help.to_lowercase().contains(&defaults),
+        "{defaults:?}: {help}"
+    );
+    // The limits, which the journeys in tests/e2e/usage_store.rs hold the report to.
+    assert!(
+        help.contains("at most three times ever per token"),
+        "{help}"
+    );
+    assert!(amendment.contains("at most three ever per token"));
+    for stated in [&help, &amendment] {
+        assert!(stated.contains("60 requests at most"), "{stated}");
+    }
+
+    // The README points at that help, and each invocation it shows is one the parser takes.
+    let readme = repo_file("README.md");
+    assert!(fold(&readme).contains("`onevcs usage report --help`"));
+    let shown: Vec<String> = usage_in(&readme)
+        .into_iter()
+        .filter(|block| block.starts_with("onevcs usage report"))
+        .flat_map(|block| block.lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    assert!(
+        !shown.is_empty(),
+        "the README shows the report being asked for"
+    );
+    for line in shown {
+        let invocation = line.split('#').next().unwrap_or_default();
+        if let Err(refused) = <Cli as clap::Parser>::try_parse_from(invocation.split_whitespace()) {
+            panic!("README.md shows `{invocation}`, which the parser refuses: {refused}");
+        }
     }
 }
 

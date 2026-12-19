@@ -15,6 +15,7 @@ use crate::host_query::{CommitSha, PositiveId, RepositorySlug, Timestamp};
 use crate::releases::TargetName;
 use crate::rules::MergePolicy;
 use crate::sweep;
+use crate::usage::{CiScope, Dimension, ResourceName, WindowChoice};
 use crate::workspaces::{Bound, Span};
 
 /// Version control and its remote host, behind one host-neutral vocabulary.
@@ -128,6 +129,50 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// Ask where this machine's GitHub quota went.
+    Usage {
+        /// Which usage question.
+        #[command(subcommand)]
+        command: UsageCommand,
+    },
+}
+
+/// The `onevcs usage` subcommands.
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
+pub enum UsageCommand {
+    /// Where a rate-limit window went: each owner's total, recorded spend and remainder,
+    /// and the calls behind them.
+    ///
+    /// Answers from this machine's own records. GitHub is asked only who an unrecognised
+    /// personal token belongs to, at most three times ever per token, and with `--ci` for
+    /// the CI jobs' records that window needs: 60 requests at most.
+    Report(UsageReportArgs),
+}
+
+/// Arguments for `onevcs usage report`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct UsageReportArgs {
+    /// Which window: `current`, `last-exhausted`, the epoch second it resets at, or
+    /// `<from>..<to>`, each an epoch second or an RFC 3339 time.
+    #[arg(long, value_name = "WINDOW", default_value = "current")]
+    pub window: WindowChoice,
+    /// Only this rate-limit resource, such as `core` or `graphql`.
+    #[arg(long, value_name = "NAME")]
+    pub resource: Option<ResourceName>,
+    /// What to group calls by: `machine`, `manager-session`, `ci`, `tool`, `caller`,
+    /// `kind`, `route`, `repository`, `outcome` or `label:<key>`. Machine, ci, tool, caller
+    /// and kind by default.
+    #[arg(long, value_name = "DIM,…", value_delimiter = ',')]
+    pub by: Vec<Dimension>,
+    /// Also read the CI jobs' records of these repositories, or of every `registered` one.
+    #[arg(long, value_name = "OWNER/NAME,…|registered")]
+    pub ci: Option<CiScope>,
+    /// List every repository's artifacts again, rather than answer from a kept listing.
+    #[arg(long, requires = "ci")]
+    pub refresh: bool,
+    /// Print the versioned JSON object.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// The `onevcs host` subcommands.

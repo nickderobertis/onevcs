@@ -1,0 +1,20 @@
+{
+  "id": 17263917527,
+  "node_id": "MDg6QXJ0aWZhY3QxNzI2MzkxNzUyNw==",
+  "name": "screencomp-shots-arm64",
+  "size_in_bytes": 2364654,
+  "url": "https://api.github.com/repos/acme/alpha/actions/artifacts/17263917527",
+  "archive_download_url": "https://api.github.com/repos/acme/alpha/actions/artifacts/17263917527/zip",
+  "expired": false,
+  "digest": "sha256:617f7ff49d43a87b6f89075dbfc433f0d2374767ad24bba78e621dc8683a8045",
+  "created_at": "2026-12-18T20:18:36Z",
+  "updated_at": "2026-12-18T20:18:36Z",
+  "expires_at": "2026-12-19T20:18:34Z",
+  "workflow_run": {
+    "id": 50379514924,
+    "repository_id": 1001,
+    "head_repository_id": 1001,
+    "head_branch": "main",
+    "head_sha": "ea7e684e12c99818a8bf7021a7e2fc33d602ae19"
+  }
+}

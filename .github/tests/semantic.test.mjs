@@ -57,6 +57,13 @@ test("real semantic boundary admits package/lock versions and rejects other fiel
         compare("crates/onevcs-usage/Cargo.toml", usage, bumpedUsage.replace('name = "onevcs_usage"', 'name = "other"')),
         false,
     );
+    const report = readFileSync("crates/onevcs-usage-report/Cargo.toml", "utf8");
+    const bumpedReport = report.replace(/version = "\d+\.\d+\.\d+"/g, 'version = "9.8.7"');
+    assert.equal(compare("crates/onevcs-usage-report/Cargo.toml", report, bumpedReport), true);
+    assert.equal(
+        compare("crates/onevcs-usage-report/Cargo.toml", report, bumpedReport.replace('name = "onevcs_usage_report"', 'name = "other"')),
+        false,
+    );
     const lock =
         'version = 4\n[[package]]\nname = "onevcs"\nversion = "0.1.0"\n[[package]]\nname = "consumer"\nversion = "1.0.0"\ndependencies = ["onevcs 0.1.0"]\n';
     assert.equal(
@@ -74,6 +81,24 @@ test("real semantic boundary admits package/lock versions and rejects other fiel
     );
     assert.equal(compare("Cargo.lock", lock, lock.replace("0.1.0", "garbage")), false);
     assert.throws(() => compare("Cargo.lock", lock, "not TOML"));
+});
+
+test("every package release-plz versions is one whose release the classifier admits", () => {
+    const packages = [...readFileSync("release-plz.toml", "utf8").matchAll(/^\[\[package\]\]\nname = "([^"]+)"/gm)].map((m) => m[1]);
+    const paths = JSON.parse(readFileSync(".github/release-only-paths.json", "utf8"));
+    // `onevcs` keeps its changelog at the repository root (`changelog_path`).
+    assert.deepEqual(
+        [...paths.changelogs].sort(),
+        packages.map((name) => (name === "onevcs" ? "CHANGELOG.md" : `crates/${name}/CHANGELOG.md`)).sort(),
+    );
+    assert.deepEqual(
+        paths.semantic.filter((path) => path.endsWith("Cargo.toml")).sort(),
+        packages.map((name) => `crates/${name}/Cargo.toml`).sort(),
+    );
+    for (const name of packages) {
+        const manifest = `[package]\nname = "${name}"\nversion = "0.1.0"\n`;
+        assert.equal(compare(`crates/${name}/Cargo.toml`, manifest, manifest.replace("0.1.0", "0.2.0")), true, name);
+    }
 });
 
 test("semantic CLI rejects malformed invocation/input separately from a valid negative answer", () => {
