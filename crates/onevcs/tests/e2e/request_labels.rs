@@ -189,6 +189,26 @@ fn what_asks_about_a_repository_is_recorded_under_it_and_no_branch() {
         &["/rules/branches/main"],
         0,
     );
+    let asked = desk.hosted.world.path("asked.json");
+    std::fs::write(&asked, json!({"repository": IDENTITY}).to_string()).expect("a request");
+    desk.labels(
+        &[
+            "boundary",
+            "inspect",
+            "--input",
+            &asked.display().to_string(),
+        ],
+        ("boundary inspect", None),
+        &["api repos/acme-corp/hosted "],
+        0,
+    );
+    // Refused by this host too, whose GraphQL answers are the review reads' alone.
+    desk.labels(
+        &["change", "comment", "show", &url, "--key", "report"],
+        ("change comment show", None),
+        &["api graphql"],
+        2,
+    );
     let held = desk.labels(
         &["release", "holdup", IDENTITY],
         ("release holdup", None),
@@ -196,7 +216,7 @@ fn what_asks_about_a_repository_is_recorded_under_it_and_no_branch() {
         0,
     );
     assert!(held.contains(&url), "{held}");
-    // This host answers none of these queries, and a refused request is recorded as any is.
+    // Refused by this host, which answers none of these queries: recorded as any other is.
     desk.labels(
         &[
             "host",
