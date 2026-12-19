@@ -3,7 +3,7 @@ name = "onevcs"
 # The one version source in this repository. release-plz maintains it; maturin
 # reads it through `dynamic = ["version"]` and crates/onevcs/release/npm-build.mjs parses it out
 # of this file. Never write a version anywhere else.
-version = "0.74.0"
+version = "0.75.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -63,7 +63,7 @@ onemessagebus = { workspace = true }
 # The record every `gh` request is written as. Published before this crate, as the report is.
 onevcs-usage = { path = "../onevcs-usage", version = "0.1.0" }
 # `onevcs usage report`. The version is what the registry resolves; it is published first.
-onevcs-usage-report = { path = "../onevcs-usage-report", version = "0.1.0" }
+onevcs-usage-report = { path = "../onevcs-usage-report", version = "0.1.1" }
 privateterms = { workspace = true }
 schemars = { workspace = true }
 semver = { workspace = true }
