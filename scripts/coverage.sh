@@ -37,6 +37,14 @@ cd "$ROOT" || {
 
 PROFILES="$ROOT/target/coverage"
 
+# A compiler warning fails a measured tier as it fails its quick twin. Set for both
+# commands, because the report's build reuses a tier's only under the same flags, and
+# once, because a caller that already denies warnings would otherwise change them.
+case " ${RUSTFLAGS:-} " in
+*" -D warnings "*) ;;
+*) export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ;;
+esac
+
 # Every refusal of an invocation's shape names what it was given, so a caller
 # reading only stderr sees which argument to change.
 usage() {

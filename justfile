@@ -281,7 +281,8 @@ contract-tier := "binary(contract)"
 coverage-floor := "95"
 
 # One tier's tests under coverage instrumentation with the report deferred: its
-# profile is kept for `_crate-coverage` (see scripts/coverage.sh). Each tier's
+# profile is kept for `_crate-coverage` (see scripts/coverage.sh, which denies compiler
+# warnings for every tier). Each tier's
 # `test` target names its own recipe below.
 _cover tier filter:
     @bash scripts/coverage.sh run {{quote(tier)}} {{quote(filter)}}
