@@ -1165,6 +1165,9 @@ No test runs in two tiers: the filtersets in the `justfile` are the only allocat
 `e2e-tier` names every tier split out of it, so a new split is excluded there too. Each
 `test` target's inputs, in `nx.json` or its own `project.json`, name what its tests read,
 so a change under `crates/` reaches every tier that reads it.
+A list of sources is measured rather than guessed: what `llvm-cov export -summary-only` shows
+covered in a tier's `target/coverage/<tier>.profdata` is what its journeys ran. One journey
+that runs much more than its neighbours belongs to another tier.
 
 ## The tier that talks to GitHub
 

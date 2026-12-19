@@ -19,7 +19,8 @@
     ],
     "journeySource": [
       "reportSource",
-      "contractDocs",
+      "!{projectRoot}/*.md",
+      "{workspaceRoot}/docs/contract.md",
       "{workspaceRoot}/crates/onevcs/src/app.rs",
       "{workspaceRoot}/crates/onevcs/src/cli.rs",
       "{workspaceRoot}/crates/onevcs/src/main.rs",

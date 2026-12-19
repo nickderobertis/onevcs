@@ -506,6 +506,8 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
             false,
         ),
         ("crates/onevcs/tests/e2e/usage/desk.rs", false),
+        ("docs/contract.md", true),
+        ("docs/inferred-surface.md", false),
         // Nor is the registry read where no CI job's records are asked for.
         ("crates/onevcs/src/registry.rs", false),
         ("crates/onevcs/src/workspace.rs", false),
