@@ -288,10 +288,9 @@ fn moment(written: &str) -> Option<OffsetDateTime> {
 
 /// A duration as Go writes one: `437.530315ms`, `1.2s`, `850µs`, `1m2.5s`.
 fn duration(written: &str) -> Option<Duration> {
-    const UNITS: [(&str, f64); 7] = [
+    const UNITS: [(&str, f64); 6] = [
         ("ns", 1e-9),
         ("µs", 1e-6),
-        ("us", 1e-6),
         ("ms", 1e-3),
         ("s", 1.0),
         ("m", 60.0),
@@ -320,7 +319,7 @@ fn operation(line: &str) -> Option<String> {
     };
     document.split(['\n', '}']).find_map(|definition| {
         let definition = definition.trim_start();
-        let named = ["query", "mutation", "subscription"]
+        let named = ["query", "mutation"]
             .iter()
             .find_map(|keyword| definition.strip_prefix(keyword))?;
         let name: String = named

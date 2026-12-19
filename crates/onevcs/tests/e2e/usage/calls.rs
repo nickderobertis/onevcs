@@ -431,6 +431,61 @@ fn a_call_is_recorded_whatever_its_clock_says() {
     let at = time::OffsetDateTime::parse(&at, &time::format_description::well_known::Rfc3339);
     let at = at.expect("a time");
     assert!(began <= at && at <= time::OffsetDateTime::now_utc(), "{at}");
+
+    // One on a second exactly is written without a fraction.
+    desk.forgets();
+    let on_the_second = desk.captured("not-found").saying(".49472089 ", " ");
+    desk.gh.answers_only(&on_the_second);
+    run(&mut desk.shim(&["api", "it"]));
+    let at = desk.records()[0]["at"].clone();
+    assert!(at.as_str().is_some_and(|at| at.ends_with(".000Z")), "{at}");
+}
+
+#[test]
+fn how_long_a_request_took_is_read_however_gh_writes_it() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    for (took, recorded) in [
+        ("120ns", json!(0)),
+        ("850µs", json!(0)),
+        ("1.2s", json!(1200)),
+        ("1m2.5s", json!(62_500)),
+        ("1h1m0.25s", json!(3_660_250)),
+        ("0s", json!(0)),
+        ("a while", Value::Null),
+        ("12", Value::Null),
+    ] {
+        let answer = desk.captured("not-found").saying("18.829382ms", took);
+        desk.gh.answers_only(&answer);
+        run(&mut desk.shim(&["api", "it"]));
+        let records = desk.records();
+        assert_eq!(records.len(), 1, "{took}");
+        assert_eq!(records[0]["duration_ms"], recorded, "{took}");
+        desk.forgets();
+    }
+}
+
+#[test]
+fn a_graphql_request_is_named_by_the_operation_its_document_names() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    for (document, operation) in [
+        ("mutation AddComment($id: ID!) { it }", json!("AddComment")),
+        (
+            "fragment F on User { login } query Viewer { viewer { ...F } }",
+            json!("Viewer"),
+        ),
+        ("query($owner: String!) { it }", Value::Null),
+        ("{ viewer { login } }", Value::Null),
+    ] {
+        let answer = desk
+            .captured("graphql")
+            .saying("query ViewerLogin { viewer { login } }", document);
+        desk.gh.answers_only(&answer);
+        run(&mut desk.shim(&["api", "graphql"]));
+        assert_eq!(desk.records()[0]["operation"], operation, "{document}");
+        desk.forgets();
+    }
 }
 
 #[test]
@@ -807,6 +862,19 @@ fn the_token_gh_holds_is_asked_for_once_until_its_configuration_changes() {
     }
     printed.push(call(Value::Null));
     assert_eq!(asked(), 4);
+
+    // So is what another version wrote, whatever it says.
+    for kept in std::fs::read_dir(desk.store().join("credential")).expect("what is kept") {
+        let kept = kept.expect("a file").path();
+        let text = std::fs::read_to_string(&kept).expect("what is kept");
+        let mut answer: Value = serde_json::from_str(&text).expect("JSON");
+        let version = answer["schema_version"].as_u64().expect("a version");
+        answer["schema_version"] = (version + 1).into();
+        answer["credential"] = of(HELD, "oauth");
+        std::fs::write(&kept, answer.to_string()).expect("another version's");
+    }
+    printed.push(call(Value::Null));
+    assert_eq!(asked(), 5);
     holds_no_token(&desk, &[HELD, next], &printed);
 }
 

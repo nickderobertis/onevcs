@@ -15,7 +15,6 @@ use serde_json::json;
 use time::macros::format_description;
 use time::OffsetDateTime;
 
-/// The calls timed.
 const CALLS: usize = 200;
 /// The peak hour's recorded calls, already in the file each new record is appended to.
 const RECORDS: usize = 20_000;
@@ -24,7 +23,6 @@ const REQUEST: [&str; 2] = [
     "repos/acme/alpha/pulls?state=closed&per_page=1&head=acme:nope",
 ];
 
-/// Everything the workload runs in.
 struct Host {
     _dir: tempfile::TempDir,
     root: PathBuf,

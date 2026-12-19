@@ -64,6 +64,13 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
         names.sort();
         names
     };
+    // What a verb prints of the files it wrote or deleted.
+    let listed = |files: &[&str]| -> String {
+        files
+            .iter()
+            .map(|name| format!("{}\n", desk.shims().join(name).display()))
+            .collect()
+    };
     let files: &[&str] = if cfg!(windows) {
         &["gh", "gh.cmd"]
     } else {
@@ -79,24 +86,19 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
     for _ in 0..2 {
         let installed = shim("install");
         assert!(installed.status.success(), "{installed:?}");
-        let listed: Vec<String> = text(&installed.stdout).lines().map(str::to_owned).collect();
-        let expected: Vec<String> = files
-            .iter()
-            .map(|name| desk.shims().join(name).display().to_string())
-            .collect();
-        assert_eq!(listed, expected);
+        assert_eq!(text(&installed.stdout), listed(files));
         assert_eq!(written(), files);
     }
     assert_eq!(found(), 1, "one record for one call");
 
     let removed = shim("remove");
     assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(text(&removed.stdout), listed(files));
     assert_eq!(written(), [""; 0]);
     assert_eq!(found(), 1, "and none once it is gone");
-    assert!(
-        shim("remove").status.success(),
-        "there is nothing left to delete"
-    );
+    let nothing_left = shim("remove");
+    assert!(nothing_left.status.success(), "{nothing_left:?}");
+    assert_eq!(text(&nothing_left.stdout), "");
 
     // Where only one of the two is somebody else's, the other goes and theirs stays.
     if cfg!(windows) {
@@ -104,6 +106,7 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
         std::fs::write(desk.shims().join("gh"), "theirs").expect("somebody's gh");
         let removed = shim("remove");
         assert!(removed.status.success(), "{removed:?}");
+        assert_eq!(text(&removed.stdout), listed(&["gh.cmd"]));
         assert_eq!(written(), ["gh"]);
     }
 
