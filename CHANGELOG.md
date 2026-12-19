@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.0](https://github.com/nickderobertis/onevcs/compare/v0.73.9...v0.74.0) - 2026-12-19
+
+### Added
+
+- *(usage)* report where the account's GitHub quota went, per quota owner, from local and CI records ([#807](https://github.com/nickderobertis/onevcs/pull/807))
+
 ## [0.73.9](https://github.com/nickderobertis/onevcs/compare/v0.73.8...v0.73.9) - 2026-12-18
 
 ### Added
