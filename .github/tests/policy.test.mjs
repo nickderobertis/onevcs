@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
-import { resolve, join } from "node:path";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { dirname, resolve, join } from "node:path";
 import { NON_PR_EVENTS } from "../macos-policy.mjs";
 const root = resolve(".");
+// Every changelog the classifier exempts, each given a history of its own below.
+const { changelogs } = JSON.parse(
+    readFileSync(join(root, ".github/release-only-paths.json"), "utf8"),
+);
 export function history() {
     const scratch =
         process.env.ONEPIPELINE_NODE_SCRATCH_DIR ||
@@ -17,21 +21,22 @@ export function history() {
     git("config", "user.email", "test@example.invalid");
     git("config", "user.name", "Policy test");
     mkdirSync(join(dir, "crates/onevcs"), { recursive: true });
-    mkdirSync(join(dir, "crates/onevcs-usage"), { recursive: true });
-    writeFileSync(join(dir, "crates/onevcs-usage/CHANGELOG.md"), "# Changes\n");
+    for (const path of changelogs) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), "# Changes\n");
+    }
     const manifest =
         '[package]\nname = "onevcs"\nversion = "0.1.0"\n[dependencies]\nserde = "1"\n';
     writeFileSync(join(dir, "crates/onevcs/Cargo.toml"), manifest);
     const lock =
         'version = 4\n[[package]]\nname = "onevcs"\nversion = "0.1.0"\n[[package]]\nname = "onevcs"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "registry-checksum"\n';
     writeFileSync(join(dir, "Cargo.lock"), lock);
-    writeFileSync(join(dir, "CHANGELOG.md"), "# Changes\n");
     writeFileSync(join(dir, "source.rs"), "fn main() {}\n");
     git("add", ".");
     git("commit", "-qm", "base");
     const base = git("rev-parse", "HEAD");
     const refs = {};
-    for (const kind of ["source", "version", "dependency", "changelog", "usage-changelog", "registry-dependency"]) {
+    for (const kind of ["source", "version", "dependency", ...changelogs, "registry-dependency"]) {
         git("checkout", "-q", "--detach", base);
         writeFileSync(
             join(dir, "crates/onevcs/Cargo.toml"),
@@ -51,14 +56,9 @@ export function history() {
                 join(dir, "source.rs"),
                 'fn main() { println!("change"); }\n',
             );
-        if (kind === "usage-changelog")
+        if (changelogs.includes(kind))
             writeFileSync(
-                join(dir, "crates/onevcs-usage/CHANGELOG.md"),
-                "# Changes\n\n## 0.2.0\n- Updated release notes.\n",
-            );
-        if (kind === "changelog")
-            writeFileSync(
-                join(dir, "CHANGELOG.md"),
+                join(dir, kind),
                 "# Changes\n\n## 0.2.0\n- Updated release notes.\n",
             );
         git("add", ".");
@@ -133,11 +133,18 @@ test("real git semantic classifier admits only same-repo release versions", () =
     const h = history();
     try {
         assert.equal(h.classify("version").isReleaseOnly, true);
-        assert.equal(h.classify("changelog").isReleaseOnly, true);
-        assert.equal(h.classify("changelog").macosRequired, false);
-        assert.equal(h.classify("usage-changelog").isReleaseOnly, true);
-        assert.equal(h.classify("changelog", { fork: true }).macosRequired, true);
-        assert.equal(h.classify("changelog", { branch: "feature" }).macosRequired, true);
+        assert.ok(changelogs.includes("crates/onevcs-usage-report/CHANGELOG.md"));
+        for (const changelog of changelogs) {
+            const answer = h.classify(changelog);
+            assert.equal(answer.isReleaseOnly, true, changelog);
+            assert.equal(answer.macosRequired, false, changelog);
+            for (const options of [{ fork: true }, { branch: "feature" }])
+                assert.equal(
+                    h.classify(changelog, options).macosRequired,
+                    true,
+                    changelog,
+                );
+        }
         assert.equal(
             h.classify("version", { malformedData: true }).macosRequired,
             true,

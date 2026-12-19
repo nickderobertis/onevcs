@@ -83,6 +83,24 @@ test("real semantic boundary admits package/lock versions and rejects other fiel
     assert.throws(() => compare("Cargo.lock", lock, "not TOML"));
 });
 
+test("every package release-plz versions is one whose release the classifier admits", () => {
+    const packages = [...readFileSync("release-plz.toml", "utf8").matchAll(/^\[\[package\]\]\nname = "([^"]+)"/gm)].map((m) => m[1]);
+    const paths = JSON.parse(readFileSync(".github/release-only-paths.json", "utf8"));
+    // `onevcs` keeps its changelog at the repository root (`changelog_path`).
+    assert.deepEqual(
+        [...paths.changelogs].sort(),
+        packages.map((name) => (name === "onevcs" ? "CHANGELOG.md" : `crates/${name}/CHANGELOG.md`)).sort(),
+    );
+    assert.deepEqual(
+        paths.semantic.filter((path) => path.endsWith("Cargo.toml")).sort(),
+        packages.map((name) => `crates/${name}/Cargo.toml`).sort(),
+    );
+    for (const name of packages) {
+        const manifest = `[package]\nname = "${name}"\nversion = "0.1.0"\n`;
+        assert.equal(compare(`crates/${name}/Cargo.toml`, manifest, manifest.replace("0.1.0", "0.2.0")), true, name);
+    }
+});
+
 test("semantic CLI rejects malformed invocation/input separately from a valid negative answer", () => {
     for (const [args, input] of [[[], "{}"], [["unsupported-path"], JSON.stringify({before: '[package]\nname="onevcs"\nversion="0.1.0"', after: '[package]\nname="onevcs"\nversion="0.2.0"'})], [["Cargo.lock"], "{"], [["Cargo.lock"], "null"], [["Cargo.lock"], JSON.stringify({before: 1, after: []})]]) {
         const run = spawnSync("python3", [".github/version-only.py", ...args], {input, encoding: "utf8"});
