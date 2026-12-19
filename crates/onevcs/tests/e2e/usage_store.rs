@@ -2357,8 +2357,7 @@ fn a_session_s_runs_are_told_apart_by_the_label_every_launcher_links() {
     // What a launcher does with the published constant, then one spelling it otherwise.
     labelled(RUN_ID_LABEL, "run-a", &made[..3]);
     labelled("onepipeline.run", "run-b", &made[3..]);
-    let by_label = format!("manager-session,label:{RUN_ID_LABEL}");
-    let report = desk.report(&["--window", &reset.to_string(), "--by", &by_label]);
+    let report = desk.report(&["--window", &reset.to_string(), "--by", "manager-session"]);
     let tables = &window(&report)["sections"][0]["answered"]["tables"];
     let session = &tables[0]["rows"][0];
     assert_eq!(session["value"], "mgr-a");
@@ -2369,7 +2368,47 @@ fn a_session_s_runs_are_told_apart_by_the_label_every_launcher_links() {
         (&runs[0]["run_id"], &runs[0]["calls"]),
         (&json!("run-a"), &json!(3))
     );
-    assert_eq!(tables[1]["rows"][0]["value"], "run-a");
+}
+
+#[test]
+fn calls_grouped_by_the_run_label_are_counted_per_run_and_apart_where_they_carry_none() {
+    let desk = Desk::new();
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    let made = climbing(pat("mine"), 10, span, &core(500, reset), |_, _| {});
+    let of_run = |run: &str, records: &[Record]| {
+        onevcs_usage::with_labels(&[(RUN_ID_LABEL, run)], || desk.keep(records));
+    };
+    of_run("run-a", &made[..5]);
+    of_run("run-b", &made[5..8]);
+    desk.keep(&made[8..]);
+
+    let window_arg = reset.to_string();
+    let by = "label:onepipeline.run_id";
+    let asked = ["--window", window_arg.as_str(), "--by", by];
+    let answered = window(&desk.json(&asked))["sections"][0]["answered"].clone();
+    assert_eq!(answered["calls"], 10);
+    assert_eq!(
+        rows(&answered, by),
+        [row("run-a", 5), row("run-b", 3), (Value::Null, 2)]
+    );
+
+    let printed = desk.human(&asked);
+    let table: Vec<(&str, &str)> = printed
+        .lines()
+        .skip_while(|line| !line.trim_start().starts_with("LABEL:ONEPIPELINE.RUN_ID"))
+        .skip(1)
+        .take_while(|line| !line.trim().is_empty())
+        .map(|line| {
+            let (group, figures) = line.trim().split_once("  ").expect("a name, then figures");
+            (group, figures.split_whitespace().next().expect("a count"))
+        })
+        .collect();
+    assert_eq!(
+        table,
+        [("run-a", "5"), ("run-b", "3"), ("(no label)", "2")],
+        "{printed}"
+    );
 }
 
 #[test]
