@@ -1,0 +1,41 @@
+schema_version: 1
+budgets:
+  # Basis: estimate (a compiled spike added 2.17 ms median, 2.85 ms p95; the shell shim's exec
+  # and onevcs's own start were estimated at 1 to 3 ms more). Measurement source: telemetry.
+  # Check runtime: about 15 seconds.
+  - id: usage-pass-through-overhead
+    measure: reported
+    command: [node, usage-budget.mjs, pass-through-overhead]
+    unit: milliseconds
+    direction: max
+    threshold: 10
+    description: >-
+      Time recording adds to one gh call: median wall time one gh invocation made through
+      the installed shim, with its capture and record append, takes beyond the same
+      invocation of the gh stand-in called directly. Workload: 200 sequential gh api
+      invocations of one REST request each, through the shim on local disk, with the
+      current hour's record file already holding 20,000 records, the peak hour's recorded
+      calls. Inner measure: a caller waits on the whole gh call, about 500 ms of which is
+      GitHub's network time that varies with GitHub; only what recording adds is measured,
+      against a stand-in that answers at once. Detail, unbudgeted: the p95, the split
+      between process start, debug-line parsing and record append, the bytes of one record
+      and the host's load.
+  # Basis: arithmetic (one token looked up, 30 listings of one page, 20 downloads, then
+  # nothing; a repeat that listed again reaches 81 and one that downloaded again 71).
+  # Measurement source: telemetry, what the onevcs-usage-ci-fetch journey kept. Check
+  # runtime: about 5 seconds.
+  - id: usage-report-ci-fetch-requests
+    measure: reported
+    command: [node, usage-budget.mjs, ci-fetch-requests]
+    unit: requests
+    direction: max
+    threshold: 55
+    description: >-
+      GitHub requests a CI report spends, asked twice: the requests two consecutive
+      identical `onevcs usage report --window last-exhausted --ci registered` invocations
+      send between them, counted from what the journey's GitHub stand-in received.
+      Workload: one exhausted hour that has ended, asked about twice, with 30 registered
+      repositories, each holding fewer than 100 artifacts created since the window began,
+      and 20 CI job instances whose artifacts hold calls of that hour, and one personal
+      token this machine recorded and has never looked up. Detail gives each invocation's
+      artifact-list, artifact-download and account-lookup requests apart.

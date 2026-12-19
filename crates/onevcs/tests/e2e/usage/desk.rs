@@ -11,7 +11,10 @@ use std::process::{Command, Output, Stdio};
 use std::sync::OnceLock;
 
 use assert_cmd::cargo::CommandCargoExt as _;
-use serde_json::{json, Value};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
+#[cfg(unix)]
 use sha2::Digest as _;
 use time::format_description::well_known::Rfc2822;
 use time::macros::{format_description, offset};
@@ -24,6 +27,7 @@ pub const HELD: &str = "gho_stand-in-held-token";
 
 const SUFFIX: &str = std::env::consts::EXE_SUFFIX;
 
+#[cfg(unix)]
 pub fn fingerprint(token: &str) -> String {
     let digest = sha2::Sha256::digest(token);
     digest[..4].iter().map(|b| format!("{b:02x}")).collect()
@@ -100,6 +104,7 @@ impl Answer {
         self
     }
 
+    #[cfg(unix)]
     /// The same, with `from` in its debug output replaced.
     pub fn saying(mut self, from: &str, to: &str) -> Self {
         for (_, debug) in self.files.iter_mut().filter(|(name, _)| *name == "debug") {
@@ -110,6 +115,7 @@ impl Answer {
         self
     }
 
+    #[cfg(unix)]
     /// The same, its response's body replaced.
     pub fn answering(self, body: &str) -> Self {
         let debug = self.debug();
@@ -129,6 +135,7 @@ impl Answer {
         .with("debug", text)
     }
 
+    #[cfg(unix)]
     pub fn debug(&self) -> String {
         let debug = self.files.iter().find(|(name, _)| *name == "debug");
         String::from_utf8(debug.map(|(_, text)| text.clone()).unwrap_or_default())
@@ -136,6 +143,7 @@ impl Answer {
     }
 }
 
+#[cfg(unix)]
 /// `at` as a record writes it, to the millisecond.
 fn stamp(at: OffsetDateTime) -> String {
     let millis =
@@ -199,6 +207,7 @@ impl StandIn {
         self.lines("requests")
     }
 
+    #[cfg(unix)]
     pub fn file(&self, name: &str) -> PathBuf {
         self.directory.join(name)
     }
@@ -297,6 +306,7 @@ impl Desk {
         command
     }
 
+    #[cfg(unix)]
     /// The real `gh`, by its absolute path.
     pub fn past_the_shim(&self, arguments: &[&str]) -> Command {
         let mut command = self.command(self.gh.program());
@@ -318,6 +328,7 @@ impl Desk {
         let _ = std::fs::remove_dir_all(self.store().join("records"));
     }
 
+    #[cfg(unix)]
     /// What every record of one request sent by [`Desk::captured`]'s clock says, with `fields`
     /// over it.
     pub fn record(&self, fields: &Value) -> Value {
@@ -355,6 +366,7 @@ impl Desk {
         record
     }
 
+    #[cfg(unix)]
     /// A reading of the window an answer sent by this desk's clock is in.
     pub fn reading(&self, resource: &str, limit: u32, used: u32) -> Value {
         json!({
@@ -377,6 +389,7 @@ pub fn records_in(root: &Path) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(unix)]
 /// This test binary, as whoever it starts names it.
 pub fn this_program() -> String {
     let path = std::env::current_exe().expect("this program's path");

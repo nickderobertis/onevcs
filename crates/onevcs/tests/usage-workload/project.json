@@ -1,0 +1,62 @@
+{
+  "name": "onevcs-usage-workload",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:usage-workload",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "recordingSource": [
+      "{projectRoot}/**/*",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _usage-workload-test",
+      "inputs": [
+        "recordingSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/usage-workload.json"
+      ]
+    },
+    "budgets": {
+      "command": "just _usage-workload-budgets",
+      "dependsOn": [
+        "test",
+        {
+          "target": "test",
+          "projects": [
+            "onevcs-usage-ci-fetch"
+          ]
+        }
+      ],
+      "inputs": [
+        "recordingSource",
+        {
+          "dependentTasksOutputFiles": "target/budget-records/**/*",
+          "transitive": false
+        }
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test",
+        "budgets"
+      ]
+    }
+  }
+}

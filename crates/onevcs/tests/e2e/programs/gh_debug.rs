@@ -29,11 +29,27 @@ fn main() {
         return;
     }
     let me = std::env::current_exe().expect("this program's path");
-    let directory = me.parent().and_then(Path::parent).expect("<directory>/bin/gh").to_owned();
+    let directory = me
+        .parent()
+        .and_then(Path::parent)
+        .expect("<directory>/bin/gh")
+        .to_owned();
     append(&directory.join("calls"), &arguments.join(" "));
-    if arguments.iter().take(2).map(String::as_str).eq(["auth", "token"]) {
-        let set = |name| std::env::var(name).ok().filter(|value: &String| !value.is_empty());
-        match set("GH_TOKEN").or_else(|| set("GITHUB_TOKEN")).or_else(|| held(&directory)) {
+    if arguments
+        .iter()
+        .take(2)
+        .map(String::as_str)
+        .eq(["auth", "token"])
+    {
+        let set = |name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value: &String| !value.is_empty())
+        };
+        match set("GH_TOKEN")
+            .or_else(|| set("GITHUB_TOKEN"))
+            .or_else(|| held(&directory))
+        {
             Some(token) => println!("{token}"),
             None => {
                 eprintln!("no oauth token found for github.com");
@@ -50,16 +66,24 @@ fn main() {
 
     if let Some(expected) = read("reads") {
         let mut given = Vec::new();
-        std::io::stdin().read_to_end(&mut given).expect("standard input");
+        std::io::stdin()
+            .read_to_end(&mut given)
+            .expect("standard input");
         if given != expected {
-            eprintln!("stand-in: standard input held {} bytes that are not the ones sent", given.len());
+            eprintln!(
+                "stand-in: standard input held {} bytes that are not the ones sent",
+                given.len()
+            );
             exit(97);
         }
     }
     if let Some(prompt) = read("asks") {
         say(&prompt);
         let mut answered = String::new();
-        std::io::stdin().lock().read_line(&mut answered).expect("an answer");
+        std::io::stdin()
+            .lock()
+            .read_line(&mut answered)
+            .expect("an answer");
         if answered.trim().is_empty() {
             exit(96);
         }
@@ -76,13 +100,18 @@ fn main() {
         }
     }
     let mut stdout = std::io::stdout();
-    stdout.write_all(&read("stdout").unwrap_or_default()).expect("standard output");
+    stdout
+        .write_all(&read("stdout").unwrap_or_default())
+        .expect("standard output");
     stdout.flush().expect("standard output");
     say(&read("said").unwrap_or_default());
     if let Some(arguments) = read("runs") {
         let arguments = String::from_utf8(arguments).expect("arguments");
         let gh = std::env::var("STAND_IN_EXTENSION_RUNS").expect("the gh an extension finds");
-        let ran = Command::new(gh).args(arguments.split(' ')).output().expect("the inner gh");
+        let ran = Command::new(gh)
+            .args(arguments.split(' '))
+            .output()
+            .expect("the inner gh");
         // What the extension was told of it, which no debug output belongs in.
         std::fs::write(directory.join("told"), [ran.stdout, ran.stderr].concat()).expect("told");
     }
@@ -96,7 +125,11 @@ fn main() {
         std::fs::write(directory.join("left"), left.id().to_string()).expect("its pid");
     }
     let status = read("status").and_then(|text| String::from_utf8(text).ok());
-    exit(status.and_then(|text| text.trim().parse().ok()).unwrap_or(0));
+    exit(
+        status
+            .and_then(|text| text.trim().parse().ok())
+            .unwrap_or(0),
+    );
 }
 
 fn held(directory: &Path) -> Option<String> {
@@ -129,7 +162,9 @@ fn request(line: &str) -> Option<String> {
 /// `api`, the request times and the commands it runs for any other, and none for neither.
 fn shown(line: &str) -> bool {
     let older = std::env::var("DEBUG").unwrap_or_default();
-    let older = ["1", "true", "yes", "api"].contains(&older.as_str()).then_some(older);
+    let older = ["1", "true", "yes", "api"]
+        .contains(&older.as_str())
+        .then_some(older);
     let set = match std::env::var("GH_DEBUG") {
         Ok(set) if ["", "0", "false", "no"].contains(&set.as_str()) => None,
         Ok(set) => Some(set),
@@ -142,7 +177,10 @@ fn shown(line: &str) -> bool {
 
 fn say(bytes: &[u8]) {
     let mut stderr = std::io::stderr();
-    stderr.write_all(bytes).and_then(|()| stderr.flush()).expect("standard error");
+    stderr
+        .write_all(bytes)
+        .and_then(|()| stderr.flush())
+        .expect("standard error");
 }
 
 fn append(path: &Path, line: &str) {
@@ -151,5 +189,6 @@ fn append(path: &Path, line: &str) {
         .append(true)
         .open(path)
         .expect("a log beside this program");
-    file.write_all(format!("{line}\n").as_bytes()).expect("a line of it");
+    file.write_all(format!("{line}\n").as_bytes())
+        .expect("a line of it");
 }

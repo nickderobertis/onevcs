@@ -1,0 +1,60 @@
+{
+  "name": "onevcs-usage-ci-fetch",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "fetchSource": [
+      "{projectRoot}/project.json",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage-report/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/registry.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/desk.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-windows/**/*",
+      "{workspaceRoot}/docs/contract.md",
+      "{workspaceRoot}/scripts/coverage.sh"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _usage-ci-fetch-test",
+      "inputs": [
+        "fetchSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-usage-ci-fetch.profdata",
+        "{workspaceRoot}/target/budget-records/usage-ci-fetch.json"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-ci-fetch-test-quick",
+      "inputs": [
+        "fetchSource"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}

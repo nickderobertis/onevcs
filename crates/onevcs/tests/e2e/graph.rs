@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 17] = [
+const GATE_PROJECTS: [&str; 19] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -43,7 +43,9 @@ const GATE_PROJECTS: [&str; 17] = [
     "onevcs-pool-workload",
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
+    "onevcs-usage-ci-fetch",
     "onevcs-usage-report",
+    "onevcs-usage-workload",
 ];
 
 /// Copy exactly what Nx would hash — everything git would commit from here — and
@@ -331,6 +333,7 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
                 "onevcs-recovery-cost",
                 "onevcs-scripts-e2e",
                 "onevcs-sessionless-e2e",
+                "onevcs-usage-ci-fetch",
                 "onevcs-usage-report",
             ][..],
         ),
@@ -443,6 +446,120 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
     }
 }
 
+/// The hash Nx's last run in `checkout` gave each of its tasks.
+fn hashes(checkout: &Checkout) -> std::collections::BTreeMap<String, String> {
+    let run = checkout.root.join(".nx/cache/run.json");
+    let run = std::fs::read_to_string(&run)
+        .unwrap_or_else(|e| panic!("Nx keeps what it ran in {}: {e}", run.display()));
+    let run: serde_json::Value = serde_json::from_str(&run).expect("Nx's run is JSON");
+    run["tasks"]
+        .as_array()
+        .expect("a run lists its tasks")
+        .iter()
+        .map(|task| {
+            let text = |key: &str| task[key].as_str().expect("text").to_owned();
+            (text("taskId"), text("hash"))
+        })
+        .collect()
+}
+
+#[test]
+fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_other() {
+    const WORKLOAD: &str = "onevcs-usage-workload:test";
+    const CI_FETCH: &str = "onevcs-usage-ci-fetch:test";
+    let checkout = Checkout::new();
+    // llmlint: ignore-block[e2e_not_mocked,tests_mirror_real_usage] what is under test is the
+    // hash Nx gives each target's declared inputs, and the journeys those targets run would
+    // take a release build apiece to say nothing more of it. The declarations, `nx.json`,
+    // `scripts/nx.sh`, Nx and its cache are the real ones; only the recipe bodies are counters.
+    let workload = checkout.outside.join("workload-runs");
+    let ci_fetch = checkout.outside.join("ci-fetch-runs");
+    count_runs_of(&checkout, "_usage-workload-test", &workload);
+    count_runs_of(&checkout, "_usage-ci-fetch-test", &ci_fetch);
+    // llmlint: ignore-end[e2e_not_mocked,tests_mirror_real_usage]
+    let ran = || {
+        Reported::from(
+            checkout
+                .command("bash")
+                .args(["scripts/nx.sh", "run-many", "-t", "test", "-p"])
+                .args(["onevcs-usage-workload", "onevcs-usage-ci-fetch"])
+                .output()
+                .expect("the tiers run"),
+        )
+        .succeeded();
+        let hashes = hashes(&checkout);
+        let counted = (runs(&workload), runs(&ci_fetch));
+        (
+            (hashes[WORKLOAD].clone(), hashes[CI_FETCH].clone()),
+            counted,
+        )
+    };
+    let (mut before, counted) = ran();
+    assert_eq!(counted, (1, 1), "a cold cache runs both");
+    assert_eq!(
+        ran(),
+        (before.clone(), (1, 1)),
+        "an unchanged tree replays both"
+    );
+
+    for (number, path) in [
+        "crates/onevcs/src/gh.rs",
+        "crates/onevcs/src/usage/recording.rs",
+        "crates/onevcs/src/usage/shim.rs",
+        "crates/onevcs-usage/src/store.rs",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(
+            checkout.root.join(path).is_file(),
+            "{path} is there to change"
+        );
+        checkout.append(path);
+        let (after, counted) = ran();
+        assert_ne!(after.0, before.0, "{path} moves {WORKLOAD}'s hash");
+        assert_ne!(after.1, before.1, "{path} moves {CI_FETCH}'s hash");
+        assert_eq!(
+            counted,
+            (number + 2, number + 2),
+            "and both run again for {path}"
+        );
+        before = after;
+    }
+    for path in [
+        "crates/onevcs/src/release.rs",
+        "crates/onevcs/tests/e2e/cli.rs",
+    ] {
+        checkout.append(path);
+        assert_eq!(ran(), (before.clone(), (5, 5)), "{path} is neither's input");
+    }
+}
+
+#[test]
+fn the_usage_budgets_wait_on_the_two_journeys_they_read_and_nothing_waits_on_them() {
+    let checkout = Checkout::new();
+    let budgets = checkout.selected(&["npx", "nx", "run", "onevcs-usage-workload:budgets"], &[]);
+    assert_eq!(
+        budgets,
+        set(&[
+            "onevcs-usage-ci-fetch:test",
+            "onevcs-usage-workload:budgets",
+            "onevcs-usage-workload:test",
+        ])
+    );
+    let coverage = checkout.selected(&["npx", "nx", "run", "onevcs:coverage"], &[]);
+    assert!(
+        coverage.contains("onevcs-usage-ci-fetch:test"),
+        "{coverage:?}"
+    );
+    assert!(
+        !coverage
+            .iter()
+            .any(|task| task.starts_with("onevcs-usage-workload:")),
+        "{coverage:?}"
+    );
+}
+
 #[test]
 fn full_size_export_and_recovery_workloads_have_independent_edges() {
     let checkout = Checkout::new();
@@ -520,6 +637,8 @@ fn a_change_under_crates_reaches_the_crate_and_every_tier_that_reads_it() {
                     "onevcs-coverage-script",
                     "onevcs-graph",
                     "onevcs-pool-workload",
+                    "onevcs-usage-ci-fetch",
+                    "onevcs-usage-workload",
                 ]
                 .contains(&project.as_str())
             })
@@ -600,6 +719,7 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
             "onevcs-recovery-cost",
             "onevcs-scripts-e2e",
             "onevcs-sessionless-e2e",
+            "onevcs-usage-ci-fetch",
             "onevcs-usage-report"
         ]),
         "an ordinary pull request's affected tier selected {scoped:?}"
@@ -659,18 +779,22 @@ fn the_recovery_tier_accepts_an_empty_run_only_where_its_journeys_do_not_compile
     );
 }
 
-/// Replace the body of one test recipe in the copy's justfile with a counter.
+/// Replace one test recipe in the copy's justfile, dependency and body, with a counter.
 fn count_runs_of(checkout: &Checkout, recipe: &str, counter: &Path) {
     let justfile = checkout.root.join("justfile");
     let text = std::fs::read_to_string(&justfile).expect("the copy has a justfile");
-    let opening = format!("\n{recipe}: ");
+    let opening = format!("\n{recipe}:");
     let at = text
         .find(&opening)
         .unwrap_or_else(|| panic!("the justfile has no {recipe} recipe"));
-    let end = text[at + 1..]
-        .find('\n')
-        .map(|offset| at + 1 + offset)
-        .expect("the recipe line ends");
+    let lines = text[at + 1..].split_inclusive('\n');
+    let length: usize = lines
+        .enumerate()
+        .take_while(|(number, line)| *number == 0 || line.starts_with(' '))
+        .map(|(_, line)| line.len())
+        .sum();
+    // Up to the newline the next recipe, or a blank line, follows.
+    let end = at + length;
     let replaced = format!(
         "{}\n{recipe}:\n    @echo ran >> '{}'{}",
         &text[..at],

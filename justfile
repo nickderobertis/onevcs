@@ -251,7 +251,7 @@ _usage-report-doc:
 scripts-suites := "test(/^(scripts|packaging|smoke|state_root|pool_maintenance)::/)"
 # `onevcs:test` — every crate's unit tests and every test binary not named below
 # (`recorded`, `onevcs-testing`'s `journeys`, `onevcs-usage`'s `record`).
-unit-tier := "not (binary(e2e) | binary(sessionless) | binary(contract) | binary(smoke) | binary(release_pr) | binary(lint_llm_diff) | binary(recovery-workload) | binary(export-workload) | binary(pool-workload))"
+unit-tier := "not (binary(e2e) | binary(sessionless) | binary(contract) | binary(smoke) | binary(release_pr) | binary(lint_llm_diff) | binary(recovery-workload) | binary(export-workload) | binary(pool-workload) | binary(usage-workload))"
 # The GiB decoding bounds keep their own cache edge, with the same binary and
 # source module, so unrelated journeys do not repeat the expensive decoding.
 export-bounds-tier := "binary(e2e) & test(/^export::(extraction_depth_and_byte_limits_refuse_even_accepted_content_without_store_writes|the_export_decoding_budget_is_shared_across_files)$/)"
@@ -265,9 +265,13 @@ recovery-cost-tier := "binary(e2e) & test(/^cost::a_registry_the_size_of_a_busy_
 # the budget follows this one journey rather than the whole e2e tier.
 check-watch-tier := "binary(e2e) & test(/^check_executions::two_runs_sharing_check_names_are_each_reported_on_their_own_changes_and_logged_once$/)"
 
-# The usage report's journeys belong to the report's own project, beside its crate: they
-# drive the built `onevcs`, so they stay in its `e2e` binary.
-usage-report-tier := "binary(e2e) & test(/^usage_store::/)"
+# The journeys of a report's CI fetch write the record one of the `onevcs-usage-workload`
+# budgets reads, so they own their edge: a change to nothing they test never runs them.
+usage-ci-fetch-tier := "binary(e2e) & test(/^usage_store::ci_fetch_/)"
+
+# The usage report's other journeys belong to the report's own project, beside its crate:
+# they drive the built `onevcs`, so they stay in its `e2e` binary.
+usage-report-tier := "binary(e2e) & test(/^usage_store::/) & not (" + usage-ci-fetch-tier + ")"
 
 # The project graph's journeys run the real Nx over copies of this checkout, and what they
 # read is its configuration and the scripts that select from it: their own edge.
@@ -278,7 +282,7 @@ graph-tier := "binary(e2e) & test(/^graph::/)"
 coverage-script-tier := "binary(e2e) & test(/^coverage::/)"
 
 # `onevcs-e2e:test` — the binary's remaining journeys.
-e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
+e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + usage-ci-fetch-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
 # `onevcs-scripts-e2e:test` — the journeys over the scripts and packaging.
 scripts-tier := "binary(e2e) & " + scripts-suites
 # `onevcs-contract:test` — the contract tests over workflows, manifests and docs.
@@ -318,6 +322,10 @@ _usage-report-test: (_cover "onevcs-usage-report" usage-report-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _usage-report-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-report-tier)}} {{recovery-no-tests}}
+_usage-ci-fetch-test: (_cover "onevcs-usage-ci-fetch" usage-ci-fetch-tier)
+# The journeys are Unix-only, so on Windows the tier selects nothing.
+_usage-ci-fetch-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-ci-fetch-tier)}} {{recovery-no-tests}}
 _graph-test: (_cover "onevcs-graph" graph-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _graph-test-quick:
@@ -397,7 +405,7 @@ _contract-test-quick: (_quick contract-tier)
 
 # The coverage floor over every instrumented tier's profile, merged into one report.
 _crate-coverage:
-    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
+    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-usage-ci-fetch onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
 
 # A build of `onevcs` that actually shipped, reading what this one writes. It is a
 # separate cargo project, and `compat/Cargo.toml` says why: two packages named
@@ -644,6 +652,17 @@ _pool-workload:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --release --locked --quiet
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ONEVCS_POOL_WORKLOAD_BINARY="$PWD/target/release/onevcs" cargo nextest run -p onevcs --test pool-workload --locked --status-level fail {{recovery-no-tests}}
     @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/pool-workload/budgets.yaml
+
+# What recording costs each `gh` call, over the release binary. The figures are judged by the
+# `budgets` target, which reads what this and the CI-fetch journeys wrote.
+_usage-workload-test:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --release --locked --quiet
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ONEVCS_USAGE_WORKLOAD_BINARY="$PWD/target/release/onevcs" cargo nextest run -p onevcs --test usage-workload --locked --status-level fail {{recovery-no-tests}}
+
+_usage-workload-budgets:
+    @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
+      || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/usage-workload/budgets.yaml
 
 # --- Pool maintenance (onevcs.toml declares it; onevcs runs it in idle warm slots) ---
 

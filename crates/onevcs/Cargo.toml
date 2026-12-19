@@ -211,6 +211,11 @@ path = "tests/recovery-workload/main.rs"
 name = "pool-workload"
 path = "tests/pool-workload/main.rs"
 
+# What recording costs each `gh` call, in a project of its own beside the budgets over it.
+[[test]]
+name = "usage-workload"
+path = "tests/usage-workload/main.rs"
+
 # Optimized in-process export telemetry; owned by its isolated workload project.
 [[test]]
 name = "export-workload"

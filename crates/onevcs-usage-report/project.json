@@ -25,6 +25,7 @@
       "{workspaceRoot}/crates/onevcs/src/main.rs",
       "{workspaceRoot}/crates/onevcs/src/lib.rs",
       "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
       "{workspaceRoot}/crates/onevcs/src/publish.rs",
       "{workspaceRoot}/crates/onevcs/src/gh.rs",
       "{workspaceRoot}/crates/onevcs/src/remote_calls.rs",
@@ -49,6 +50,8 @@
       "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage_store/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/desk.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*",
       "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-windows/**/*",
       "{workspaceRoot}/scripts/coverage.sh"
     ]
