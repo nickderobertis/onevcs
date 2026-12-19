@@ -3970,6 +3970,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ("host schema", operation!(onevcs::host_query::host_schema)),
         ("gh", operation!(onevcs::usage::pass_through)),
         ("usage report", operation!(onevcs::usage::report)),
+        ("usage compact", operation!(onevcs::usage::compact)),
         (
             "usage shim install",
             operation!(onevcs::usage::install_shim),
@@ -7766,11 +7767,9 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
             .collect()
     };
     let facade = items(&repo_file("crates/onevcs/src/usage.rs"));
-    let of_recording = amendment_declaring("pub fn pass_through(");
-    let spelled: BTreeSet<String> = items(&declared)
-        .union(&items(&of_recording))
-        .cloned()
-        .collect();
+    let of_the_others = ["pub fn pass_through(", "pub fn compact("].map(amendment_declaring);
+    let mut spelled = items(&declared);
+    spelled.extend(of_the_others.iter().flat_map(|text| items(text)));
     assert_eq!(spelled, facade);
 
     let of_the_crate = amendment_declaring("pub trait Host {");
@@ -7816,10 +7815,14 @@ fn the_recording_amendment_s_surface_and_verbs_are_the_crate_s() {
             })
             .collect()
     };
-    let declared = ["pub struct ReportRequest {", "pub fn pass_through("]
-        .map(|marker| functions(&format!("\n{}", amendment_declaring(marker))));
+    let declared = [
+        "pub struct ReportRequest {",
+        "pub fn pass_through(",
+        "pub fn compact(",
+    ]
+    .map(|marker| functions(&format!("\n{}", amendment_declaring(marker))));
     let declared: BTreeSet<String> = declared.into_iter().flatten().collect();
-    assert_eq!(declared.len(), 4, "{declared:?}");
+    assert_eq!(declared.len(), 5, "{declared:?}");
     assert_eq!(
         declared,
         functions(&repo_file("crates/onevcs/src/usage.rs"))
@@ -7916,7 +7919,7 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
     // And what says nothing asks GitHub nothing: it reads or writes this host's own records,
     // a file or a package registry. `reclaim` is `retire` in another mode, and says that;
     // what `gh` asks behind the shim is its own caller's.
-    const SILENT: [&str; 22] = [
+    const SILENT: [&str; 23] = [
         "session adopt",
         "session holders",
         "recoverable",
@@ -7937,6 +7940,7 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
         "rules apply",
         "host schema",
         "gh",
+        "usage compact",
         "usage shim install",
         "usage shim remove",
     ];

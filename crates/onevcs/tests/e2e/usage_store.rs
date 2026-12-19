@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 
 use crate::support::documented_usage;
 
+mod compaction;
 mod host;
 mod reading;
 
@@ -53,6 +54,13 @@ fn of_the_documented_version(printed: &Value, name: &str) {
 /// Total, spend and remainder, where the remainder is one figure.
 fn exact(total: u64, spend: u64, remainder: u64) -> (u64, u64, u64, u64) {
     (total, spend, remainder, remainder)
+}
+
+/// What `desk` reports, held to what it says once every hour it read has been compressed.
+fn reported(desk: &Desk, args: &[&str]) -> Value {
+    let report = desk.report(args);
+    desk.says_the_same_once_compacted(args, &report);
+    report
 }
 
 #[test]
@@ -124,7 +132,7 @@ fn an_exhausted_window_is_divided_into_recorded_spend_by_caller_and_one_remainde
     keep(&desk.store(), &env, &labelled);
 
     let args = ["--window", "last-exhausted", "--by", "tool,caller"];
-    let report = desk.report(&args);
+    let report = reported(&desk, &args);
     let window = window(&report);
     assert_eq!(window["reset"], reset);
     assert!(window["exhausted_at"].is_string());
@@ -242,6 +250,10 @@ fn a_live_window_keeps_its_figures_however_its_calls_are_grouped() {
         assert_eq!(figures(&section), exact(1200, 1000, 200), "--by {by}");
         assert_eq!(section["answered"]["calls"], 1000);
         assert_eq!(section["rate_limited"]["calls"], 0);
+        // Its hours are compressed only once it is no longer the live one.
+        let named = section["reset"].to_string();
+        let asked = ["--window", &named, "--by", by];
+        reported(&desk, &asked);
         section["answered"].clone()
     };
     let pair = |tool: &str, caller: &str| vec![tool.to_owned(), caller.to_owned()];
@@ -308,7 +320,10 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
     });
     queried[1].rate_limit = Some(limit("graphql", 5000, 300, points));
     desk.keep(&queried);
-    let report = desk.report(&["--window", &points.to_string(), "--resource", "graphql"]);
+    let report = reported(
+        &desk,
+        &["--window", &points.to_string(), "--resource", "graphql"],
+    );
     let section = &window(&report)["sections"][0];
     assert_eq!(section["resource"], "graphql");
     assert_eq!(figures(section), exact(300, 52, 248));
@@ -330,7 +345,7 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
             &core(1300, reset + apart),
             |_, _| {},
         ));
-        let report = desk.report(&["--window", &reset.to_string()]);
+        let report = reported(&desk, &["--window", &reset.to_string()]);
         let section = account(window(&report), "dana");
         assert_eq!(figures(section), exact(1300, 10, 1290));
         assert_eq!(fingerprints(section), sorted(&[mine, other]));
@@ -365,7 +380,7 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
         said.source = RateLimitSource::RateLimitEndpoint;
         record.rate_limit = Some(said);
     }));
-    let report = desk.report(&["--window", &reset.to_string()]);
+    let report = reported(&desk, &["--window", &reset.to_string()]);
     let section = account(window(&report), "dana");
     assert_eq!(section["total"], Value::Null);
     assert_eq!(section["remainder"], Value::Null);
@@ -379,7 +394,7 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
 
     // And a window nothing was recorded in names nobody.
     let empty = (base + 16 * HOUR).to_string();
-    let report = desk.report(&["--window", &empty]);
+    let report = reported(&desk, &["--window", &empty]);
     let window = window(&report);
     assert_eq!(window["sections"], json!([]));
     let nothing = &window["nothing_recorded"];
@@ -424,7 +439,7 @@ fn a_ci_job_s_calls_join_the_account_both_tokens_were_looked_up_to() {
     };
     let report_of = |desk: &Desk, more: &[&'static str]| {
         let args = asked(more);
-        desk.report(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        reported(desk, &args.iter().map(String::as_str).collect::<Vec<_>>())
     };
 
     let desk = desk_with(&[mine, theirs]);
@@ -955,7 +970,10 @@ fn each_account_s_window_holds_only_its_own_tokens_however_jobs_mix_them() {
         ]],
     );
 
-    let report = desk.report(&["--window", &first.to_string(), "--ci", "acme/alpha"]);
+    let report = reported(
+        &desk,
+        &["--window", &first.to_string(), "--ci", "acme/alpha"],
+    );
     let window_one = window(&report);
     let section = account(window_one, "dana");
     assert_eq!(figures(section), exact(5000, 3000, 2000));
@@ -973,7 +991,10 @@ fn each_account_s_window_holds_only_its_own_tokens_however_jobs_mix_them() {
     assert_eq!(unread["total"], Value::Null);
     assert_eq!(unread["remainder"], Value::Null);
 
-    let report = desk.report(&["--window", &second.to_string(), "--ci", "acme/alpha"]);
+    let report = reported(
+        &desk,
+        &["--window", &second.to_string(), "--ci", "acme/alpha"],
+    );
     let section = account(window(&report), "robin");
     assert_eq!(figures(section), exact(2000, 600, 1400));
     assert_eq!(fingerprints(section), sorted(&[mine[1], fine[1]]));
@@ -1323,43 +1344,46 @@ fn a_lookup_is_not_spent_on_a_token_that_could_not_answer_or_that_nobody_here_us
     desk.holds_no_token();
 }
 
-/// Two consecutive windows of one token, a CI job running across the reset between them.
-fn a_straddling_job(desk: &Desk) -> host::Token {
-    const FIRST: i64 = 1_797_003_613;
-    const SECOND: i64 = 1_797_007_213;
+/// Two consecutive windows of one token, the first ending at `first`, and a CI job running
+/// across the reset between them.
+fn a_straddling_job(desk: &Desk, first: i64) {
+    let second = first + HOUR;
     let mine = pat("mine");
     desk.knows(mine, 1, "dana");
-    let before = (FIRST - 3000, FIRST - 200);
-    let after = (FIRST + 10, FIRST + 1500);
-    desk.keep(&climbing(mine, 2900, before, &core(5000, FIRST), |_, _| {}));
-    desk.keep(&climbing(mine, 600, after, &core(1200, SECOND), |_, _| {}));
-    let its_before = (FIRST - 400, FIRST - 5);
-    let mut its = climbing(mine, 100, its_before, &core(4950, FIRST), |n, record| {
+    let before = (first - 3000, first - 200);
+    let after = (first + 10, first + 1500);
+    desk.keep(&climbing(mine, 2900, before, &core(5000, first), |_, _| {}));
+    desk.keep(&climbing(mine, 600, after, &core(1200, second), |_, _| {}));
+    let its_before = (first - 400, first - 5);
+    let mut its = climbing(mine, 100, its_before, &core(4950, first), |n, record| {
         // Sent in the first window and answered in the second.
         if n == 99 {
-            record.rate_limit = Some(core(220, SECOND));
+            record.rate_limit = Some(core(220, second));
         }
     });
-    let its_after = (FIRST + 5, FIRST + 300);
-    its.extend(climbing(mine, 80, its_after, &core(300, SECOND), |_, _| {}));
+    let its_after = (first + 5, first + 300);
+    its.extend(climbing(mine, 80, its_after, &core(300, second), |_, _| {}));
     let ci = job("acme/alpha", "release", "77");
     desk.lists(
         "acme/alpha",
-        &[vec![Artifact::of(1, &ci, its, FIRST + 320)]],
+        &[vec![Artifact::of(1, &ci, its, first + 320)]],
     );
-    mine
 }
 
 #[test]
 fn a_job_running_across_a_reset_counts_in_each_window_for_the_calls_it_made_there() {
     let desk = Desk::new();
-    a_straddling_job(&desk);
+    let first = now() - 20 * HOUR;
+    a_straddling_job(&desk, first);
     let mut named = Vec::new();
     for (reset, in_window, expected) in [
-        ("1797003613", 100, exact(5000, 3000, 2000)),
-        ("1797007213", 80, exact(1200, 680, 520)),
+        (first, 100, exact(5000, 3000, 2000)),
+        (first + HOUR, 80, exact(1200, 680, 520)),
     ] {
-        let report = desk.report(&["--window", reset, "--ci", "acme/alpha"]);
+        let report = reported(
+            &desk,
+            &["--window", &reset.to_string(), "--ci", "acme/alpha"],
+        );
         let section = account(window(&report), "dana");
         assert_eq!(figures(section), expected);
         let (job, calls) = rows(&section["answered"], "ci")[1].clone();
@@ -1367,13 +1391,14 @@ fn a_job_running_across_a_reset_counts_in_each_window_for_the_calls_it_made_ther
         named.push(window(&report).clone());
     }
 
-    let report = desk.report(&["--window", "1797001000..1797005000", "--ci", "acme/alpha"]);
+    let across = format!("{}..{}", first - 2600, first + 1400);
+    let report = reported(&desk, &["--window", &across, "--ci", "acme/alpha"]);
     assert_eq!(
         list(&report["windows"]),
         named,
         "each as naming it answers it"
     );
-    let human = desk.human(&["--window", "1797001000..1797005000", "--ci", "acme/alpha"]);
+    let human = desk.human(&["--window", &across, "--ci", "acme/alpha"]);
     assert_eq!(human.matches("  owner  ").count(), 2);
     assert!(!human.contains("6,200"), "nothing is summed across windows");
 }

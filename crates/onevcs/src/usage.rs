@@ -5,6 +5,7 @@
 //! a record of each, and `recording` is the two ways that is reached: a `gh` this library
 //! starts, from `gh.rs`, and the pass-through a `shim` puts in front of everybody else's.
 //! Recording sends GitHub nothing, and a call nobody could record is made all the same.
+//! `compact` keeps the store those records go to within its retention.
 //!
 //! The report is the `onevcs-usage-report` crate's; this is what it asks of `onevcs`, so
 //! that its requests leave through the one `gh` spawn site and its writes and locks are the
@@ -28,6 +29,7 @@ use crate::host_query::RepositorySlug;
 use crate::{home, lock, yaml};
 
 mod capture;
+mod compact;
 mod credential;
 mod operation;
 mod processes;
@@ -35,6 +37,7 @@ mod recording;
 mod requests;
 mod shim;
 
+pub use compact::{Compacted, Compaction};
 pub(crate) use operation::{about, running, Saying};
 #[cfg(unix)]
 pub(crate) use processes::end_by;
@@ -59,6 +62,20 @@ pub type CiScope = onevcs_usage_report::CiScope<RepositorySlug>;
 pub fn report(request: &ReportRequest) -> Result<Report> {
     let _running = running("usage report");
     onevcs_usage_report::report(&Onevcs, request)
+}
+
+/// Brings this machine's usage store to its retention: compresses each hour that ended 48 or
+/// more hours ago, deletes each day that ended 30 or more days ago, and deletes the kept
+/// records of each CI artifact GitHub has let go.
+///
+/// The library form of `onevcs usage compact`. It asks GitHub nothing and writes nothing
+/// outside the store. One runs at a time, and another started meanwhile does nothing. What
+/// one could not do it answers as an error once it has done the rest, and the next does it.
+///
+/// An `onevcs` that recorded a request starts this by itself once a day. A program that links
+/// this library instead has no such command of its own to start, so it calls this.
+pub fn compact() -> Result<Compaction> {
+    compact::compact()
 }
 
 /// Runs the real `gh` with `arguments` in this process's place, recording each request it

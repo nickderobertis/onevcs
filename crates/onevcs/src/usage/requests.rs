@@ -36,7 +36,8 @@ pub(super) struct Writer {
     pub caller: String,
 }
 
-/// Writes one record for each of `requests` that went to GitHub's API.
+/// Writes one record for each of `requests` that went to GitHub's API, and has the store they
+/// went to compacted where that is due.
 pub(super) fn record(requests: &[Request], writer: &Writer, tokens: Option<&Tokens<'_>>) {
     let mut asked: Vec<(&Request, &Address)> = requests
         .iter()
@@ -102,6 +103,7 @@ pub(super) fn record(requests: &[Request], writer: &Writer, tokens: Option<&Toke
             fields_truncated: false,
         });
     }
+    super::compact::start_if_due();
 }
 
 /// Whether `host` serves github.com's own API, whose quota its tokens spend.

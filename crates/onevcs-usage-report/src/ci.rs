@@ -253,9 +253,14 @@ pub(super) fn fetch<H: Host>(
         if !overlaps {
             continue;
         }
-        let entry = match artifact.span() {
+        // Held until the records are read: a compaction deletes an entry whose artifact has
+        // expired under this same lock, and one can expire as a report runs.
+        let turn = artifact
+            .span()
+            .map(|_| host.turn(&directory.join("listing.lock")));
+        let entry = match &turn {
             None => Err("its name does not say when its calls were made".to_owned()),
-            Some(_) => cached(host, &directory, &repository, &artifact, requests),
+            Some(turn) => cached(turn, &directory, &repository, &artifact, requests),
         };
         match entry {
             Ok(entry) => {
@@ -514,30 +519,24 @@ fn refusal(response: &Response) -> String {
 }
 
 /// The directory one artifact's records are kept in, downloading it where it is not yet
-/// there.
+/// there, which takes the repository's `turn`.
 fn cached<H: Host>(
-    host: &H,
+    turn: &Result<H::Turn, H::Error>,
     directory: &Path,
     repository: &str,
     artifact: &Artifact,
     requests: &mut Requests<'_, H>,
 ) -> Result<PathBuf, String> {
     let entry = directory.join(artifact.id.to_string());
-    let is_whole = || {
-        std::fs::read_to_string(entry.join("artifact.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str::<CacheEntry>(&text).ok())
-            .is_some_and(|kept| kept.schema_version == SCHEMA_VERSION)
-    };
-    if is_whole() {
+    let is_whole = std::fs::read_to_string(entry.join("artifact.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<CacheEntry>(&text).ok())
+        .is_some_and(|kept| kept.schema_version == SCHEMA_VERSION);
+    if is_whole {
         return Ok(entry);
     }
-    let _turn = host
-        .turn(&directory.join("listing.lock"))
-        .map_err(|error| error.to_string())?;
-    // Another report may have filled it while this one waited.
-    if is_whole() {
-        return Ok(entry);
+    if let Err(error) = turn {
+        return Err(error.to_string());
     }
     requests.admits()?;
     let path = format!("repos/{repository}/actions/artifacts/{}/zip", artifact.id);

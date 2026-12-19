@@ -8307,6 +8307,8 @@ ci-cache/<owner>/<repo>/<artifact id>/artifact.json    when GitHub lets that art
 ci-cache/<owner>/<repo>/listing.json             that repository's artifacts as last listed
 credential/<key>.json                            the token gh holds, as a fingerprint
 owners/<fingerprint>.json                        the account one token belongs to
+compaction.json                                  when the store was last compacted
+compaction.lock                                  held by the one compaction running
 ```
 
 This crate writes and reads `records/` alone. A record is late from 47 hours after its
@@ -8414,6 +8416,10 @@ reset answers it. For a window named by reset, another owner's calls in the same
 listed with the reset to ask for. `last-exhausted` reads this machine's records alone,
 within their 30 days, and where they show no exhausted window says so and sends nothing;
 records it could not read on the way there are counted in `unreadable`, as any others are.
+
+Nothing older than those 30 days is answered from this machine's store, whether or not a
+compaction has deleted it yet. The report says the store holds none of it, and gives no figure
+of this machine's for it: with `--ci` that part is answered from the CI jobs' records alone.
 
 **What it sends**, 60 requests at most, the report giving the count:
 
@@ -8660,6 +8666,57 @@ goes past it.
 
 `ONEVCS_USAGE_CAPTURED_BY` is `onevcs`'s own, set on every `gh` it records, so that a shim
 between the two records nothing again. Nothing else is to set or read it.
+
+Event kinds added: none.
+
+## Amendment: `onevcs usage compact`, which keeps a machine's store to 30 days
+
+```
+onevcs usage compact
+```
+
+The store of the amendments above keeps raw records alone, and no summary is ever made of them.
+One compaction, by the time in UTC when it runs:
+
+- replaces each hour's `<HH>.jsonl` with `<HH>.jsonl.gz`, the same lines, from 48 hours after that
+  hour ended;
+- deletes each `records/<YYYY-MM-DD>/` from 30 days after that day ended, with all it holds. A
+  late file is left as it is until then;
+- deletes each `ci-cache/<owner>/<repo>/<artifact id>/` whose `artifact.json` gives an `expires_at`
+  that has passed, and what a report that was ended left half unpacked there, and nothing else of
+  the cache. `listing.json`, `owners/` and `credential/` are kept.
+
+It asks GitHub nothing and writes nothing outside the store. It prints one line saying how much of
+each it did and exits 0, or 2 naming the first file it could not read, write or delete, once it has
+done the rest.
+
+```rust
+// onevcs::usage
+pub fn compact() -> Result<Compaction>
+pub enum Compaction { Finished(Compacted), AlreadyRunning }                        // Display
+pub struct Compacted { pub hours_compressed: u64, pub days_deleted: u64, pub ci_artifacts_deleted: u64 }
+```
+
+**What may run beside it.** Recording and a report's read of `records/` take no lock, and each
+record is counted once at every moment: the compressed file appears whole before the plain one
+goes, and `read()` ignores the plain one from then on. One compaction runs at a time, holding
+`compaction.lock`; one started meanwhile says so, does nothing and exits 0. An artifact is deleted
+under its repository's `listing.lock`, which a report holds while it fills or reads one. A
+compaction that was ended is finished by the next.
+
+**What starts it.** An `onevcs` process that recorded a request and finds the last compaction 24 or
+more hours old starts one `onevcs usage compact` and does not wait for it. A store never compacted
+is due once it holds an hour old enough to compress. A program that links the library starts none:
+it calls `compact()`.
+
+```json usage-compaction
+{"schema_version": 1, "compacted_at": "2026-12-18T20:00:00.000Z",
+ "started_at": "2026-12-19T20:00:00.000Z"}
+```
+
+`compaction.json`: `compacted_at` is when the last one finished, absent where none has.
+`started_at` is when a recording process last started one, absent once one has finished; no other
+is started for an hour after it. A file that cannot be read says neither.
 
 Event kinds added: none.
 

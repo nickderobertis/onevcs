@@ -176,6 +176,7 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
         Command::Gh(args) => gh_pass_through(args),
         Command::Usage { command } => match command {
             UsageCommand::Report(args) => usage_report(args),
+            UsageCommand::Compact => usage_compact(),
             UsageCommand::Shim { command } => match command {
                 ShimCommand::Install(args) => usage_shim_install(args),
                 ShimCommand::Remove(args) => usage_shim_remove(args),
@@ -3282,6 +3283,11 @@ fn usage_report(args: &UsageReportArgs) -> Result<u8> {
                 "cannot write the usage report to standard output: {e}"
             ))
         })?;
+    Ok(0)
+}
+
+fn usage_compact() -> Result<u8> {
+    println!("{}", crate::usage::compact()?);
     Ok(0)
 }
 
