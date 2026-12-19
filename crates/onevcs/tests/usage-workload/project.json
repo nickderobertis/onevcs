@@ -17,10 +17,11 @@
       "{workspaceRoot}/crates/onevcs/Cargo.toml",
       "{workspaceRoot}/crates/onevcs-usage/src/**/*",
       "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The pass-through never runs this file, but the approved budget has every edit of onevcs's own `gh` spawn site make its telemetry again, so that a figure is never replayed over a changed capture path; `recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_other` holds that.
       "{workspaceRoot}/crates/onevcs/src/gh.rs",
       "{workspaceRoot}/crates/onevcs/src/usage.rs",
       "{workspaceRoot}/crates/onevcs/src/usage/**/*",
-      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*"
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt"
     ]
   },
   "targets": {
