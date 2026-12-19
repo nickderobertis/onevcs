@@ -189,6 +189,7 @@ impl Desk {
 #[cfg(target_os = "linux")]
 pub struct Held {
     directory: tempfile::TempDir,
+    _bound: crate::support::Watchdog,
 }
 
 #[cfg(target_os = "linux")]
@@ -200,8 +201,12 @@ impl Held {
         command
             .env("LD_PRELOAD", library())
             .env("HELD_AT", format!("{call} {path}"))
-            .env("HELD_IN", directory.path());
-        Self { directory }
+            .env("HELD_IN", directory.path())
+            .env("HELD_FOR", PATIENCE.as_secs().to_string());
+        Self {
+            directory,
+            _bound: crate::support::watchdog("a journey holding a process", PATIENCE * 2),
+        }
     }
 
     /// Waits for the process to have stopped there, and answers its id.

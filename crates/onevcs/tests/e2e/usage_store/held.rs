@@ -1,7 +1,12 @@
 //! Loaded into a journey's `onevcs`, and whatever it starts, to stop it at one system call:
 //! about to make the one `HELD_AT` names (`rename` or `unlink`, and how the path ends), it
-//! writes its id to `HELD_IN/reached` and goes on once `HELD_IN/go` is there. Each rename is
-//! also written down in `HELD_IN/renamed`.
+//! writes its id to `HELD_IN/reached` and goes on once `HELD_IN/go` is there. Only the first
+//! process to get there is stopped, so that one that should never have got there shows in what
+//! it did rather than in a journey that waits for it. Each rename is also written down in
+//! `HELD_IN/renamed`.
+//!
+//! One nobody lets go is ended after `HELD_FOR` seconds, or as soon as `HELD_IN` is gone with
+//! the journey that made it, so that a journey that fails leaves no process behind.
 //!
 //! Only a process stopped there shows what another meets between two of its steps, and
 //! nothing the program itself offers can stop it.
@@ -44,8 +49,16 @@ fn about_to(call: &str, path: *const c_char) {
     // Written beside its name and linked to it, so that whoever sees the name reads all of it.
     let id = within.join(format!("{}.id", std::process::id()));
     let _ = std::fs::write(&id, std::process::id().to_string());
-    let _ = std::fs::hard_link(&id, within.join("reached"));
+    if std::fs::hard_link(&id, within.join("reached")).is_err() {
+        return;
+    }
+    let seconds = std::env::var("HELD_FOR").ok().and_then(|it| it.parse().ok());
+    let longest = std::time::Duration::from_secs(seconds.unwrap_or(0));
+    let began = std::time::Instant::now();
     while !within.join("go").exists() {
+        if began.elapsed() > longest || !within.exists() {
+            std::process::abort();
+        }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
