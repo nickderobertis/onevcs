@@ -192,6 +192,15 @@ impl StandIn {
         }
     }
 
+    /// Answers every call with `answer`, and forgets what it answered before.
+    #[cfg(unix)]
+    pub fn answers_only(&self, answer: &Answer) {
+        let answers = self.directory.join("answers");
+        std::fs::remove_dir_all(&answers).expect("what it answered");
+        std::fs::create_dir(&answers).expect("a directory");
+        self.answers("", answer);
+    }
+
     fn lines(&self, log: &str) -> Vec<String> {
         let text = std::fs::read_to_string(self.directory.join(log)).unwrap_or_default();
         text.lines().map(str::to_owned).collect()

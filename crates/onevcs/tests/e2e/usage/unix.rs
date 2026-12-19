@@ -1,6 +1,10 @@
 //! The recording journeys that need a POSIX host: a verb over a real session, a prompt, a
 //! process left behind, and signals.
 
+// llmlint: ignore-file[e2e_not_mocked] `desk.rs` says in full what the substituted `gh` is and
+// why. The script two journeys here wait on is the same substitution: a `gh` held at the point
+// between two requests, where a real one is for as long as GitHub takes.
+
 use std::io::{Read as _, Write as _};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -19,6 +23,7 @@ fn included(body: &str) -> String {
 /// A session of a repository GitHub hosts as `acme/alpha`, on a desk's machine.
 struct Working {
     fixture: Fixture,
+    worktree: std::path::PathBuf,
     token: String,
     branch: String,
 }
@@ -29,7 +34,7 @@ impl Working {
             "{publication: change-direct, approvals: none}",
             "acme/alpha",
         );
-        let (token, _) = fixture.open(&["--branch", "feature/recorded"]);
+        let (token, worktree) = fixture.open(&["--branch", "feature/recorded"]);
         // What `change show` asks: the open change requests from that branch.
         let listing = desk
             .captured("rest-query")
@@ -41,16 +46,28 @@ impl Working {
         desk.gh.answers("repos/acme/alpha/pulls", &listing);
         Self {
             fixture,
+            worktree,
             token,
             branch: "feature/recorded".to_owned(),
         }
     }
 
-    /// `onevcs change show` of it, its `gh` whatever `PATH` finds on `desk`.
+    fn commits(&self, subject: &str) {
+        let world = &self.fixture.world;
+        world.commit_file(&self.worktree, "recorded.txt", "recorded\n", subject);
+    }
+
+    /// `onevcs change show` of it.
     fn shown(&self, desk: &Desk) -> Command {
+        let mut command = self.command(desk);
+        command.args(["change", "show", &self.token]);
+        command
+    }
+
+    /// `onevcs` over its state, its `gh` whatever `PATH` finds on `desk`.
+    fn command(&self, desk: &Desk) -> Command {
         let mut command = desk.onevcs();
         command
-            .args(["change", "show", &self.token])
             .env("ONEVCS_HOME", self.fixture.world.home())
             .env(onevcs_usage::DIR_ENV, desk.store());
         command
@@ -112,11 +129,129 @@ fn a_verb_s_requests_are_recorded_as_its_own_once_whichever_gh_it_finds() {
 }
 
 #[test]
+fn every_request_of_a_publication_is_labelled_with_the_repository_and_branch_it_is_of() {
+    let desk = Desk::new();
+    let working = Working::at(&desk);
+    let visibility = desk
+        .captured("rest-query")
+        .saying("/pulls?state=closed&per_page=1&head=acme:nope", "")
+        .with(
+            "stdout",
+            included(r#"{"visibility": "private", "private": true}"#),
+        );
+    desk.gh.answers("repos/acme/alpha --include", &visibility);
+    // GitHub refuses to say who asks, so the publication stops at opening its change request.
+    let refused = desk
+        .captured("not-found")
+        .saying("/repos/acme/alpha/nope", "/user")
+        .with("stdout", "HTTP/2.0 404 Not Found\r\n\r\n{}")
+        .with("said", "gh: Not Found (HTTP 404)\n")
+        .with("status", "1");
+    desk.gh.answers("", &refused);
+    working.commits("feat: add the recorded thing");
+    let published = run(working
+        .command(&desk)
+        .args(["publish", &working.token])
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "20"));
+    assert!(!published.status.success(), "{published:?}");
+    let records = desk.records();
+    let routes: std::collections::BTreeSet<&str> = records
+        .iter()
+        .map(|record| record["route"].as_str().expect("a route"))
+        .collect();
+    // What asks whether the repository may be published to names no branch of its own.
+    assert_eq!(routes, ["/repos/{owner}/{repo}", "/user"].into());
+    for record in &records {
+        let expected = json!({
+            "onevcs.verb": "publish",
+            "onevcs.identity": "github.com/acme/alpha",
+            "onevcs.branch": working.branch,
+        });
+        assert_eq!(record["labels"], expected, "{record:#}");
+    }
+}
+
+#[test]
+fn a_library_operation_labels_what_it_asks_and_nothing_after_it() {
+    use onevcs::RemoteHost as _;
+
+    let desk = Desk::new();
+    let working = Working::at(&desk);
+    // As a program linking this crate runs: only safe because `cargo nextest` gives each test
+    // its own process.
+    let shown = working.shown(&desk);
+    for (name, _) in std::env::vars_os() {
+        std::env::remove_var(name);
+    }
+    for (name, value) in shown.get_envs() {
+        if let Some(value) = value {
+            std::env::set_var(name, value);
+        }
+    }
+    let token = onevcs::SessionToken(working.token.clone());
+    let shown = onevcs::session_change(&onevcs::Providers::real(), &token).expect("an answer");
+    assert!(shown.is_none());
+    let host = onevcs::GitHub::new("acme/alpha").expect("a host");
+    let open = host
+        .find_changes("feature/recorded", "main")
+        .expect("an answer");
+    assert!(open.is_empty());
+
+    let records = desk.records();
+    assert_eq!(records.len(), 2, "{records:#?}");
+    let of_the_operation = json!({
+        "onevcs.verb": "change show",
+        "onevcs.identity": "github.com/acme/alpha",
+        "onevcs.branch": working.branch,
+    });
+    assert_eq!(records[0]["labels"], of_the_operation);
+    assert_eq!(
+        records[1]["labels"],
+        json!({}),
+        "a call no operation makes has no verb"
+    );
+    for record in &records {
+        assert_eq!(record["tool"], "onevcs");
+        assert_eq!(
+            record["caller"],
+            this_program(),
+            "the program the library runs in"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shim_no_script_could_name_its_onevcs_in_is_refused() {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let desk = Desk::new();
+    // A link beside the binary itself: no copy of it, and no other filesystem to link across.
+    let built = assert_cmd::cargo::cargo_bin("onevcs");
+    let name = format!("onevcs-{}-", std::process::id());
+    let name = [name.as_bytes(), &[0xff]].concat();
+    let linked = built.with_file_name(std::ffi::OsStr::from_bytes(&name));
+    std::fs::hard_link(&built, &linked).expect("another name for the binary");
+    let refused = desk
+        .command(&linked)
+        .args(["usage", "shim", "install", "--dir"])
+        .arg(desk.path("shim"))
+        .output();
+    std::fs::remove_file(&linked).expect("the name is taken back");
+    let refused = refused.expect("it runs");
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(
+        text(&refused.stderr).contains("which is not UTF-8"),
+        "{refused:?}"
+    );
+    let written = std::fs::read_dir(desk.path("shim")).expect("the directory");
+    assert_eq!(written.count(), 0);
+}
+
+#[test]
 fn a_refusal_is_read_by_a_verb_as_it_was_before_its_requests_were_recorded() {
     let desk = Desk::new();
     let working = Working::at(&desk);
-    std::fs::remove_dir_all(desk.gh.file("answers")).expect("another answer");
-    std::fs::create_dir(desk.gh.file("answers")).expect("another answer");
     let limited = desk
         .captured("refused-at-an-exhausted-window")
         .with(
@@ -128,7 +263,7 @@ fn a_refusal_is_read_by_a_verb_as_it_was_before_its_requests_were_recorded() {
             "gh: API rate limit exceeded for user ID 1. (HTTP 403)\n",
         )
         .with("status", "1");
-    desk.gh.answers("repos/acme/alpha/pulls", &limited);
+    desk.gh.answers_only(&limited);
     let told = |disabled: &str| {
         let shown = run(working
             .shown(&desk)
@@ -262,9 +397,7 @@ fn a_process_gh_leaves_holding_its_standard_error_holds_nobody() {
         .with("stdout", included("[]"))
         .with("said", "gh: opened in your browser\n")
         .with("leaves", "");
-    std::fs::remove_dir_all(desk.gh.file("answers")).expect("another answer");
-    std::fs::create_dir(desk.gh.file("answers")).expect("another answer");
-    desk.gh.answers("", &answer.clone().with("status", "3"));
+    desk.gh.answers_only(&answer.clone().with("status", "3"));
     desk.installs_the_shim();
 
     // Its caller reads a file, as one that waits for a pipe to close would wait for the
@@ -292,9 +425,7 @@ fn a_process_gh_leaves_holding_its_standard_error_holds_nobody() {
 
     // And none of onevcs's own calls waits for one either.
     desk.forgets();
-    std::fs::remove_dir_all(desk.gh.file("answers")).expect("another answer");
-    std::fs::create_dir(desk.gh.file("answers")).expect("another answer");
-    desk.gh.answers("", &answer);
+    desk.gh.answers_only(&answer);
     let began = Instant::now();
     let shown = run(&mut working.shown(&desk));
     let left = runs_still(&desk.gh.file("left")).expect("the process left behind runs still");
@@ -350,6 +481,24 @@ fn what_runs_under_a_recorded_gh_is_recorded_once_and_told_no_debug_output() {
     assert_eq!(desk.records().len(), 2);
 }
 
+/// A `gh` that has asked something and waits, as `gh run watch` does between two reads, its
+/// pid in the desk's `pid`.
+fn waiting(desk: &Desk) -> std::path::PathBuf {
+    let debug = desk.captured("rest-query").debug();
+    std::fs::write(desk.path("debug"), debug).expect("its debug output");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = auth ] && {{ echo {HELD}; exit 0; }}\ncat '{}' >&2\n\
+         echo $$ > '{}'\nexec sleep 30\n",
+        desk.path("debug").display(),
+        desk.path("pid").display()
+    );
+    let gh = desk.path("waiting");
+    std::fs::write(&gh, script).expect("a gh that waits");
+    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+        .expect("executable");
+    gh
+}
+
 #[test]
 fn a_signal_sent_to_the_shim_ends_gh_and_what_gh_asked_is_recorded() {
     use std::os::unix::process::ExitStatusExt as _;
@@ -357,18 +506,7 @@ fn a_signal_sent_to_the_shim_ends_gh_and_what_gh_asked_is_recorded() {
     let desk = Desk::new();
     desk.installs_the_shim();
     let pid_of_gh = desk.path("pid");
-    // A `gh` that has asked something and waits, as `gh run watch` does between two reads.
-    let debug = desk.captured("rest-query").debug();
-    std::fs::write(desk.path("debug"), debug).expect("its debug output");
-    let script = format!(
-        "#!/bin/sh\n[ \"$1\" = auth ] && {{ echo {HELD}; exit 0; }}\ncat '{}' >&2\necho $$ > '{}'\nexec sleep 30\n",
-        desk.path("debug").display(),
-        pid_of_gh.display()
-    );
-    let gh = desk.path("waiting");
-    std::fs::write(&gh, script).expect("a gh that waits");
-    std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-        .expect("executable");
+    let gh = waiting(&desk);
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         let running = desk
             .shim(&["run", "watch"])
@@ -389,6 +527,36 @@ fn a_signal_sent_to_the_shim_ends_gh_and_what_gh_asked_is_recorded() {
         desk.forgets();
         std::fs::remove_file(&pid_of_gh).expect("the next one writes its own");
     }
+}
+
+#[test]
+fn a_signal_the_caller_ignores_is_ignored_by_gh_too() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let gh = waiting(&desk);
+    // As `nohup` starts a program: one that outlives the terminal it was started from.
+    let mut running = desk
+        .command("sh")
+        .args(["-c", "trap '' HUP; exec gh run watch"])
+        .env("ONEVCS_USAGE_REAL_GH", &gh)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the shim");
+    let pid = desk.path("pid");
+    World::until("gh waits", || runs_still(&pid).is_some());
+    let gh = runs_still(&pid).expect("gh runs");
+    for process in [running.id().cast_signed(), gh] {
+        // SAFETY: these name the process started above and the one it started.
+        unsafe { libc::kill(process, libc::SIGHUP) };
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(runs_still(&pid), Some(gh));
+    assert!(running.try_wait().expect("its state").is_none());
+    // SAFETY: as above.
+    unsafe { libc::kill(running.id().cast_signed(), libc::SIGTERM) };
+    running.wait().expect("it ends");
+    World::until("gh is gone", || runs_still(&pid).is_none());
 }
 
 #[test]

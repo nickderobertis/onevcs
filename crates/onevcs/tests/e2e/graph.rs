@@ -502,28 +502,24 @@ fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_
         "an unchanged tree replays both"
     );
 
-    for (number, path) in [
-        "crates/onevcs/src/gh.rs",
-        "crates/onevcs/src/usage/recording.rs",
-        "crates/onevcs/src/usage/shim.rs",
-        "crates/onevcs-usage/src/store.rs",
-    ]
-    .iter()
-    .enumerate()
-    {
+    // The shim's own source is what the workload installs, and no part of a report's fetch.
+    for (path, fetches) in [
+        ("crates/onevcs/src/gh.rs", true),
+        ("crates/onevcs/src/usage/recording.rs", true),
+        ("crates/onevcs/src/usage/shim.rs", false),
+        ("crates/onevcs-usage/src/store.rs", true),
+    ] {
         assert!(
             checkout.root.join(path).is_file(),
             "{path} is there to change"
         );
         checkout.append(path);
+        let earlier = (runs(&workload), runs(&ci_fetch));
         let (after, counted) = ran();
         assert_ne!(after.0, before.0, "{path} moves {WORKLOAD}'s hash");
-        assert_ne!(after.1, before.1, "{path} moves {CI_FETCH}'s hash");
-        assert_eq!(
-            counted,
-            (number + 2, number + 2),
-            "and both run again for {path}"
-        );
+        assert_eq!(after.1 != before.1, fetches, "{path} and {CI_FETCH}'s hash");
+        let expected = (earlier.0 + 1, earlier.1 + usize::from(fetches));
+        assert_eq!(counted, expected, "what moved runs again for {path}");
         before = after;
     }
     for path in [
@@ -531,7 +527,7 @@ fn recording_s_telemetry_is_made_again_for_a_change_to_what_it_times_and_for_no_
         "crates/onevcs/tests/e2e/cli.rs",
     ] {
         checkout.append(path);
-        assert_eq!(ran(), (before.clone(), (5, 5)), "{path} is neither's input");
+        assert_eq!(ran(), (before.clone(), (5, 4)), "{path} is neither's input");
     }
 }
 

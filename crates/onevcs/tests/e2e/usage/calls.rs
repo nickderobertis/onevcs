@@ -1,6 +1,10 @@
 //! What each kind of call is recorded as, and that its caller is told the same: the journeys
 //! over every shape of debug output, on a POSIX host.
 
+// llmlint: ignore-file[e2e_not_mocked] `desk.rs` says in full what the one substituted program
+// is and why: the other end of `gh` is GitHub, which an offline gate cannot ask to exhaust a
+// window. `tests/smoke/recording.rs` holds the same reading to the real `gh`.
+
 use std::process::{Output, Stdio};
 
 use serde_json::{json, Value};
@@ -350,6 +354,169 @@ fn a_caller_debugging_gh_is_shown_what_gh_shows_under_the_caller_s_own_setting()
     // None of it, the request times with the two commands traced, and all of it.
     assert_eq!(shown.len(), 3, "{shown:?}");
     assert!(shown.contains(&0) && shown.contains(&5), "{shown:?}");
+}
+
+#[test]
+fn a_call_is_read_the_same_in_the_colours_gh_gives_a_terminal() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let said = "gh: Not Found (HTTP 404)\n";
+    let answer = desk
+        .captured("not-found-at-a-terminal")
+        .with("said", said)
+        .with("status", "1");
+    desk.gh.answers("", &answer);
+    let behind = run(&mut desk.shim(&["api", "repos/acme/alpha/nope"]));
+    // What `gh` asks the terminal about its background is for the terminal to answer.
+    assert_eq!(
+        text(&behind.stderr),
+        format!("\u{1b}]11;?\u{1b}\\\u{1b}[6n{said}")
+    );
+    let expected = desk.record(&json!({
+        "route": "/repos/{owner}/{repo}/nope", "repository": "acme/alpha",
+        "status": 404, "outcome": "refused", "duration_ms": 19,
+    }));
+    assert_eq!(desk.records(), [expected]);
+}
+
+#[test]
+fn a_request_is_recorded_wherever_github_serves_its_api_and_nowhere_else() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let api = "https://api.github.com/";
+    let at = |host: &str, path: &str| {
+        desk.captured("not-found")
+            .saying(api, &format!("https://{host}/"))
+            .saying("/repos/acme/alpha/nope", path)
+    };
+    let nope = "/repos/{owner}/{repo}/nope";
+    let released = "/repos/{owner}/{repo}/releases/{n}/assets?name";
+    for (host, path, recorded) in [
+        (
+            "api.github.com",
+            "/repos/acme/alpha/nope",
+            Some((nope, true)),
+        ),
+        (
+            "uploads.github.com",
+            "/repos/acme/alpha/releases/12/assets?name=a.zip",
+            Some((released, true)),
+        ),
+        (
+            "api.acme.ghe.com",
+            "/repos/acme/alpha/nope",
+            Some((nope, false)),
+        ),
+        (
+            "github.acme.test",
+            "/api/v3/repos/acme/alpha/nope",
+            Some((nope, false)),
+        ),
+        (
+            "github.acme.test",
+            "/api/uploads/repos/acme/alpha/releases/12/assets?name=a.zip",
+            Some((released, false)),
+        ),
+        (
+            "github.acme.test",
+            "/api/graphql",
+            Some(("/graphql", false)),
+        ),
+        ("storage.acme.test", "/repos/acme/alpha/nope", None),
+        ("github.com", "/login/device/code", None),
+    ] {
+        desk.gh.answers_only(&at(host, path));
+        run(&mut desk.shim(&["api", "it"]));
+        // Only github.com's own API spends the quota of the token `gh` holds for it.
+        let held = json!({"fingerprint": fingerprint(HELD), "type": "oauth"});
+        let seen: Vec<(Value, Value)> = desk
+            .records()
+            .iter()
+            .map(|record| (record["route"].clone(), record["credential"].clone()))
+            .collect();
+        let expected: Vec<(Value, Value)> = recorded
+            .iter()
+            .map(|(route, ours)| {
+                (
+                    (*route).into(),
+                    if *ours { held.clone() } else { Value::Null },
+                )
+            })
+            .collect();
+        assert_eq!(seen, expected, "{host}{path}");
+        desk.forgets();
+    }
+}
+
+#[test]
+fn a_refusal_is_told_from_a_rate_limit_by_what_github_said_with_it() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let refused = || desk.captured("refused-at-an-exhausted-window");
+    let body = |message: &str| json!({ "message": message }).to_string();
+    let left = ("X-Ratelimit-Remaining: 0", "X-Ratelimit-Remaining: 3");
+    let status = |code: &str| refused().saying("HTTP/2.0 403 Forbidden", code);
+    // A burst prints another request's lines among this one's body.
+    let interleaved = desk
+        .captured("graphql")
+        .answering(SECONDARY)
+        .saying("\"errors\": [", "\"errors\": [\n{\n  \"data\": {");
+    let cases = [
+        (
+            "no reason at all for a 429",
+            status("HTTP/2.0 429 Too Many Requests")
+                .saying(left.0, left.1)
+                .answering("{}"),
+            "rate-limited",
+            Value::Null,
+        ),
+        (
+            "something else, on a window's last request",
+            refused().answering(&body("Resource not accessible by integration")),
+            "refused",
+            Value::Null,
+        ),
+        (
+            "a wait, and no reason",
+            refused()
+                .saying(left.0, left.1)
+                .saying("< X-Xss", "< Retry-After: 30\n< X-Xss")
+                .answering("{}"),
+            "rate-limited",
+            "secondary".into(),
+        ),
+        (
+            "abuse, as it was once called",
+            refused()
+                .saying(left.0, left.1)
+                .answering(&body("You have triggered an abuse detection mechanism.")),
+            "rate-limited",
+            "secondary".into(),
+        ),
+        (
+            "the limit by name alone",
+            refused()
+                .saying(left.0, left.1)
+                .answering(&body("API rate limit exceeded")),
+            "rate-limited",
+            "primary".into(),
+        ),
+        (
+            "an error within a burst",
+            interleaved,
+            "rate-limited",
+            "secondary".into(),
+        ),
+    ];
+    for (what, answer, outcome, kind) in cases {
+        desk.gh.answers_only(&answer);
+        run(&mut desk.shim(&["api", "it"]));
+        let records = desk.records();
+        assert_eq!(records.len(), 1, "{what}");
+        assert_eq!(records[0]["outcome"], outcome, "{what}");
+        assert_eq!(records[0]["rate_limit_kind"], kind, "{what}");
+        desk.forgets();
+    }
 }
 
 #[test]

@@ -94,6 +94,15 @@ fn the_shim_stands_before_the_real_gh_and_leaves_as_it_came() {
         "there is nothing left to delete"
     );
 
+    // Where only one of the two is somebody else's, the other goes and theirs stays.
+    if cfg!(windows) {
+        assert!(shim("install").status.success());
+        std::fs::write(desk.path("shim").join("gh"), "theirs").expect("somebody's gh");
+        let removed = shim("remove");
+        assert!(removed.status.success(), "{removed:?}");
+        assert_eq!(written(), ["gh"]);
+    }
+
     // One somebody else wrote is neither replaced nor deleted, and nothing is left beside it.
     let theirs = desk.path("shim").join("gh");
     std::fs::write(&theirs, "#!/bin/sh\nexit 3\n").expect("somebody's gh");

@@ -51,5 +51,6 @@ mod checks;
 mod guard;
 mod honesty;
 mod lifecycle;
+mod recording;
 mod releases;
 mod scratch;

@@ -18,6 +18,9 @@
 //! | `answers/<n>/leaves` | it leaves a process behind that holds its standard error |
 //! | `answers/<n>/runs` | it runs itself by this path afterwards, as an extension of it would |
 
+// llmlint: ignore-file[e2e_not_mocked] this is the substituted program itself, and
+// `tests/e2e/usage/desk.rs` says why one stands in for `gh`.
+
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};

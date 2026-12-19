@@ -1,83 +1,94 @@
 //! What this process is doing, for the labels of the requests it makes doing it.
 //!
-//! Three labels say it: `onevcs.verb`, `onevcs.identity` and `onevcs.branch`. Each is set by
-//! whoever knows it, for as long as it stays true, on the thread it is true of.
+//! Each of `onevcs.verb`, `onevcs.identity` and `onevcs.branch` is set by whoever knows it,
+//! for as long as it stays true, on the thread it is true of.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
+use std::marker::PhantomData;
+use std::rc::Rc;
 
-pub(super) const VERB: &str = "onevcs.verb";
+const VERB: &str = "onevcs.verb";
 const IDENTITY: &str = "onevcs.identity";
 const BRANCH: &str = "onevcs.branch";
 
+#[derive(Debug)]
+enum Said {
+    Running(String),
+    About {
+        identity: String,
+        branch: Option<String>,
+    },
+}
+
 thread_local! {
-    static SAID: RefCell<Vec<(u64, &'static str, String)>> = const { RefCell::new(Vec::new()) };
-    static NEXT: Cell<u64> = const { Cell::new(0) };
+    static SAID: RefCell<Vec<Rc<Said>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Takes back what it stands for when it is dropped, whatever was said since.
 #[derive(Debug)]
-pub(crate) struct Saying {
-    number: u64,
-    /// It is the thread's own, and cannot be dropped on another.
-    _thread: std::marker::PhantomData<*const ()>,
-}
+pub(crate) struct Saying(Option<Rc<Said>>, PhantomData<*const ()>);
 
 impl Drop for Saying {
     fn drop(&mut self) {
-        // A thread being torn down has nothing left to take back.
-        let _ = SAID.try_with(|said| {
-            said.borrow_mut()
-                .retain(|(number, _, _)| *number != self.number);
-        });
+        if let Some(own) = self.0.take() {
+            // A thread being torn down has nothing left to take back.
+            let _ = SAID.try_with(|said| said.borrow_mut().retain(|one| !Rc::ptr_eq(one, &own)));
+        }
     }
 }
 
-fn say<'a>(labels: impl IntoIterator<Item = (&'static str, &'a str)>) -> Saying {
-    let number = NEXT.with(|next| next.replace(next.get() + 1));
-    SAID.with(|said| {
-        said.borrow_mut().extend(
-            labels
-                .into_iter()
-                .map(|(key, value)| (number, key, value.to_owned())),
-        );
-    });
-    Saying {
-        number,
-        _thread: std::marker::PhantomData,
-    }
+fn say(said: Said) -> Saying {
+    let said = Rc::new(said);
+    SAID.with(|all| all.borrow_mut().push(Rc::clone(&said)));
+    Saying(Some(said), PhantomData)
 }
 
 /// This thread is running `verb`, unless it already said what it is running: a command runs
 /// library operations, and an operation runs others.
 pub(crate) fn running(verb: &str) -> Saying {
-    let named = SAID.with(|said| said.borrow().iter().any(|(_, key, _)| *key == VERB));
-    say((!named).then_some((VERB, verb)))
+    let is_named = |one: &Rc<Said>| matches!(**one, Said::Running(_));
+    if SAID.with(|said| said.borrow().iter().any(is_named)) {
+        return Saying(None, PhantomData);
+    }
+    say(Said::Running(verb.to_owned()))
 }
 
 /// What this thread is running is about the repository `identity` and, where it has one,
-/// `branch`. Said inside another, it stands over it.
+/// `branch`. Said inside another, it stands over it, and where it names no branch it keeps
+/// the one already said of the same repository.
 pub(crate) fn about(identity: &str, branch: Option<&str>) -> Saying {
-    say(std::iter::once((IDENTITY, identity)).chain(branch.map(|branch| (BRANCH, branch))))
+    let branch = branch.map(str::to_owned).or_else(|| {
+        SAID.with(
+            |said| match said.borrow().iter().rev().map(Rc::as_ref).next()? {
+                Said::About {
+                    identity: before,
+                    branch,
+                } if before == identity => branch.clone(),
+                _ => None,
+            },
+        )
+    });
+    say(Said::About {
+        identity: identity.to_owned(),
+        branch,
+    })
 }
 
-/// Runs `act` under the labels this thread has said. The branch is the one last said of the
-/// repository last named, so that no repository is given another's.
+/// Runs `act` under the labels this thread has said.
 pub(super) fn labelled<T>(act: impl FnOnce() -> T) -> T {
     let said = SAID.with(|said| said.borrow().clone());
-    let last = |wanted: &str, of: &dyn Fn(u64) -> bool| {
-        said.iter()
-            .rev()
-            .find(|(number, key, _)| *key == wanted && of(*number))
-            .map(|(_, key, value)| (*key, value.as_str()))
-    };
-    let identity = last(IDENTITY, &|_| true);
-    let of_the_same = |number| {
-        said.iter()
-            .any(|(of, key, value)| *of == number && identity == Some((*key, value)))
-    };
-    let labels: Vec<(&str, &str)> = [last(VERB, &|_| true), identity, last(BRANCH, &of_the_same)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let verb = said.iter().find_map(|one| match &**one {
+        Said::Running(verb) => Some((VERB, verb.as_str())),
+        Said::About { .. } => None,
+    });
+    let about = said.iter().rev().find_map(|one| match &**one {
+        Said::About { identity, branch } => Some((identity, branch)),
+        Said::Running(_) => None,
+    });
+    let mut labels: Vec<(&str, &str)> = verb.into_iter().collect();
+    if let Some((identity, branch)) = about {
+        labels.push((IDENTITY, identity));
+        labels.extend(branch.as_ref().map(|branch| (BRANCH, branch.as_str())));
+    }
     onevcs_usage::with_labels(&labels, act)
 }

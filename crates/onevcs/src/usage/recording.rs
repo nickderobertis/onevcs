@@ -41,9 +41,13 @@ impl Handover {
     pub fn of_this_call() -> Self {
         let inherited = std::env::var(CAPTURED_BY_ENV).ok().and_then(|said| {
             let (pid, before) = said.split_once(':')?;
+            let gh_debug = match before {
+                "-" => None,
+                before => Some(before.strip_prefix('=')?.into()),
+            };
             Some(Self {
                 by: Some(pid.parse().ok()?),
-                gh_debug: before.strip_prefix('=').map(OsString::from),
+                gh_debug,
             })
         });
         inherited.unwrap_or_else(|| Self {

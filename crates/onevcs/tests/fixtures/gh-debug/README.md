@@ -9,6 +9,7 @@ the token itself.
 | `rest-query.txt` | `gh api 'repos/…/pulls?state=closed&per_page=1&head=…'` |
 | `rate-limit.txt` | `gh api rate_limit` |
 | `not-found.txt` | `gh api repos/…/nope`, a 404, which carries no rate-limit header |
+| `not-found-at-a-terminal.txt` | the same with a terminal for its standard streams, which colours it and asks the terminal for its background first |
 | `refused-at-an-exhausted-window.txt` | `gh api 'search/code?q=…'`, the eleventh in a minute that allows ten |
 | `unanswered.txt` | `gh api user` through a proxy that refuses the connection |
 | `graphql.txt`, `graphql-cost.txt` | `gh api graphql`, without and with `rateLimit { cost }` |
