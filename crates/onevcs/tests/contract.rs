@@ -6275,6 +6275,22 @@ fn the_release_smoke_script_asserts_the_whole_command_surface() {
         asserted, parsed_commands,
         "crates/onevcs/release/smoke-published.sh and the parser disagree about the command surface"
     );
+
+    // The README spells the same list, as the text of the picture of `--help`.
+    let readme = repo_file("README.md");
+    let pictured: BTreeSet<String> = readme
+        .split_once("the whole command list — ")
+        .and_then(|(_, rest)| rest.split_once(" — each with"))
+        .expect("the README describes the picture of --help")
+        .0
+        .replace(" and ", ", ")
+        .split(", ")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        pictured, parsed_commands,
+        "README.md's description of `onevcs --help` and the parser disagree about the command surface"
+    );
 }
 
 #[test]
@@ -7775,6 +7791,61 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
         .expect("the amendment declares the trait");
     let (body, _) = body.split_once("\n}").expect("the trait is closed");
     assert!(host.contains(&format!("pubtraitHost{{{}}}", spaceless(body))));
+}
+
+#[test]
+fn the_usage_report_s_help_and_readme_say_what_the_amendment_does() {
+    let fold = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut cli = Cli::command();
+    let report = cli
+        .find_subcommand_mut("usage")
+        .and_then(|usage| usage.find_subcommand_mut("report"))
+        .expect("the parser takes `usage report`");
+    let help = fold(&report.render_long_help().to_string());
+    let amendment = fold(&regions().0);
+
+    let dimensions = "`machine`, `manager-session`, `ci`, `tool`, `caller`, `kind`, `route`, \
+                      `repository`, `outcome` or `label:<key>`";
+    assert!(help.contains(dimensions), "{help}");
+    assert!(amendment.contains(dimensions));
+    let defaults: Vec<String> = onevcs::usage::Dimension::DEFAULTS
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let (last, others) = defaults.split_last().expect("a default");
+    let defaults = format!("{} and {last} by default", others.join(", "));
+    assert!(
+        help.to_lowercase().contains(&defaults),
+        "{defaults:?}: {help}"
+    );
+    // The limits, which the journeys in tests/e2e/usage_store.rs hold the report to.
+    assert!(
+        help.contains("at most three times ever per token"),
+        "{help}"
+    );
+    assert!(amendment.contains("at most three ever per token"));
+    for stated in [&help, &amendment] {
+        assert!(stated.contains("60 requests at most"), "{stated}");
+    }
+
+    // The README points at that help, and each invocation it shows is one the parser takes.
+    let readme = repo_file("README.md");
+    assert!(fold(&readme).contains("`onevcs usage report --help`"));
+    let shown: Vec<String> = usage_in(&readme)
+        .into_iter()
+        .filter(|block| block.starts_with("onevcs usage report"))
+        .flat_map(|block| block.lines().map(str::to_owned).collect::<Vec<_>>())
+        .collect();
+    assert!(
+        !shown.is_empty(),
+        "the README shows the report being asked for"
+    );
+    for line in shown {
+        let invocation = line.split('#').next().unwrap_or_default();
+        if let Err(refused) = <Cli as clap::Parser>::try_parse_from(invocation.split_whitespace()) {
+            panic!("README.md shows `{invocation}`, which the parser refuses: {refused}");
+        }
+    }
 }
 
 #[test]

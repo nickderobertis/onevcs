@@ -349,15 +349,13 @@ onevcs usage report --window 1797003613 --ci OWNER/NAME          # the CI jobs' 
 Each owner of quota — an account, or a token nothing ties to one — gets a section: its total
 as GitHub last stated it, the spend recorded, and the remainder, which is what nothing read
 here accounts for. Nothing is estimated. Two personal tokens are one owner only once GitHub
-has named one account for both, and until then each remainder is a range. `--by` groups by
-`machine`, `manager-session`, `ci`, `tool`, `caller`, `kind`, `route`, `repository`,
-`outcome` or `label:<key>`; `--json` prints the same answer as a versioned object.
+has named one account for both, and until then each remainder is a range.
 
-It is made to cost almost nothing: without `--ci` the only request it can send is one
-`GET /user` for a token not seen before, three ever at most. `--ci OWNER/NAME,…` or
-`--ci registered` fetches the jobs' usage artifacts that window needs, each once, and stops
-at 60 requests, naming what it did not read; run it again to read on. A CI job is answered
-for only while GitHub keeps its artifact.
+It is made to cost almost nothing: without `--ci` it asks GitHub only whose a token it has
+not seen before is. With it, the report fetches the jobs' usage artifacts that window needs,
+each once, and names what it did not read; run it again to read on. A CI job is answered for
+only while GitHub keeps its artifact. `onevcs usage report --help` gives every window,
+grouping and limit.
 
 ## Install
 
@@ -382,7 +380,7 @@ onevcs --help
 verification that failed, a request that was invalid, and a base that moved under
 it.
 
-![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
+![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, stack-base, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
 
 > Every picture in this README is a real capture of this CLI: the release binary
 > driven against a scratch host of real origins, clones and hooks, with no network
