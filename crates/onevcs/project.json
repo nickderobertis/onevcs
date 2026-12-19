@@ -51,7 +51,8 @@
             "onevcs-recovery-cost",
             "onevcs-check-watch",
             "onevcs-usage-report",
-            "onevcs-usage-ci-fetch"
+            "onevcs-usage-ci-fetch",
+            "onevcs-usage-recording"
           ]
         }
       ],

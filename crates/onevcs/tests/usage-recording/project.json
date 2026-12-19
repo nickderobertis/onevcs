@@ -1,0 +1,68 @@
+{
+  "name": "onevcs-usage-recording",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:e2e",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "recordingSource": [
+      "{projectRoot}/project.json",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage-report/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/host.rs",
+      "{workspaceRoot}/crates/onevcs/src/main.rs",
+      "{workspaceRoot}/crates/onevcs/src/app.rs",
+      "{workspaceRoot}/crates/onevcs/src/cli.rs",
+      "{workspaceRoot}/crates/onevcs/src/lib.rs",
+      "{workspaceRoot}/crates/onevcs/src/change.rs",
+      "{workspaceRoot}/crates/onevcs/src/publish.rs",
+      "{workspaceRoot}/crates/onevcs/src/patience.rs",
+      "{workspaceRoot}/crates/onevcs/src/boundary/visibility.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/support.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/world.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_launcher.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/**/*",
+      "{workspaceRoot}/scripts/coverage.sh"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _usage-recording-test",
+      "inputs": [
+        "recordingSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/coverage/onevcs-usage-recording.profdata"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-recording-test-quick",
+      "inputs": [
+        "recordingSource"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test"
+      ]
+    }
+  }
+}
