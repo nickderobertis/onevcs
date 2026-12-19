@@ -165,7 +165,8 @@ impl Pass {
     /// Deletes one repository's expired artifacts, and what a report that was ended left half
     /// unpacked, in the turn every report takes to read or fill one.
     fn ci_artifacts(&mut self, repository: &Path) -> Result<()> {
-        let is_spent = |entry: &Entry| entry.is_temporary() || has_expired(&entry.path, self.now);
+        let now = self.now;
+        let is_spent = |entry: &Entry| entry.is_temporary() || has_expired(&entry.path, now);
         if !entries(repository)?.iter().any(is_spent) {
             return Ok(());
         }
@@ -173,9 +174,10 @@ impl Pass {
         for entry in entries(repository)?.iter().filter(|entry| is_spent(entry)) {
             // `artifact.json` goes last: it is what tells the next compaction to go on, were
             // this one ended here.
-            remove(&entry.path.join("records"))?;
-            remove(&entry.path)?;
-            self.done.ci_artifacts_deleted += u64::from(!entry.is_temporary());
+            let removed = remove(&entry.path.join("records")).and_then(|()| remove(&entry.path));
+            if self.went(removed).is_some() && !entry.is_temporary() {
+                self.done.ci_artifacts_deleted += 1;
+            }
         }
         Ok(())
     }

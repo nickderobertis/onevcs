@@ -1,5 +1,5 @@
 //! Loaded into a journey's `onevcs`, and whatever it starts, to stop it at one system call:
-//! about to make the one `HELD_AT` names (`rename` or `unlink`, and how the path ends), it
+//! about to make the one `HELD_AT` names (`rename`, `unlink` or `open`, and how the path ends), it
 //! writes its id to `HELD_IN/reached` and goes on once `HELD_IN/go` is there. Only the first
 //! process to get there is stopped, so that one that should never have got there shows in what
 //! it did rather than in a journey that waits for it. Each rename is also written down in
@@ -82,5 +82,18 @@ pub unsafe extern "C" fn unlink(path: *const c_char) -> c_int {
         let next = dlsym(RTLD_NEXT, c"unlink".as_ptr());
         let next: extern "C" fn(*const c_char) -> c_int = std::mem::transmute(next);
         next(path)
+    }
+}
+
+/// `open`, under the name Rust's library calls it by. Declared without the `...` C gives it,
+/// which is passed the same way where a Linux runs.
+#[no_mangle]
+pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: c_int) -> c_int {
+    about_to("open", path);
+    // SAFETY: the C library's own `open64`, found by name and given what this one was.
+    unsafe {
+        let next = dlsym(RTLD_NEXT, c"open64".as_ptr());
+        let next: extern "C" fn(*const c_char, c_int, ...) -> c_int = std::mem::transmute(next);
+        next(path, flags, mode)
     }
 }

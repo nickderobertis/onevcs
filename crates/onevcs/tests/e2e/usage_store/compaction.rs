@@ -123,6 +123,21 @@ impl Desk {
         String::from_utf8(ended.stdout).expect("UTF-8")
     }
 
+    /// Has GitHub let go of the artifact a report kept as `id`, an hour ago.
+    pub fn lets_go_of(&self, id: u64) {
+        let kept = self.kept(id).join("artifact.json");
+        let mut said = read_json(&kept);
+        said["expires_at"] = stamp(now() - 3600).into();
+        // llmlint: ignore[tests_mirror_real_usage] GitHub keeps an artifact a day at least and the binary has no clock to hand it, so only the time in the file it wrote itself is changed.
+        std::fs::write(kept, format!("{said}\n")).expect("an artifact let go");
+    }
+
+    /// Where a report keeps artifact `id` of `acme/alpha`.
+    pub fn kept(&self, id: u64) -> PathBuf {
+        let cache = self.store().join("ci-cache/acme/alpha");
+        cache.join(id.to_string())
+    }
+
     pub fn state(&self) -> Value {
         read_json(&self.store().join("compaction.json"))
     }

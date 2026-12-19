@@ -3754,6 +3754,14 @@ fn routes_of(records: &[Record]) -> Vec<String> {
     routes
 }
 
+/// The artifact `id` of a job of `acme/alpha`, its five calls in the window ending at `reset`.
+fn a_job_s(token: host::Token, id: u64, reset: i64) -> Artifact {
+    let span = (reset - 3000, reset - 60);
+    let its = climbing(token, 5, span, &core(400, reset), |_, _| {});
+    let ci = job("acme/alpha", "build", &id.to_string());
+    Artifact::of(id, &ci, its, reset - 30)
+}
+
 /// A `gh` in every place this desk's `onevcs` could find one, which writes down that it ran.
 fn any_gh_is_written_down(desk: &Desk) -> impl Fn() -> bool {
     let ran = desk.path().join("a-gh-ran");
@@ -3808,11 +3816,7 @@ fn compaction_keeps_thirty_days_of_records_and_nothing_made_of_them() {
     desk.lists("acme/alpha", &[vec![its(2), its(1)]]);
     desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
     let cache = desk.store().join("ci-cache/acme/alpha");
-    let expiring = cache.join("1/artifact.json");
-    let mut kept = read_json(&expiring);
-    kept["expires_at"] = stamp(now() - 60).into();
-    // llmlint: ignore[tests_mirror_real_usage] GitHub keeps an artifact a day at least and the binary has no clock to hand it, so only the time in the file it wrote itself is changed.
-    std::fs::write(&expiring, format!("{kept}\n")).expect("an artifact let go");
+    desk.lets_go_of(1);
 
     // Records of more than a year: the hour still plain and the one just past it, the last
     // day kept and the first that is not.
@@ -4125,16 +4129,16 @@ fn compaction_does_all_it_can_and_says_what_it_could_not() {
             all.extend(records);
         }
     }
-    // What a report left when it was ended as it unpacked an artifact, and what a recording
-    // process left when it was as it wrote down that it had started a compaction.
-    let cache = desk.store().join("ci-cache/acme/alpha");
-    let unpacking = cache.join(".unpacking-x/records");
-    std::fs::create_dir_all(&unpacking).expect("half an artifact");
-    let unsaid = cache.join("8");
-    std::fs::create_dir_all(&unsaid).expect("an entry");
+    // Two artifacts GitHub has let go, and one whose file no longer says.
+    let reset = now() - 2 * HOUR;
+    let jobs = [8, 7, 6].map(|id| a_job_s(mine, id, reset));
+    desk.lists("acme/alpha", &[jobs.to_vec()]);
+    desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    desk.lets_go_of(6);
+    desk.lets_go_of(7);
+    let unsaid = desk.kept(8);
+    // llmlint: ignore[tests_mirror_real_usage] no interface damages a file the binary wrote, as a failing disk does.
     std::fs::write(unsaid.join("artifact.json"), "{}").expect("one that says nothing");
-    let half = desk.store().join(".compaction.json.x");
-    std::fs::write(&half, "{").expect("half a file");
     desk.was_compacted(now() - 100 * HOUR);
     let state = desk.state();
 
@@ -4142,9 +4146,10 @@ fn compaction_does_all_it_can_and_says_what_it_could_not() {
     let [gone, refusing, other] = &hours[..] else {
         panic!("three hours: {hours:?}");
     };
-    permit(refusing.parent().expect("its day"), 0o555);
+    let shut = [refusing.parent().expect("its day"), &desk.kept(6)];
+    shut.iter().for_each(|directory| permit(directory, 0o555));
     let ended = desk.compaction().output().expect("the binary runs");
-    permit(refusing.parent().expect("its day"), 0o755);
+    shut.iter().for_each(|directory| permit(directory, 0o755));
     assert_eq!(ended.status.code(), Some(2));
     assert_eq!(ended.stdout, b"");
     let said = String::from_utf8_lossy(&ended.stderr);
@@ -4152,14 +4157,17 @@ fn compaction_does_all_it_can_and_says_what_it_could_not() {
     assert!(said.contains(&named), "{said}");
     assert!(!gone.exists() && !other.exists(), "the rest is done");
     assert!(refusing.exists());
+    // One was emptied and could not be deleted, as if the compaction had ended there.
+    assert!(!desk.kept(7).exists() && desk.kept(6).join("artifact.json").exists());
+    assert!(tree(&desk.kept(6).join("records")).is_empty());
     assert_eq!(desk.state(), state, "and is not taken for a whole one");
 
     assert_eq!(
         desk.compacts(),
-        "hours compressed: 1; days deleted: 0; CI artifacts deleted: 0\n"
+        "hours compressed: 1; days deleted: 0; CI artifacts deleted: 1\n"
     );
+    assert!(!desk.kept(6).exists());
     assert_eq!(routes(&desk), routes_of(&all), "each record of a day kept");
-    assert!(!half.exists() && !cache.join(".unpacking-x").exists());
     assert!(unsaid.exists(), "no artifact says it was let go");
 
     let (reader, closed) = std::io::pipe().expect("a pipe");
@@ -4537,18 +4545,10 @@ fn compaction_held_between_an_hour_s_two_files_is_read_past_by_a_report() {
 
 #[test]
 #[cfg(target_os = "linux")]
-fn compaction_and_a_second_report_wait_for_the_one_filling_the_ci_cache() {
+fn compaction_waits_for_a_report_filling_or_reading_the_ci_cache_and_so_does_a_second_one() {
     let (mine, theirs) = (pat("mine"), pat("theirs"));
     let reset = now() - 6 * HOUR;
     let span = (reset - 3000, reset - 60);
-    let filled = |desk: &Desk| {
-        desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
-        desk.knows(mine, 1, "dana");
-        desk.knows(theirs, 1, "dana");
-        let its = climbing(theirs, 5, span, &core(400, reset), |_, _| {});
-        let ci = job("acme/alpha", "build", "7");
-        desk.lists("acme/alpha", &[vec![Artifact::of(7, &ci, its, reset - 30)]]);
-    };
     let window_arg = reset.to_string();
     let asked = [
         "usage",
@@ -4562,13 +4562,16 @@ fn compaction_and_a_second_report_wait_for_the_one_filling_the_ci_cache() {
     let expected = exact(500, 15, 485);
 
     let desk = Desk::new();
-    filled(&desk);
-    // An artifact GitHub has let go, for the compaction to find.
-    let cache = desk.store().join("ci-cache/acme/alpha");
-    let gone = cache.join("6");
-    std::fs::create_dir_all(gone.join("records")).expect("an entry");
-    let expired = json!({"schema_version": 1, "expires_at": stamp(now() - HOUR)});
-    std::fs::write(gone.join("artifact.json"), format!("{expired}\n")).expect("its end");
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    desk.knows(mine, 1, "dana");
+    desk.knows(theirs, 1, "dana");
+    // An earlier job's artifact, kept for another window and let go since.
+    let earlier = reset - 10 * HOUR;
+    let jobs = [a_job_s(theirs, 7, reset), a_job_s(theirs, 6, earlier)];
+    desk.lists("acme/alpha", &[jobs.to_vec()]);
+    desk.json(&["--window", &earlier.to_string(), "--ci", "acme/alpha"]);
+    desk.lets_go_of(6);
+    desk.served();
 
     let start = |mut command: std::process::Command| {
         command
@@ -4580,12 +4583,12 @@ fn compaction_and_a_second_report_wait_for_the_one_filling_the_ci_cache() {
     let held = Held::at(&mut first, "rename", "/7");
     let first = start(first);
     held.reached();
-    assert!(!cache.join("7").exists(), "it is filling the cache yet");
+    assert!(!desk.kept(7).exists(), "it is filling the cache yet");
     let second = start(desk.running(&asked));
     waits_for_a_lock(second.id());
     let compaction = start(desk.compaction());
     waits_for_a_lock(compaction.id());
-    assert!(gone.exists());
+    assert!(desk.kept(6).exists());
     held.let_go();
 
     let mut downloads = 0;
@@ -4602,13 +4605,11 @@ fn compaction_and_a_second_report_wait_for_the_one_filling_the_ci_cache() {
             .expect("a count");
     }
     assert_eq!(downloads, 1);
-    assert_eq!(
-        desk.served(),
-        [page("acme/alpha", 1), zip_of("acme/alpha", 7)]
-    );
+    assert_eq!(desk.served(), [zip_of("acme/alpha", 7)]);
     let said = compaction.wait_with_output().expect("it ends");
     let said = String::from_utf8_lossy(&said.stdout).into_owned();
     assert!(said.ends_with("CI artifacts deleted: 1\n"), "{said}");
+    let cache = desk.store().join("ci-cache/acme/alpha");
     let mut there: Vec<String> = std::fs::read_dir(&cache)
         .expect("the cache")
         .map(|entry| entry.expect("an entry").file_name())
@@ -4617,6 +4618,69 @@ fn compaction_and_a_second_report_wait_for_the_one_filling_the_ci_cache() {
     there.sort();
     assert_eq!(there, ["7", "listing.json", "listing.lock"]);
     let listing = read_json(&cache.join("listing.json"));
-    assert_eq!(list(&listing["artifacts"]).len(), 1);
+    assert_eq!(list(&listing["artifacts"]).len(), 2);
     of_the_documented_version(&listing, "listing");
+
+    // Let go as a report is about to read what it kept, whose listing it still stands in.
+    desk.lets_go_of(7);
+    let hour = tree(&desk.kept(7).join("records")).pop().expect("an hour");
+    let mut reading = desk.running(&asked);
+    let held = Held::at(&mut reading, "open", &hour.display().to_string());
+    let reading = start(reading);
+    held.reached();
+    let compaction = start(desk.compaction());
+    waits_for_a_lock(compaction.id());
+    assert!(hour.exists());
+    held.let_go();
+    let read = reading.wait_with_output().expect("it ends");
+    let report: Value = serde_json::from_slice(&read.stdout).expect("a report");
+    assert_eq!(figures(account(window(&report), "dana")), expected);
+    assert!(compaction
+        .wait_with_output()
+        .expect("it ends")
+        .status
+        .success());
+    assert!(!desk.kept(7).exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
+    let (desk, hour) = a_recording_desk();
+    let reset = now() - 2 * HOUR;
+    desk.lists("acme/alpha", &[vec![a_job_s(pat("mine"), 7, reset)]]);
+    let window = reset.to_string();
+    let fetching = desk.running(&["usage", "report", "--window", &window, "--ci", "acme/alpha"]);
+    let recording = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    for (mut command, at, directory) in [
+        (fetching, "/7", &cache),
+        (recording, "/compaction.json", &desk.store()),
+    ] {
+        let unnamed = || -> Vec<String> {
+            let entries = std::fs::read_dir(directory).expect("a directory");
+            entries
+                .map(|entry| entry.expect("an entry").file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| name.starts_with('.'))
+                .collect()
+        };
+        // A report records what it asks too, and would have a compaction started of its own.
+        if at == "/7" {
+            desk.was_compacted(now());
+            command.env(onevcs_usage::DISABLE_ENV, "1");
+        } else {
+            desk.was_compacted(now() - 25 * HOUR);
+        }
+        let held = Held::at(&mut command, "rename", at);
+        let mut ended = command.spawn().expect("the binary runs");
+        held.reached();
+        ended.kill().expect("it is ended");
+        ended.wait().expect("it ends");
+        assert_eq!(unnamed().len(), 1, "what it had not named yet");
+        desk.compacts();
+        assert_eq!(unnamed(), [""; 0]);
+    }
+    assert!(!hour.exists());
+    assert_eq!(routes(&desk).len(), 5);
 }
