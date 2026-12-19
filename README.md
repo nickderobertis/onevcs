@@ -354,8 +354,8 @@ has named one account for both, and until then each remainder is a range.
 It is made to cost almost nothing: without `--ci` it asks GitHub only whose a token it has
 not seen before is. With it, the report fetches the jobs' usage artifacts that window needs,
 each once, and names what it did not read; run it again to read on. A CI job is answered for
-only while GitHub keeps its artifact, and this machine's own calls for 30 days. `onevcs usage report --help` gives every window,
-grouping and limit.
+only while GitHub keeps its artifact, and this machine's own calls for 30 days.
+`onevcs usage report --help` gives every window, grouping and limit.
 
 Every request of a `gh` that `onevcs` starts is recorded. To record everybody else's, put a
 `gh` in front of the real one, in a directory that comes before it on `PATH`:
