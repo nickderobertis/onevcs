@@ -8,40 +8,66 @@ use onevcs_usage::{
 };
 use serde_json::Value;
 
-use super::capture::{Request, Status};
+use super::capture::{Address, Method, Request, Status};
 use super::credential::Tokens;
+
+/// Which of this program's two ways to a `gh` a request was made by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Tool {
+    /// This library started it.
+    Onevcs,
+    /// Somebody else did, through `onevcs gh`.
+    PassThrough,
+}
+
+impl Tool {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Onevcs => "onevcs",
+            Self::PassThrough => "onevcs-gh",
+        }
+    }
+}
 
 /// The program whose requests are recorded, and who asked it for them.
 #[derive(Debug)]
 pub(super) struct Writer {
-    pub tool: &'static str,
+    pub tool: Tool,
     pub caller: String,
 }
 
 /// Writes one record for each of `requests` that went to GitHub's API.
 pub(super) fn record(requests: &[Request], writer: &Writer, tokens: Option<&Tokens<'_>>) {
-    let mut asked: Vec<&Request> = requests.iter().filter(|r| is_api(r)).collect();
+    let mut asked: Vec<(&Request, &Address)> = requests
+        .iter()
+        .filter_map(|request| Some((request, request.address.as_ref()?)))
+        .filter(|(_, address)| is_api(address))
+        .collect();
     if asked.is_empty() {
         return;
     }
-    asked.sort_by_key(|request| request.at);
+    asked.sort_by_key(|(request, _)| request.at);
     let machine = onevcs_usage::machine();
     let ci = onevcs_usage::ci();
-    let authorized = |request: &Request| request.authorized && is_public_api(request.host());
+    let authorized = |(request, address): &(&Request, &Address)| {
+        request.authorized && is_public_api(address.host())
+    };
     let credential = tokens
-        .filter(|_| asked.iter().any(|request| authorized(request)))
+        .filter(|_| asked.iter().any(authorized))
         .and_then(Tokens::credential);
-    for request in asked {
-        let (route, repository) = addressed(&request.path);
+    for (request, address) in asked {
+        let (route, repository) = addressed(address.path());
         let source = onevcs_usage::rate_limit_source(&route);
         let refusal = refusal(request);
         let outcome = outcome(request, refusal.is_some());
-        let credential = credential.clone().filter(|_| authorized(request));
+        let credential = credential
+            .clone()
+            .filter(|_| authorized(&(request, address)));
         onevcs_usage::record(&Record {
             schema_version: onevcs_usage::SCHEMA_VERSION,
             at: request.at,
             machine: machine.clone(),
-            tool: writer.tool.to_owned(),
+            tool: writer.tool.name().to_owned(),
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             caller: writer.caller.clone(),
             kind: if request.is_graphql() {
@@ -49,7 +75,11 @@ pub(super) fn record(requests: &[Request], writer: &Writer, tokens: Option<&Toke
             } else {
                 Kind::Rest
             },
-            method: request.method.clone(),
+            method: request
+                .method
+                .as_ref()
+                .map_or("unknown", Method::as_str)
+                .to_owned(),
             route,
             operation: request.operation.clone(),
             repository,
@@ -79,16 +109,16 @@ fn is_public_api(host: &str) -> bool {
     matches!(host, "api.github.com" | "uploads.github.com")
 }
 
-/// Whether `request` went to an API of GitHub's: github.com's, a data-resident tenant's, or
+/// Whether `address` is of an API of GitHub's: github.com's, a data-resident tenant's, or
 /// an Enterprise server's. `gh` also follows redirects to storage hosts, which spend no
 /// quota.
-fn is_api(request: &Request) -> bool {
-    let host = request.host();
+fn is_api(address: &Address) -> bool {
+    let host = address.host();
     let tenant = ["api.", "uploads."].iter().any(|of| host.starts_with(of));
     let server = ["/api/v3/", "/api/graphql", "/api/uploads/"];
     is_public_api(host)
         || (tenant && host.ends_with(".ghe.com"))
-        || server.iter().any(|path| request.path.starts_with(path))
+        || server.iter().any(|path| address.path().starts_with(path))
 }
 
 /// `path` as a route, and the `owner/name` it addresses.

@@ -2,7 +2,6 @@
 
 use std::process::{Child, Command, ExitStatus};
 
-/// This process's parent.
 #[cfg(unix)]
 pub(super) fn parent() -> Option<u32> {
     Some(std::os::unix::process::parent_id())
@@ -79,7 +78,6 @@ fn processes() -> Vec<(u32, u32, String)> {
     found
 }
 
-/// Who started process `pid`.
 #[cfg(windows)]
 fn parent_of(pid: u32) -> Option<u32> {
     processes()

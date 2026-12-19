@@ -7,7 +7,7 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use super::capture::{self, Follower, Following, Passing, Setting};
 use super::credential::Tokens;
-use super::requests::{self, Writer};
+use super::requests::{self, Tool, Writer};
 use super::{operation, processes, shim};
 use crate::error::{self, Result};
 
@@ -22,7 +22,6 @@ const REAL_GH_ENV: &str = "ONEVCS_USAGE_REAL_GH";
 /// asks of `gh` through the shim is its own.
 const CAPTURED_BY_ENV: &str = "ONEVCS_USAGE_CAPTURED_BY";
 
-/// Whether nothing is to be recorded.
 pub(super) fn is_disabled() -> bool {
     std::env::var_os(onevcs_usage::DISABLE_ENV).is_some_and(|value| value == "1")
 }
@@ -95,7 +94,7 @@ impl<'a> Recorder<'a> {
         })
     }
 
-    /// Sets what `gh` has to be started with.
+    /// Has `gh` show this recorder its requests, and hand what it runs this thread's labels.
     pub fn give(&self, command: &mut Command) {
         self.handover.give(command);
         command.envs(operation::labelled(onevcs_usage::child_env));
@@ -127,7 +126,7 @@ impl<'a> Recorder<'a> {
             .ok()
             .and_then(|path| requests::executable_name(&path));
         let writer = Writer {
-            tool: "onevcs",
+            tool: Tool::Onevcs,
             caller: caller.unwrap_or_else(unknown),
         };
         let tokens = Tokens {
@@ -189,7 +188,7 @@ pub(super) fn pass_through(arguments: &[OsString]) -> Result<ExitStatus> {
     let ended = passed.wait();
     let asked = following.map(|following| following.finish().0);
     let writer = Writer {
-        tool: "onevcs-gh",
+        tool: Tool::PassThrough,
         caller: caller.unwrap_or_else(unknown),
     };
     // A header the caller wrote is sent instead of the token `gh` holds, and is not read here.

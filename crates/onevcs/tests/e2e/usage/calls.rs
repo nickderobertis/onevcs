@@ -380,6 +380,44 @@ fn a_call_is_read_the_same_in_the_colours_gh_gives_a_terminal() {
 }
 
 #[test]
+fn a_call_is_recorded_whatever_its_marker_and_its_clock_say() {
+    let desk = Desk::new();
+    desk.installs_the_shim();
+    let said = "gh: Not Found (HTTP 404)\n";
+    let answer = desk.captured("not-found").with("said", said);
+    desk.gh.answers_only(&answer);
+    // This process starts the shim, so only a marker that is one says it is capturing it.
+    let own = std::process::id();
+    for (marker, recorded) in [
+        (format!("{own}:-"), 0),
+        (format!("{own}:=1"), 0),
+        (format!("{own}:garbage"), 1),
+        (format!("{own}"), 1),
+        ("soon:-".to_owned(), 1),
+        ("1:-".to_owned(), 1),
+    ] {
+        let call = run(desk
+            .shim(&["api", "it"])
+            .env("ONEVCS_USAGE_CAPTURED_BY", &marker));
+        assert_eq!(text(&call.stderr), said, "{marker}");
+        assert_eq!(desk.records().len(), recorded, "{marker}");
+        desk.forgets();
+    }
+
+    // A moment nobody can read is taken for now, which it is within a call of.
+    let debug = answer.debug();
+    let sent = debug.lines().next().expect("the request's time").to_owned();
+    desk.gh
+        .answers_only(&answer.saying(&sent, "* Request at noon"));
+    let began = time::OffsetDateTime::now_utc() - time::Duration::milliseconds(1);
+    run(&mut desk.shim(&["api", "it"]));
+    let at = desk.records()[0]["at"].as_str().expect("a time").to_owned();
+    let at = time::OffsetDateTime::parse(&at, &time::format_description::well_known::Rfc3339);
+    let at = at.expect("a time");
+    assert!(began <= at && at <= time::OffsetDateTime::now_utc(), "{at}");
+}
+
+#[test]
 fn a_request_is_recorded_wherever_github_serves_its_api_and_nowhere_else() {
     let desk = Desk::new();
     desk.installs_the_shim();

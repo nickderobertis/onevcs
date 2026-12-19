@@ -36,10 +36,6 @@ const REQUEST_TOOK: &str = "* Request took ";
 const TRACES: [&str; 2] = ["[git ", "[git.exe "];
 // llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 
-/// The most of one response's body that is kept to be read. `gh` itself prints none of a
-/// body past 100,000 bytes.
-const BODY_LIMIT: usize = 1024 * 1024;
-
 /// How much of its debug output a caller asked `gh` for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Setting {
@@ -98,6 +94,58 @@ pub(super) struct Limits {
     pub reset: Option<u32>,
 }
 
+/// Where a request was sent.
+#[derive(Debug, Clone)]
+pub(super) struct Address {
+    host: String,
+    path: String,
+}
+
+impl Address {
+    fn read(url: &str) -> Option<Self> {
+        let (_, rest) = url.split_once("://")?;
+        let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        (!host.is_empty()).then(|| Self {
+            host: host.to_owned(),
+            path: if path.is_empty() { "/" } else { path }.to_owned(),
+        })
+    }
+
+    /// The host, and the port where the URL names one.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The path and query, the path beginning with `/`.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Whether this is the GraphQL API, of github.com or of a server's own host.
+    pub fn is_graphql(&self) -> bool {
+        let path = self.path.split('?').next().unwrap_or_default();
+        matches!(path, "/graphql" | "/api/graphql")
+    }
+}
+
+/// An HTTP method: upper-case letters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Method(String);
+
+impl Method {
+    /// The method of `GET /user HTTP/1.1`, whose last word `gh` leaves out of a request that
+    /// followed a redirect; `None` of a header.
+    fn read(line: &str) -> Option<Self> {
+        let (method, target) = line.split_once(' ')?;
+        let is_method = !method.is_empty() && method.bytes().all(|b| b.is_ascii_uppercase());
+        (is_method && target.starts_with('/')).then(|| Self(method.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// How much of a request's exchange has been read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Phase {
@@ -112,10 +160,9 @@ enum Phase {
 #[derive(Debug, Clone)]
 pub(super) struct Request {
     pub at: OffsetDateTime,
-    pub url: String,
-    pub method: String,
-    /// The path and query it was sent to.
-    pub path: String,
+    /// `None` until `gh` says it, as each field below that is an `Option`.
+    pub address: Option<Address>,
+    pub method: Option<Method>,
     /// It, or one in flight with it, carried an `Authorization` header, whose value `gh`
     /// masks.
     pub authorized: bool,
@@ -140,9 +187,8 @@ impl Request {
     fn sent(at: OffsetDateTime, ambiguous: bool) -> Self {
         Self {
             at,
-            url: String::new(),
-            method: String::new(),
-            path: String::new(),
+            address: None,
+            method: None,
             authorized: false,
             cacheable: false,
             operation: None,
@@ -157,16 +203,8 @@ impl Request {
         }
     }
 
-    /// The host and port it was sent to.
-    pub fn host(&self) -> &str {
-        let after_scheme = self.url.split_once("://").map_or("", |(_, rest)| rest);
-        after_scheme.split(['/', '?']).next().unwrap_or_default()
-    }
-
-    /// Whether it asked the GraphQL API, of github.com or of a server's own host.
     pub fn is_graphql(&self) -> bool {
-        let path = self.path.split('?').next().unwrap_or_default();
-        matches!(path, "/graphql" | "/api/graphql")
+        self.address.as_ref().is_some_and(Address::is_graphql)
     }
 
     /// Whether its response's body says something no header does: a GraphQL answer's cost
@@ -411,8 +449,8 @@ impl Reader {
             return Line::Request;
         }
         if let Some(url) = line.strip_prefix(REQUEST_TO) {
-            if let Some(request) = self.last_open(|request| request.url.is_empty()) {
-                request.url = url.to_owned();
+            if let Some(request) = self.last_open(|request| request.address.is_none()) {
+                request.address = Address::read(url);
             }
             return Line::Plain;
         }
@@ -468,16 +506,9 @@ impl Reader {
     }
 
     fn request_head(&mut self, line: &str) {
-        // `GET /user HTTP/1.1`, whose last word `gh` leaves out where it followed a redirect.
-        let mut words = line.split(' ');
-        let (method, path) = (
-            words.next().unwrap_or_default(),
-            words.next().unwrap_or_default(),
-        );
-        if path.starts_with('/') && method.bytes().all(|byte| byte.is_ascii_uppercase()) {
-            if let Some(request) = self.first_open(|request| request.method.is_empty()) {
-                request.method = method.to_owned();
-                request.path = path.to_owned();
+        if let Some(method) = Method::read(line) {
+            if let Some(request) = self.first_open(|request| request.method.is_none()) {
+                request.method = Some(method);
             }
             return;
         }
@@ -535,10 +566,9 @@ impl Reader {
     fn response_body(&mut self, line: &str) {
         let answered = self.first_open(|request| request.phase == Phase::ResponseBody);
         if let Some(request) = answered.filter(|request| request.is_body_read()) {
-            if request.body.len() + line.len() < BODY_LIMIT {
-                request.body.push_str(line);
-                request.body.push('\n');
-            }
+            // Not without end: `gh` prints nothing of a body past 100,000 bytes.
+            request.body.push_str(line);
+            request.body.push('\n');
         }
     }
 }
@@ -628,7 +658,7 @@ impl Follower {
         })
     }
 
-    /// Reads `stderr` to its end.
+    /// Hands `stderr` over to the thread, to be read until it closes.
     pub fn follow(self, stderr: impl Read + Send + 'static) -> Following {
         // The thread takes it or, having panicked, has said it ended.
         let _ = self.pipe.send(Box::new(stderr));

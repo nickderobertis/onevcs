@@ -204,9 +204,6 @@ impl Fault {
     }
 }
 
-/// The most of `gh`'s debug output [`output_within`] reads. One request's is a few kilobytes.
-const DEBUG_LIMIT: u64 = 4 * 1024 * 1024;
-
 /// The most [`output_within`] keeps of what `gh` says on standard error, where a refusal
 /// is a line or two.
 const SAID_LIMIT: usize = 8 * 1024;
@@ -241,9 +238,7 @@ pub(crate) fn output_within(
     }
     let ended = started.wait();
     let mut stderr = Vec::new();
-    let kept = said
-        .rewind()
-        .and_then(|()| said.take(DEBUG_LIMIT).read_to_end(&mut stderr));
+    let kept = said.rewind().and_then(|()| said.read_to_end(&mut stderr));
     if let Some(recorder) = recorder {
         stderr = recorder.read(&stderr);
     }

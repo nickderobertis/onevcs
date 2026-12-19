@@ -596,14 +596,13 @@ fn a_caller_slow_to_read_what_gh_says_is_given_all_of_it() {
         .expect("the shim");
     let mut stderr = running.stderr.take().expect("its standard error");
     let mut read = Vec::new();
-    let mut part = vec![0; 16 * 1024];
-    loop {
-        std::thread::sleep(Duration::from_millis(60));
-        match stderr.read(&mut part).expect("what it says") {
-            0 => break,
-            got => read.extend_from_slice(&part[..got]),
-        }
-    }
+    // Enough that `gh` can write the rest and end, and then nothing for longer than a pipe
+    // left open is waited for.
+    let mut part = vec![0; 96 * 1024];
+    stderr.read_exact(&mut part).expect("what it says first");
+    read.append(&mut part);
+    std::thread::sleep(Duration::from_millis(300));
+    stderr.read_to_end(&mut read).expect("the rest of it");
     assert!(running.wait().expect("it ends").success());
     assert_eq!(read.len(), said.len());
     assert_eq!(text(&read), said);
