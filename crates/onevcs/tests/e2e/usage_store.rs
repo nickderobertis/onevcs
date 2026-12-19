@@ -42,6 +42,14 @@ fn keys(stored: &Value) -> Vec<&String> {
     keys
 }
 
+/// Holds `printed` to the `schema_version` the contract states for usage-`name`: a shape is
+/// key paths alone, which a build writing another version would still match.
+fn of_the_documented_version(printed: &Value, name: &str) {
+    let version = &documented_usage(name)["schema_version"];
+    assert!(version.is_u64(), "the contract versions usage-{name}");
+    assert_eq!(&printed["schema_version"], version, "usage-{name}");
+}
+
 /// Total, spend and remainder, where the remainder is one figure.
 fn exact(total: u64, spend: u64, remainder: u64) -> (u64, u64, u64, u64) {
     (total, spend, remainder, remainder)
@@ -567,7 +575,7 @@ fn ci_fetch_reads_only_the_pages_and_artifacts_a_window_needs_and_each_once() {
         "only a listing cut short has one"
     );
     assert_eq!(shape(&listing), spelled);
-    assert_eq!(listing["schema_version"], 1);
+    of_the_documented_version(&listing, "listing");
     let complete = listing["complete_from"].as_str().expect("a time");
     assert!(complete <= stamp(begin).as_str(), "{complete}");
     let kept: Vec<&Value> = list(&listing["artifacts"])
@@ -588,10 +596,8 @@ fn ci_fetch_reads_only_the_pages_and_artifacts_a_window_needs_and_each_once() {
         let entry = cache.join(id.to_string());
         let says = read_json(&entry.join("artifact.json"));
         assert_eq!(shape(&says), shape(&documented_usage("artifact")));
-        assert_eq!(
-            read_json(&entry.join("artifact.json")),
-            json!({"schema_version": 1, "expires_at": artifact.expires.map(stamp)})
-        );
+        of_the_documented_version(&says, "artifact");
+        assert_eq!(says["expires_at"], json!(artifact.expires.map(stamp)));
         assert!(!tree(&entry.join("records")).is_empty());
     }
     assert!(
@@ -904,6 +910,7 @@ fn a_token_s_account_is_asked_once_and_an_unknown_one_turns_remainders_into_rang
         ]
     );
     assert_eq!(shape(&kept), shape(&documented_usage("owner")));
+    of_the_documented_version(&kept, "owner");
     assert_eq!(kept["state"], "known");
     assert_eq!(kept["account"], json!({"id": 1, "login": "dana"}));
     assert_eq!(kept["attempts"], 1);
@@ -1464,7 +1471,7 @@ fn a_question_the_report_cannot_take_is_refused_naming_what_it_takes() {
 }
 
 #[test]
-fn the_json_report_carries_every_field_the_contract_spells() {
+fn the_json_report_carries_the_version_and_every_field_the_contract_spells() {
     let desk = Desk::new();
     let reset = now() - 6 * HOUR;
     let span = (reset - 3000, reset - 300);
@@ -1504,8 +1511,12 @@ fn the_json_report_carries_every_field_the_contract_spells() {
     for window in [reset, reset - 48 * HOUR] {
         let window = window.to_string();
         let args: Vec<&str> = args.iter().copied().chain([window.as_str()]).collect();
-        carried.extend(shape(&desk.json(&args)));
+        let report = desk.json(&args);
+        of_the_documented_version(&report, "report");
+        carried.extend(shape(&report));
     }
+    let nothing_ran_out = Desk::new().json(&["--window", "last-exhausted"]);
+    of_the_documented_version(&nothing_ran_out, "report");
     let spelled = shape(&documented_usage("report"));
     let missing: Vec<&String> = spelled.difference(&carried).collect();
     assert!(missing.is_empty(), "{missing:#?}");
