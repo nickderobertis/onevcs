@@ -13,6 +13,9 @@ use assert_cmd::cargo::CommandCargoExt as _;
 use serde_json::Value;
 use time::OffsetDateTime;
 
+#[path = "../e2e/usage/header_forms.rs"]
+mod header_forms;
+
 /// `gh` itself, or the pass-through in front of it.
 #[derive(Clone, Copy)]
 enum Asked {
@@ -62,15 +65,45 @@ fn settled(output: &Output) -> Vec<String> {
         .collect()
 }
 
+// Nothing listens on the discard port here, so no request sent this way leaves the host.
+const NOWHERE: [(&str, &str); 3] = [
+    ("HTTPS_PROXY", "http://127.0.0.1:9"),
+    ("GH_TOKEN", "stand-in-of-no-account"),
+    ("DBUS_SESSION_BUS_ADDRESS", "disabled:"),
+];
+
+#[test]
+fn the_installed_gh_takes_a_header_as_recording_reads_one() {
+    let store = tempfile::tempdir().expect("a store");
+    let env = [&NOWHERE[..], &[("GH_DEBUG", "api")]].concat();
+    let forms = header_forms::GIVES_THE_HEADER
+        .map(|given| (given, true))
+        .into_iter()
+        .chain(header_forms::GIVES_NO_HEADER.map(|given| (given, false)));
+    for (given, is_header) in forms {
+        let arguments = [&["api", "user"], given].concat();
+        let direct = gh(Asked::Directly, store.path(), &arguments, &env);
+        let shown = String::from_utf8_lossy(&direct.stderr).into_owned();
+        // `gh` shows the scheme, and sends its own token under another one.
+        let takes_it = shown.contains("> Authorization: bearer ");
+        assert_eq!(takes_it, is_header, "{given:?}: {shown}");
+
+        let before = records(store.path()).len();
+        let through = gh(Asked::Through, store.path(), &arguments, &env);
+        let said = String::from_utf8_lossy(&through.stderr);
+        assert!(!said.contains(header_forms::GIVEN), "{given:?}: {said}");
+        let made = records(store.path()).split_off(before);
+        let sent = shown.matches("* Request to ").count();
+        assert_eq!(made.len(), sent, "{given:?}: {shown}");
+        for record in made {
+            assert_eq!(record["credential"].is_null(), takes_it, "{given:?}");
+        }
+    }
+}
+
 #[test]
 fn the_installed_gh_still_prints_what_recording_reads_and_shows_what_it_says_gh_shows() {
     let store = tempfile::tempdir().expect("a store");
-    // Nothing listens on the discard port here, so no request of these leaves the host.
-    let nowhere = [
-        ("HTTPS_PROXY", "http://127.0.0.1:9"),
-        ("GH_TOKEN", "stand-in-of-no-account"),
-        ("DBUS_SESSION_BUS_ADDRESS", "disabled:"),
-    ];
     for setting in [
         &[][..],
         &[("GH_DEBUG", "1")],
@@ -81,7 +114,7 @@ fn the_installed_gh_still_prints_what_recording_reads_and_shows_what_it_says_gh_
         &[("DEBUG", "verbose")],
         &[("GH_DEBUG", "0"), ("DEBUG", "1")],
     ] {
-        let env = [&nowhere[..], setting].concat();
+        let env = [&NOWHERE[..], setting].concat();
         let direct = gh(Asked::Directly, store.path(), &["api", "user"], &env);
         let before = records(store.path()).len();
         let through = gh(Asked::Through, store.path(), &["api", "user"], &env);

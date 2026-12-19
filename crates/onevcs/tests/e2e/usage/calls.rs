@@ -10,6 +10,7 @@ use std::process::{Output, Stdio};
 use serde_json::{json, Value};
 
 use super::desk::{fingerprint, run, text, Answer, Desk, StandIn, HELD};
+use super::header_forms;
 
 /// The refusals GitHub sends as HTTP 200, as onetaskgraph's GitHub plugin recorded them.
 const SECONDARY: &str = r#"{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}]}"#;
@@ -748,17 +749,7 @@ fn a_request_s_token_is_recorded_by_its_fingerprint_and_kind_and_never_itself() 
         .contains(&"auth token --hostname github.com".to_owned()));
 
     // A header of the caller's own is sent instead, and what it holds is not looked at.
-    let header = "Authorization: token ghp_stand-in-of-the-caller";
-    let after = |option: &str| format!("{option}{header}");
-    for given in [
-        &["-H", header][..],
-        &["--header", header],
-        &["-H", "Accept: */*", "-iH", header],
-        &[&after("-H")],
-        &[&after("-H=")],
-        &[&after("--header=")],
-        &["--header=authorization:token ghp_stand-in-of-the-caller"],
-    ] {
+    for given in header_forms::GIVES_THE_HEADER {
         let arguments = [&["api", "rate_limit"], given].concat();
         printed.push(run(&mut desk.shim(&arguments)));
         assert_eq!(credentials(&desk), [Value::Null], "{given:?}");
@@ -766,14 +757,7 @@ fn a_request_s_token_is_recorded_by_its_fingerprint_and_kind_and_never_itself() 
     }
     // What only reads like one is no header, and the token `gh` holds was sent.
     let held = json!({"fingerprint": fingerprint(HELD), "type": "oauth"});
-    for given in [
-        &["-f", "note=authorization:example"][..],
-        &["-f", "authorization: example"],
-        &["-H", "X-Note: authorization: example"],
-        &["--headers=authorization: example"],
-        &["-H"],
-        &["--", "-H", "authorization: example"],
-    ] {
+    for given in header_forms::GIVES_NO_HEADER {
         let arguments = [&["api", "rate_limit"], given].concat();
         printed.push(run(&mut desk.shim(&arguments)));
         assert_eq!(credentials(&desk), std::slice::from_ref(&held), "{given:?}");
@@ -782,7 +766,7 @@ fn a_request_s_token_is_recorded_by_its_fingerprint_and_kind_and_never_itself() 
     let given: Vec<&str> = tokens.iter().map(|(token, _)| *token).collect();
     holds_no_token(
         &desk,
-        &[&given[..], &[HELD, "ghp_stand-in-of-the-caller"]].concat(),
+        &[&given[..], &[HELD, header_forms::GIVEN]].concat(),
         &printed,
     );
 }

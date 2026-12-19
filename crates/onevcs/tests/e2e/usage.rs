@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 mod calls;
 pub mod desk;
 #[cfg(unix)]
+mod header_forms;
+#[cfg(unix)]
 mod unix;
 
 use desk::{run, text, Answer, Desk};
