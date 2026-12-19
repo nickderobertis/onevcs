@@ -1322,6 +1322,7 @@ pub fn run(context: &Context<'_>, stream: &mut Stream) -> Result<PublishOutcome>
 fn run_resolving(context: &Context<'_>, stream: &mut Stream) -> Result<(PublishOutcome, Target)> {
     // One operation, so what the host lists of a change request here answers this
     // publication's next read of it and nobody else's.
+    let _about = crate::usage::about(&context.resolution.key, Some(&context.branch));
     crate::host::within_one_operation(|| publish_resolving(context, stream))
 }
 
@@ -2922,6 +2923,7 @@ pub(crate) fn resume(
     pushed: &Sha,
     stream: &mut Stream,
 ) -> Result<PublishOutcome> {
+    let _about = crate::usage::about(&context.resolution.key, Some(&context.branch));
     crate::host::within_one_operation(|| resume_within(context, change, pushed, stream))
 }
 
@@ -5655,6 +5657,7 @@ pub(crate) fn reconcile_late_merge(
     if !crate::status::names_repository(watched.url.as_str(), watched.identity) {
         return None;
     }
+    let _about = crate::usage::about(watched.identity, Some(watched.branch));
     let host = hosting
         .for_repo(&change_host(watched.identity).ok()?)
         .ok()?;

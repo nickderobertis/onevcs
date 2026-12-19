@@ -626,6 +626,7 @@ pub fn host_schema() -> Value {
 
 /// The merged pull requests a release tag carries.
 pub fn release_changes(request: &ReleaseChangesRequest) -> HostQueryResult<ReleaseChanges> {
+    let _running = crate::usage::running("host release-changes");
     Reader::answer(&request.repository, |reader| {
         let repo = request.repository.as_str();
         let previous_tag = match &request.previous_tag {
@@ -810,6 +811,7 @@ impl Version {
 /// A pull request's final checks: the latest `pull_request` run per workflow at its
 /// head, created at or before its merge, each with its latest attempt's jobs.
 pub fn change_checks(request: &ChangeChecksRequest) -> HostQueryResult<ChangeChecks> {
+    let _running = crate::usage::running("host change-checks");
     Reader::answer(&request.repository, |reader| {
         let mut latest: BTreeMap<u64, Run> = BTreeMap::new();
         for run in runs_at(reader, &request.head, Some("pull_request"))? {
@@ -861,6 +863,7 @@ pub fn change_checks(request: &ChangeChecksRequest) -> HostQueryResult<ChangeChe
 
 /// The runs GitHub recorded at a commit, of the given events, by creation.
 pub fn commit_runs(request: &CommitRunsRequest) -> HostQueryResult<CommitRuns> {
+    let _running = crate::usage::running("host commit-runs");
     Reader::answer(&request.repository, |reader| {
         let commit = match &request.commit {
             CommitSelector::Commit(sha) => sha.clone(),
@@ -884,6 +887,7 @@ pub fn commit_runs(request: &CommitRunsRequest) -> HostQueryResult<CommitRuns> {
 
 /// The jobs of a run's latest attempt, in GitHub's order.
 pub fn run_jobs(request: &RunJobsRequest) -> HostQueryResult<RunJobs> {
+    let _running = crate::usage::running("host run-jobs");
     Reader::answer(&request.repository, |reader| {
         let jobs = latest_jobs(reader, request.run.get())?;
         Ok(RunJobs {
@@ -923,6 +927,7 @@ fn tagged_commit(reader: &mut Reader, tag: &str) -> HostQueryResult<CommitSha> {
 /// Read one page of completed runs for the exact branch, workflow and event.
 /// No older page or historical commit is queried when this page has no match.
 pub fn runs(request: &RunsRequest) -> HostQueryResult<HostRuns> {
+    let _running = crate::usage::running("host runs");
     if !(1..=PER_PAGE).contains(&request.limit) {
         return Err(failed("limit must be between 1 and 100"));
     }
@@ -968,6 +973,7 @@ pub fn runs(request: &RunsRequest) -> HostQueryResult<HostRuns> {
 
 /// List a run's artifacts, preserving expiration facts for the caller's selection.
 pub fn run_artifacts(request: &RunArtifactsRequest) -> HostQueryResult<HostArtifacts> {
+    let _running = crate::usage::running("host run-artifacts");
     Reader::answer(&request.repo, |reader| {
         let mut artifacts = Vec::new();
         reader.walk(
@@ -1010,6 +1016,7 @@ pub fn run_artifacts(request: &RunArtifactsRequest) -> HostQueryResult<HostArtif
 /// GitHub's archive route redirects to object storage: that transfer is not another
 /// GitHub REST request. Missing and expired archives are errors, never empty files.
 pub fn artifact(request: &ArtifactRequest) -> HostQueryResult<ArtifactDownload> {
+    let _running = crate::usage::running("host artifact");
     Reader::answer(&request.repo, |reader| {
         let path = format!(
             "repos/{}/actions/artifacts/{}/zip",
@@ -1308,6 +1315,8 @@ impl Reader {
         query: impl FnOnce(&mut Self) -> HostQueryResult<T>,
     ) -> HostQueryResult<T> {
         let mut reader = Self::new(repository)?;
+        let identity = format!("{}/{}", gh::HOST, repository.as_str());
+        let _about = crate::usage::about(&identity, None);
         query(&mut reader).map_err(|error| HostQueryError {
             cost: reader.cost(),
             ..error

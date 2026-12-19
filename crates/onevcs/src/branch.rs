@@ -548,6 +548,7 @@ impl Landing {
     /// the record is read, rather than letting the root stand in for it.
     pub fn sync_change_base(&self, stream: &mut Stream, hosting: &dyn Hosting) -> Result<()> {
         if self.stack_replay.is_none() {
+            let _about = crate::usage::about(&self.resolution.key, Some(&self.branch));
             let decision = crate::base_merge::decide(
                 self.resolved.base_merge.value,
                 &crate::base_merge::Merging {

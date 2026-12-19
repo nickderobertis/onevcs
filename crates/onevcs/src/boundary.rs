@@ -939,6 +939,7 @@ pub enum TermsUnavailable {
 /// refuses, and a resolved replacement that itself carries a term makes the whole call
 /// [`Unavailability::Replacements`]. Never a pass on anything it could not read.
 pub fn sanitize_public_output(input: SanitizeInput) -> Result<SanitizeAnswer> {
+    let _running = crate::usage::running("boundary sanitize");
     sanitize_public_output_with_evidence(input, &mut Vec::new())
 }
 
@@ -948,12 +949,14 @@ pub fn sanitize_public_output_with_evidence(
     input: SanitizeInput,
     evidence: &mut Vec<Evidence>,
 ) -> Result<SanitizeAnswer> {
+    let _running = crate::usage::running("boundary sanitize");
     Ok(sanitize::sanitize(input, evidence))
 }
 
 /// The resolved terms of `request`'s scope with its caller layer: the one answer this
 /// crate gives that names terms. See [`TermsAnswer`] for what a caller may do with it.
 pub fn declared_terms(request: TermsRequest) -> Result<TermsAnswer> {
+    let _running = crate::usage::running("boundary terms");
     Ok(sanitize::declared(&request))
 }
 
@@ -998,6 +1001,7 @@ pub(crate) fn repository_boundary_with(
 /// The visibility of one repository, refreshed and recorded: what `onevcs boundary
 /// inspect` answers.
 pub fn inspect_repository(request: &InspectRequest) -> Result<InspectAnswer> {
+    let _running = crate::usage::running("boundary inspect");
     inspect_repository_with(&Providers::real(), request)
 }
 
@@ -1018,6 +1022,7 @@ pub(crate) fn inspect_repository_with(
 /// are derived and matched against every entry, and the first hit refuses. Anything
 /// the check could not read is [`BoundaryVerdict::Unavailable`] — never a pass.
 pub fn check_public_output(input: BoundaryInput) -> Result<BoundaryVerdict> {
+    let _running = crate::usage::running("boundary check");
     check_public_output_with_evidence(input, &mut Vec::new())
 }
 
@@ -1027,6 +1032,7 @@ pub fn check_public_output_with_evidence(
     input: BoundaryInput,
     evidence: &mut Vec<Evidence>,
 ) -> Result<BoundaryVerdict> {
+    let _running = crate::usage::running("boundary check");
     if input.destination.effective() != Visibility::Public {
         return Ok(BoundaryVerdict::Pass);
     }

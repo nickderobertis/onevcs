@@ -408,6 +408,18 @@ pub fn commands() -> Vec<String> {
     names
 }
 
+/// Wait for a condition something running beside a journey has to reach, or fail saying so.
+pub fn until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !condition() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out after 60s waiting until {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// How long a concurrent journey may run before it is failed rather than waited on.
 ///
 /// Every one finishes in seconds; this is a bound on a defect, not on a slow host.

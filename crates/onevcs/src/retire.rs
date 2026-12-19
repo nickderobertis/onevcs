@@ -2316,6 +2316,7 @@ impl<'a> Census<'a> {
             branch,
             session.as_deref(),
         );
+        let _about = crate::usage::about(&self.resolution.key, Some(branch));
         if ask.host.is_none() {
             return (heard, Ok(Some(KeepReason::OpenChangeRequest)));
         }

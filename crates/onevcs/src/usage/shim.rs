@@ -1,0 +1,177 @@
+//! The `gh` that stands in front of the real one so that its requests are recorded.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use crate::error::{self, Error, Result};
+use crate::home;
+
+/// Every shim says this in its first lines, and nothing without it is one.
+const MARK: &str = "onevcs usage shim: 'onevcs usage shim remove' deletes this file";
+/// No shim is longer. The real `gh` is tens of megabytes, and is not read to find out.
+const LONGEST: u64 = 16 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Script {
+    /// `gh`, for a POSIX shell. Git for Windows runs one too.
+    Posix,
+    /// `gh.cmd`, for everything else on Windows.
+    Batch,
+}
+
+const SCRIPTS: &[Script] = if cfg!(windows) {
+    &[Script::Posix, Script::Batch]
+} else {
+    &[Script::Posix]
+};
+
+impl Script {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Posix => "gh",
+            Self::Batch => "gh.cmd",
+        }
+    }
+
+    fn running(self, onevcs: &str) -> String {
+        match self {
+            Self::Posix => {
+                let path = onevcs.replace('\'', r"'\''");
+                // The shell Git for Windows runs reads a backslash as its own.
+                let path = if cfg!(windows) {
+                    path.replace('\\', "/")
+                } else {
+                    path
+                };
+                format!("#!/bin/sh\n# {MARK}\nexec '{path}' gh \"$@\"\n")
+            }
+            Self::Batch => {
+                let path = onevcs.replace('%', "%%");
+                format!("@echo off\r\nrem {MARK}\r\n\"{path}\" gh %*\r\n")
+            }
+        }
+    }
+}
+
+/// Whether the file at `path` is one [`install`] wrote.
+pub(super) fn is_shim(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() <= LONGEST)
+        && std::fs::read(path)
+            .is_ok_and(|text| text.windows(MARK.len()).any(|at| at == MARK.as_bytes()))
+}
+
+/// Whether anything is at `path`, a link to nothing included.
+fn is_there(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+fn not_ours(path: &Path, refused: &str) -> Error {
+    error::invalid(format!(
+        "{} is a gh that 'onevcs usage shim install' did not write, so it was not {refused}; \
+         name another directory with --dir",
+        path.display()
+    ))
+}
+
+/// Writes the shim into `directory`, making it where it is not there, and answers the files
+/// written. One already there is written again; anything else by either name is refused before
+/// a file is touched.
+pub(super) fn install(directory: &Path) -> Result<Vec<PathBuf>> {
+    let onevcs = std::env::current_exe().map_err(|cause| {
+        error::invalid(format!(
+            "cannot tell where this onevcs is installed: {cause}"
+        ))
+    })?;
+    let onevcs = onevcs.to_str().ok_or_else(|| {
+        error::invalid(format!(
+            "this onevcs is installed at {}, which is not UTF-8, so no script can name it",
+            onevcs.display()
+        ))
+    })?;
+    let files: Vec<(PathBuf, Script)> = SCRIPTS
+        .iter()
+        .map(|script| (directory.join(script.name()), *script))
+        .collect();
+    if let Some((path, _)) = files
+        .iter()
+        .find(|(path, _)| is_there(path) && !is_shim(path))
+    {
+        return Err(not_ours(path, "replaced"));
+    }
+    home::ensure_dir(directory)?;
+    for (path, script) in &files {
+        put(directory, path, &script.running(onevcs))?;
+    }
+    Ok(files.into_iter().map(|(path, _)| path).collect())
+}
+
+/// Puts an executable file of `text` at `path` in one step, so that no `gh` started meanwhile
+/// runs part of one.
+fn put(directory: &Path, path: &Path, text: &str) -> Result<()> {
+    use std::io::Write as _;
+
+    let mut file = tempfile::Builder::new()
+        .prefix(".gh-")
+        .tempfile_in(directory)
+        .map_err(error::at("write into", directory))?;
+    file.write_all(text.as_bytes())
+        .map_err(error::at("write", path))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        file.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o755))
+            .map_err(error::at("make executable", path))?;
+    }
+    file.persist(path)
+        .map(drop)
+        .map_err(|failed| error::at("write", path)(failed.error))
+}
+
+/// Deletes the shim from `directory` and answers the files deleted: none where there was
+/// none. A `gh` that is not one is left, and refused where it is all there is.
+pub(super) fn remove(directory: &Path) -> Result<Vec<PathBuf>> {
+    let there: Vec<PathBuf> = SCRIPTS
+        .iter()
+        .map(|script| directory.join(script.name()))
+        .filter(|path| is_there(path))
+        .collect();
+    let (ours, others): (Vec<PathBuf>, Vec<PathBuf>) =
+        there.into_iter().partition(|path| is_shim(path));
+    if let (true, Some(other)) = (ours.is_empty(), others.first()) {
+        return Err(not_ours(other, "removed"));
+    }
+    for path in &ours {
+        std::fs::remove_file(path).map_err(error::at("delete", path))?;
+    }
+    Ok(ours)
+}
+
+/// The first `gh` on `PATH` that is no shim.
+pub(super) fn real_gh() -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["gh.exe", "gh.cmd", "gh.bat"]
+    } else {
+        &["gh"]
+    };
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .flat_map(|directory| {
+            names
+                .iter()
+                .map(move |name| directory.join(OsStr::new(name)))
+        })
+        .find(|candidate| is_runnable(candidate) && !is_shim(candidate))
+}
+
+#[cfg(unix)]
+fn is_runnable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::metadata(path)
+        .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_runnable(path: &Path) -> bool {
+    path.is_file()
+}

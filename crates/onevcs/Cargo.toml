@@ -60,6 +60,8 @@ icu_normalizer = { workspace = true }
 icu_properties = { workspace = true }
 minijinja = { workspace = true }
 onemessagebus = { workspace = true }
+# The record every `gh` request is written as. Published before this crate, as the report is.
+onevcs-usage = { path = "../onevcs-usage", version = "0.1.0" }
 # `onevcs usage report`. The version is what the registry resolves; it is published first.
 onevcs-usage-report = { path = "../onevcs-usage-report", version = "0.1.0" }
 privateterms = { workspace = true }
@@ -156,8 +158,6 @@ sha2 = { workspace = true }
 # to each other. A dev-dependency cycle, which Cargo allows and `cargo publish`
 # strips: nothing in the packaged crate depends on it.
 onevcs-testing = { path = "../onevcs-testing" }
-# The usage-report journeys write their stores through the real `record()`.
-onevcs-usage = { path = "../onevcs-usage" }
 # The release workflow, parsed as the YAML Actions reads rather than grepped, so
 # the paths a release archive names are the ones the suite checks exist.
 serde-saphyr = { workspace = true }
@@ -210,6 +210,11 @@ path = "tests/recovery-workload/main.rs"
 [[test]]
 name = "pool-workload"
 path = "tests/pool-workload/main.rs"
+
+# What recording costs each `gh` call, in a project of its own beside the budgets over it.
+[[test]]
+name = "usage-workload"
+path = "tests/usage-workload/main.rs"
 
 # Optimized in-process export telemetry; owned by its isolated workload project.
 [[test]]

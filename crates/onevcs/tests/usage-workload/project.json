@@ -1,0 +1,66 @@
+{
+  "name": "onevcs-usage-workload",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:usage-workload",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "recordingSource": [
+      "{projectRoot}/project.json",
+      "{projectRoot}/**/*.rs",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The pass-through never runs this file, but the approved budget has every edit of onevcs's own `gh` spawn site make its telemetry again, so that a figure is never replayed over a changed capture path; `the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for_a_threshold_or_another_command` holds that.
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _usage-workload-test",
+      "inputs": [
+        "recordingSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/usage-workload.json"
+      ]
+    },
+    "budgets": {
+      "command": "just _usage-workload-budgets",
+      "dependsOn": [
+        "test",
+        {
+          "target": "test",
+          "projects": [
+            "onevcs-usage-ci-fetch"
+          ]
+        }
+      ],
+      "inputs": [
+        "recordingSource",
+        "{projectRoot}/budgets.yaml",
+        "{projectRoot}/usage-budget.mjs",
+        {
+          "dependentTasksOutputFiles": "target/budget-records/**/*",
+          "transitive": false
+        }
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test",
+        "budgets"
+      ]
+    }
+  }
+}

@@ -187,6 +187,7 @@ pub fn change_standings(
     providers: &Providers<'_>,
     request: &ChangeStandingsRequest,
 ) -> Result<ChangeStandings> {
+    let _running = crate::usage::running("change standings");
     let repository = Repository::of(providers, &request.repo)?;
     let root = branch_name(&request.root, "the root")?;
     let ids = repository.ids(request.changes.iter())?;
@@ -299,6 +300,7 @@ pub fn follow_checks(
     providers: &Providers<'_>,
     request: &FollowChecksRequest,
 ) -> Result<FollowedChecks> {
+    let _running = crate::usage::running("change follow-checks");
     let repository = Repository::of(providers, &request.repo)?;
     branch_name(&request.root, "the root")?;
     let asked = request
@@ -571,6 +573,7 @@ pub fn review_standings(
     providers: &Providers<'_>,
     request: &ReviewStandingsRequest,
 ) -> Result<ReviewStandings> {
+    let _running = crate::usage::running("change standings");
     let repository = Repository::of(providers, &request.repo)?;
     let root = branch_name(&request.root, "the root")?;
     let ids = repository.ids(request.changes.iter().map(|target| &target.change))?;
@@ -661,6 +664,7 @@ pub enum RetargetOutcome {
 /// draft state never changes, and a write the host answered with it changed is an
 /// error. Records one `change-retargeted` event.
 pub fn retarget_change(providers: &Providers<'_>, request: &RetargetRequest) -> Result<Retargeted> {
+    let _running = crate::usage::running("change retarget");
     let repository = Repository::of(providers, &request.repo)?;
     let base = branch_name(&request.base, "the base")?;
     let id = repository.id(&request.change)?;
@@ -840,6 +844,7 @@ pub struct Reopened {
 /// before it is pushed. Records one `change-reopened` event, which is what
 /// [`retarget_change`]'s `remove_restored_base` is later held to.
 pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Result<Reopened> {
+    let _running = crate::usage::running("change reopen");
     let repository = Repository::of(providers, &request.repo)?;
     let id = repository.id(&request.change)?;
     let at = git::ObjectId::parse(&request.restore_base_at.0).ok_or_else(|| {
@@ -1013,6 +1018,7 @@ pub enum BranchRemoval {
 /// branch an open session holds, and a head branch that deletion would keep for any
 /// reason but its work being unmerged — all decided before the first write.
 pub fn close_change(providers: &Providers<'_>, request: &CloseRequest) -> Result<Closed> {
+    let _running = crate::usage::running("change close");
     let repository = Repository::of(providers, &request.repo)?;
     let id = repository.id(&request.change)?;
     if request.reason.trim().is_empty() {
@@ -1195,6 +1201,8 @@ struct Repository {
     /// branches and pushes a restored base.
     publication: PathBuf,
     registry: crate::registry::Registry,
+    /// What the requests made while this is held are recorded as being about.
+    _about: crate::usage::Saying,
 }
 
 impl Repository {
@@ -1203,6 +1211,7 @@ impl Repository {
         let resolution = store::resolve(&registry, repo)?;
         let slug = publish::change_host(&resolution.key)?;
         Ok(Self {
+            _about: crate::usage::about(&resolution.key, None),
             host: providers.hosting.for_repo(&slug)?,
             key: resolution.key,
             publication: resolution.publication,
@@ -1431,6 +1440,7 @@ pub(crate) fn record_attested(
         _ => None,
     };
     Repository {
+        _about: crate::usage::about(&resolution.key, Some(&standing.head_branch)),
         host,
         key: resolution.key.clone(),
         publication: resolution.publication.clone(),

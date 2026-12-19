@@ -19,6 +19,7 @@ use serde_json::Value;
 
 use crate::error::{self, Error, Result};
 use crate::rules::WaitSeconds;
+use crate::usage::Recorder;
 
 /// Names the program that stands in for `gh`.
 pub const PROGRAM_ENV: &str = "ONEVCS_GH";
@@ -115,9 +116,7 @@ pub(crate) fn attempt_or_fault(
     args: &[&str],
     env: &[(&str, &str)],
 ) -> std::result::Result<Answer, Fault> {
-    let output = start(args, env, Stdio::piped())?
-        .wait_with_output()
-        .map_err(Fault::after_start)?;
+    let output = run(args, env)?;
     Ok(Answer {
         code: output.status.code(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -126,7 +125,7 @@ pub(crate) fn attempt_or_fault(
 }
 
 /// The labels this implementation gives the calls it makes, declared here once because
-/// every `gh` process this crate starts goes through [`output_with_env`].
+/// every `gh` process this crate sends a request through is started by [`start`].
 const REST: &str = "rest";
 const GRAPHQL: &str = "graphql";
 const OTHER: &str = "other";
@@ -148,13 +147,39 @@ fn kind_of(args: &[&str]) -> &'static str {
     }
 }
 
-/// Binary-preserving transport for artifact archives, and the one place a `gh` process
-/// is started: a process that started is counted on the calling thread before its answer
-/// is read, so one that exits non-zero is counted and one that never started is not.
+/// Binary-preserving transport for artifact archives.
 pub(crate) fn output_with_env(args: &[&str], env: &[(&str, &str)]) -> Result<std::process::Output> {
-    start(args, env, Stdio::piped())
-        .and_then(|started| started.wait_with_output().map_err(Fault::after_start))
-        .map_err(Fault::into_error)
+    run(args, env).map_err(Fault::into_error)
+}
+
+/// Runs one `gh`, whose requests are recorded however it ends.
+///
+/// What it says on standard error is its own under this process's debug setting, and is
+/// answered without waiting for a process it left holding that pipe open.
+fn run(args: &[&str], env: &[(&str, &str)]) -> std::result::Result<std::process::Output, Fault> {
+    use std::io::Read as _;
+
+    let program = program();
+    let recording = Recorder::of(&program, env).and_then(|it| Some((it.follower()?, it)));
+    let recorder = recording.as_ref().map(|(_, recorder)| recorder);
+    let mut started = start(args, env, recorder, Stdio::piped())?;
+    let Some((follower, recorder)) = recording else {
+        return started.wait_with_output().map_err(Fault::after_start);
+    };
+    let following = started.stderr.take().map(|said| follower.follow(said));
+    let mut stdout = Vec::new();
+    let read = match started.stdout.take() {
+        Some(mut out) => out.read_to_end(&mut stdout),
+        None => Ok(0),
+    };
+    let ended = started.wait();
+    let stderr = following.map_or_else(Vec::new, |following| recorder.finish(following));
+    read.map_err(Fault::after_start)?;
+    Ok(std::process::Output {
+        status: ended.map_err(Fault::after_start)?,
+        stdout,
+        stderr,
+    })
 }
 
 /// Why running `gh` gave nothing to read.
@@ -181,7 +206,7 @@ impl Fault {
 
 /// The most [`output_within`] keeps of what `gh` says on standard error, where a refusal
 /// is a line or two.
-const SAID_LIMIT: u64 = 8 * 1024;
+const SAID_LIMIT: usize = 8 * 1024;
 
 /// [`output_with_env`] for an answer somebody else sized: `None` where its standard output
 /// runs past `limit` bytes, the process ended there rather than read to its end.
@@ -198,7 +223,9 @@ pub(crate) fn output_within(
     let unsaid = |cause| Fault::NotStarted(error::at("keep what is said by", &program())(cause));
     let mut said = tempfile::tempfile().map_err(unsaid)?;
     let saying = said.try_clone().map_err(unsaid)?;
-    let mut started = start(args, &[], saying.into())?;
+    let program = program();
+    let recorder = Recorder::of(&program, &[]);
+    let mut started = start(args, &[], recorder.as_ref(), saying.into())?;
     let mut stdout = Vec::new();
     let read = match started.stdout.take() {
         Some(out) => out.take(limit + 1).read_to_end(&mut stdout),
@@ -209,12 +236,15 @@ pub(crate) fn output_within(
         // One that has already exited is the same answer.
         let _ = started.kill();
     }
-    let status = started.wait().map_err(Fault::after_start)?;
-    read.map_err(Fault::after_start)?;
+    let ended = started.wait();
     let mut stderr = Vec::new();
-    said.rewind()
-        .and_then(|()| said.take(SAID_LIMIT).read_to_end(&mut stderr))
-        .map_err(Fault::after_start)?;
+    let kept = said.rewind().and_then(|()| said.read_to_end(&mut stderr));
+    if let Some(recorder) = recorder {
+        stderr = recorder.read(&stderr);
+    }
+    stderr.truncate(SAID_LIMIT);
+    let status = ended.map_err(Fault::after_start)?;
+    read.and(kept).map_err(Fault::after_start)?;
     Ok((!over).then_some(std::process::Output {
         status,
         stdout,
@@ -222,12 +252,20 @@ pub(crate) fn output_within(
     }))
 }
 
+/// The one place a `gh` process is started to send a request: one that started is counted on
+/// the calling thread before its answer is read, so one that exits non-zero is counted and
+/// one that never started is not.
 fn start(
     args: &[&str],
     env: &[(&str, &str)],
+    recorder: Option<&Recorder<'_>>,
     stderr: Stdio,
 ) -> std::result::Result<std::process::Child, Fault> {
-    let started = Command::new(program())
+    let mut command = Command::new(program());
+    if let Some(recorder) = recorder {
+        recorder.give(&mut command);
+    }
+    let started = command
         .args(args)
         .envs(env.iter().copied())
         .stdin(Stdio::null())

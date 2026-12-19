@@ -652,6 +652,139 @@ fn ci_fetch_reads_only_the_pages_and_artifacts_a_window_needs_and_each_once() {
     );
 }
 
+/// How many of `served` are listings, downloads and account lookups.
+fn by_purpose(served: &[String]) -> Value {
+    let downloads = served.iter().filter(|path| path.ends_with("/zip")).count();
+    let lookups = served.iter().filter(|path| *path == "user").count();
+    json!({
+        "artifact_lists": served.len() - downloads - lookups,
+        "artifact_downloads": downloads,
+        "account_lookups": lookups,
+    })
+}
+
+/// Keeps what two asks of one ended window sent for the `usage-report-ci-fetch-requests`
+/// budget, which `tests/usage-workload/` reads and judges.
+fn keep_telemetry(first: &[String], second: &[String]) {
+    let records =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/budget-records");
+    std::fs::create_dir_all(&records).expect("the budgets' records");
+    let sent = json!({"asks": [by_purpose(first), by_purpose(second)]});
+    std::fs::write(records.join("usage-ci-fetch.json"), format!("{sent}\n")).expect("a record");
+}
+
+#[test]
+fn ci_fetch_of_the_last_exhausted_window_is_recorded_as_the_report_s_own_and_sent_once() {
+    let desk = Desk::new();
+    let (mine, theirs) = (pat("mine"), token("jobs", "installation"));
+    desk.set("GH_TOKEN", &mine.value());
+    desk.names(mine, 1, "dana");
+    let reset = now() - 3 * HOUR;
+    let span = (reset - 3000, reset - 300);
+    desk.keep(&climbing(mine, 100, span, &core(5000, reset), |_, _| {}));
+
+    // The busiest hour sized for: thirty repositories, twenty jobs, and beside their
+    // artifacts ones that are gone, are somebody else's or hold another hour's calls.
+    let mut expected = vec!["user".to_owned()];
+    for at in 0..30_u64 {
+        let repository = format!("acme/r{at:02}");
+        desk.registers(&repository);
+        let id = |kind: u64| 10 * at + kind;
+        let held = |kind: u64, span: (i64, i64)| {
+            let ci = job(&repository, "build", &id(kind).to_string());
+            Artifact::of(
+                id(kind),
+                &ci,
+                calls(theirs, 5, span, |_, _| {}),
+                span.1 + 60,
+            )
+        };
+        let listing = page(&repository, 1);
+        let mut artifacts = vec![
+            held(1, (reset + 600, reset + HOUR)),
+            held(2, span).expired(),
+            Artifact::named(id(3), "screenshots", reset - 100),
+        ];
+        expected.push(listing);
+        if at < 20 {
+            artifacts.push(held(4, span));
+            expected.push(zip_of(&repository, id(4)));
+        }
+        desk.lists(&repository, &[artifacts]);
+    }
+    expected.sort();
+    desk.shows_its_requests();
+    desk.served();
+    let before = desk.records().len();
+
+    let asked = [
+        "--window",
+        "last-exhausted",
+        "--ci",
+        "registered",
+        "--by",
+        "ci",
+    ];
+    let first = desk.json(&asked);
+    let served = desk.served();
+    sent(&first, &served);
+    assert_eq!(
+        by_purpose(&served),
+        json!({
+            "artifact_lists": 30, "artifact_downloads": 20, "account_lookups": 1,
+        })
+    );
+    let mut asked_for = served.clone();
+    asked_for.sort();
+    assert_eq!(asked_for, expected);
+    let jobs = credential(window(&first), theirs);
+    assert_eq!(jobs["answered"]["calls"], 20 * 5);
+    assert_eq!(
+        figures(account(window(&first), "dana")),
+        exact(5000, 100, 4900)
+    );
+
+    // Each is one record of the report's own, and the storage a download ends at is none.
+    let records = desk.records();
+    let mut recorded: Vec<String> = records[before..]
+        .iter()
+        .map(|record| {
+            assert_eq!(record.tool, "onevcs");
+            assert_eq!(record.caller, "onevcs");
+            assert_eq!(record.labels["onevcs.verb"], "usage report");
+            let used = record.credential.as_ref().expect("a credential");
+            assert_eq!(used.fingerprint.as_str(), mine.fingerprint());
+            let path = record.route.trim_start_matches('/');
+            match &record.repository {
+                Some(repository) => path.replace("{owner}/{repo}", repository),
+                None => path.to_owned(),
+            }
+        })
+        .collect();
+    recorded.sort();
+    let mut routes: Vec<String> = served
+        .iter()
+        .map(|path| match path.split_once("/artifacts/") {
+            Some((before, _)) => format!("{before}/artifacts/{{n}}/zip"),
+            None => path.replace("=100", ""),
+        })
+        .collect();
+    routes.sort();
+    assert_eq!(recorded, routes);
+
+    // Asked again, and asked without `--ci`, GitHub is sent nothing and nothing is recorded.
+    let again = desk.json(&asked);
+    let served_again = desk.served();
+    assert_eq!(served_again, [""; 0]);
+    sent(&again, &served_again);
+    assert_eq!(window(&again), window(&first));
+    desk.json(&["--window", "last-exhausted"]);
+    assert_eq!(desk.served(), [""; 0]);
+    assert_eq!(desk.records().len(), records.len());
+    desk.holds_no_token();
+    keep_telemetry(&served, &served_again);
+}
+
 #[test]
 fn ci_fetch_lists_a_live_window_each_time_and_downloads_a_job_once() {
     let desk = Desk::new();
@@ -1305,7 +1438,7 @@ fn ci_fetch_of_registered_repositories_asks_each_of_them_and_no_other() {
 }
 
 #[test]
-fn a_machine_that_recorded_nothing_answers_from_the_jobs_it_is_told_to_fetch() {
+fn ci_fetch_answers_a_machine_that_recorded_nothing_from_the_jobs_it_is_told_to_fetch() {
     let desk = Desk::new();
     desk.registers("acme/alpha");
     let theirs = pat("theirs");
@@ -1455,7 +1588,7 @@ fn ci_fetch_stops_at_sixty_requests_names_what_is_left_and_goes_on_next_time() {
 }
 
 #[test]
-fn a_person_is_told_what_the_request_ceiling_left_unread() {
+fn ci_fetch_tells_a_person_what_the_request_ceiling_left_unread() {
     let desk = Desk::new();
     let reset = now() - 4 * HOUR;
     let span = (reset - 3000, reset - 300);
@@ -1788,6 +1921,63 @@ fn ci_fetch_refuses_an_answer_or_an_archive_that_is_not_what_was_asked_for() {
 }
 
 #[test]
+fn ci_fetch_records_a_download_that_was_ended_for_its_size_or_refused_and_shows_no_debug_output() {
+    let desk = Desk::new();
+    let (mine, reset) = an_ended_window(&desk);
+    desk.set("GH_TOKEN", &mine.value());
+    desk.knows(mine, 1, "dana");
+    let span = (reset - 3000, reset - 300);
+    let named = |id: u64| {
+        let name = Artifact::job_name(&id.to_string(), "build", span);
+        Artifact::named(id, &name, reset - 200)
+    };
+    let large = vec![0; (64 << 20) + 1];
+    desk.lists("acme/alpha", &[vec![named(1).holding(&large), named(2)]]);
+    desk.refuses(&zip_of("acme/alpha", 2), 410, "", "Artifact has expired");
+    desk.shows_its_requests();
+    let before = desk.records().len();
+
+    let report = desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    sent(&report, &desk.served());
+    let undone = list(&report["sources"]["ci"]["not_downloaded"]);
+    let mut why: Vec<&str> = undone
+        .iter()
+        .map(|missed| missed["because"].as_str().expect("why"))
+        .collect();
+    why.sort_unstable();
+    assert_eq!(
+        why,
+        [
+            "the archive is over 67108864 bytes",
+            "the download was refused: gh: refused (HTTP 410)",
+        ]
+    );
+    let records = desk.records();
+    let mut made: Vec<(&str, Option<u16>, onevcs_usage::Outcome)> = records[before..]
+        .iter()
+        .map(|record| {
+            assert_eq!(record.labels["onevcs.verb"], "usage report");
+            (record.route.as_str(), record.status, record.outcome)
+        })
+        .collect();
+    made.sort_by_key(|(route, status, _)| (*route, *status));
+    let zip = "/repos/{owner}/{repo}/actions/artifacts/{n}/zip";
+    assert_eq!(
+        made,
+        [
+            (zip, Some(302), onevcs_usage::Outcome::Answered),
+            (zip, Some(410), onevcs_usage::Outcome::Refused),
+            (
+                "/repos/{owner}/{repo}/actions/artifacts?per_page",
+                Some(200),
+                onevcs_usage::Outcome::Answered
+            ),
+        ]
+    );
+    desk.holds_no_token();
+}
+
+#[test]
 fn a_lookup_nothing_came_of_is_counted_only_if_it_was_sent() {
     let desk = Desk::new();
     let mine = pat("mine");
@@ -1974,7 +2164,7 @@ fn ci_fetch_stops_downloading_at_a_rate_limit_and_takes_an_artifact_with_no_stat
 }
 
 #[test]
-fn an_artifact_with_no_stated_end_is_taken_to_last_ninety_days_from_its_creation() {
+fn ci_fetch_takes_an_artifact_with_no_stated_end_to_last_ninety_days_from_its_creation() {
     const NINETY_DAYS: i64 = 90 * 24 * HOUR;
     let desk = Desk::new();
     let mine = pat("mine");
@@ -2322,7 +2512,7 @@ fn a_lookup_the_store_cannot_write_down_is_never_sent_and_one_already_sent_is_no
 }
 
 #[test]
-fn a_ci_download_that_could_not_start_is_named_uncounted_and_made_by_the_next_report() {
+fn ci_fetch_names_a_download_that_could_not_start_uncounted_and_makes_it_in_the_next_report() {
     let desk = Desk::new();
     let mine = pat("mine");
     let reset = now() - 5 * HOUR;
@@ -2684,7 +2874,7 @@ fn a_token_whose_only_reading_came_with_a_call_of_the_window_before_is_still_lis
 }
 
 #[test]
-fn two_reports_at_once_download_an_artifact_once_between_them_and_both_read_it() {
+fn ci_fetch_of_two_reports_at_once_downloads_an_artifact_once_and_both_read_it() {
     let desk = Desk::new();
     let (mine, reset) = an_ended_window(&desk);
     let held = five_calls(mine, reset, 7);
@@ -2718,7 +2908,7 @@ fn two_reports_at_once_download_an_artifact_once_between_them_and_both_read_it()
 }
 
 #[test]
-fn a_downloaded_artifact_that_cannot_be_kept_is_named_and_fetched_by_the_next_report() {
+fn ci_fetch_names_an_artifact_that_cannot_be_kept_and_the_next_report_fetches_it() {
     // Where `onevcs` may write nothing to a file, whatever else it may do.
     const NO_FILE_GROWS: [&str; 4] = [
         "sh",
@@ -2947,7 +3137,8 @@ fn only_because(missed: &Value) -> &str {
 }
 
 #[test]
-fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_it_started_is() {
+fn ci_fetch_sends_no_download_with_nowhere_to_keep_what_gh_says_and_counts_one_lost_after_it_started(
+) {
     let desk = Desk::new();
     let (mine, reset) = an_ended_window(&desk);
     let held = five_calls(mine, reset, 7);
@@ -3009,7 +3200,7 @@ fn a_download_with_nowhere_to_keep_what_gh_says_is_not_sent_and_one_lost_after_i
 }
 
 #[test]
-fn a_kept_listing_answers_where_its_turn_cannot_be_taken_or_github_not_asked_again() {
+fn ci_fetch_answers_from_a_kept_listing_where_its_turn_cannot_be_taken_or_github_not_asked_again() {
     let desk = Desk::new();
     let (mine, reset) = an_ended_window(&desk);
     let unread = Artifact::named(
@@ -3408,7 +3599,7 @@ fn a_range_of_times_is_the_range_of_their_epoch_seconds() {
 }
 
 #[test]
-fn damaged_records_of_a_fetched_archive_are_counted_beside_the_ones_that_read() {
+fn ci_fetch_counts_damaged_records_of_an_archive_beside_the_ones_that_read() {
     let desk = Desk::new();
     let mine = pat("mine");
     let reset = (now() - 5 * HOUR) / HOUR * HOUR;

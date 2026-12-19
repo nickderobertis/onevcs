@@ -16,15 +16,16 @@ use crate::cli::{
     BoundarySchemaArgs, BoundaryTermsArgs, ChangeCloseArgs, ChangeCommand, ChangeCommentsArgs,
     ChangeDescribeArgs, ChangeFollowChecksArgs, ChangeReadyArgs, ChangeReopenArgs, ChangeReplyArgs,
     ChangeRetargetArgs, ChangeShowArgs, ChangeStandingsArgs, Command, EventsArgs, ExportArgs,
-    HostChangeChecksArgs, HostCommand, HostCommitRunsArgs, HostReleaseChangesArgs, HostRunJobsArgs,
-    HostSchemaArgs, ImportArgs, IntegrateArgs, PoolCommand, PoolMaintainArgs, PoolPruneArgs,
-    PoolStatusArgs, PreserveArgs, PublishArgs, PublishBranchArgs, ReclaimArgs, RecoverArgs,
-    RecoverableArgs, RegisterArgs, ReleaseAcknowledgeArgs, ReleaseCheckAdoptionArgs,
+    GhArgs, HostChangeChecksArgs, HostCommand, HostCommitRunsArgs, HostReleaseChangesArgs,
+    HostRunJobsArgs, HostSchemaArgs, ImportArgs, IntegrateArgs, PoolCommand, PoolMaintainArgs,
+    PoolPruneArgs, PoolStatusArgs, PreserveArgs, PublishArgs, PublishBranchArgs, ReclaimArgs,
+    RecoverArgs, RecoverableArgs, RegisterArgs, ReleaseAcknowledgeArgs, ReleaseCheckAdoptionArgs,
     ReleaseCommand, ReleaseDeclarationArgs, ReleaseDiscoverArgs, ReleaseHoldupArgs,
     ReleaseLatestArgs, ReleaseStatusArgs, ReleaseTargetsArgs, ReposArgs, ResolveArgs, RetireArgs,
     RetireFinishedArgs, RulesApplyArgs, RulesCheckArgs, RulesCommand, SessionCommand,
-    SessionHoldersArgs, SessionOpenArgs, SessionTokenArgs, StackBaseArgs, StandingCommentCommand,
-    StatusArgs, SupersedeArgs, SweepArgs, SweepFormat, SyncArgs, UsageCommand, UsageReportArgs,
+    SessionHoldersArgs, SessionOpenArgs, SessionTokenArgs, ShimArgs, ShimCommand, StackBaseArgs,
+    StandingCommentCommand, StatusArgs, SupersedeArgs, SweepArgs, SweepFormat, SyncArgs,
+    UsageCommand, UsageReportArgs,
 };
 use crate::declaration::{RegistryId, RepositoryPath};
 use crate::error::{self, Error, Result};
@@ -62,6 +63,7 @@ pub const POOL_EXHAUSTED_EXIT: u8 = 4;
 
 /// Run one parsed command, returning its exit code.
 pub fn run(command: &Command, providers: &Providers<'_>) -> u8 {
+    let _running = crate::usage::running(command.verb());
     match dispatch(command, providers) {
         Ok(code) => code,
         Err(error) => {
@@ -81,8 +83,11 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
     // A misconfigured bound is refused here rather than wherever it first happens
     // to be read: silently reverting to unbounded is the failure both of them exist
     // to prevent, and a command that got halfway first has already done work.
-    git::check_bounds()?;
-    lock::timeout_seconds()?;
+    // `onevcs gh` reads neither, and what it stands in for must not start to fail over them.
+    if !matches!(command, Command::Gh(_)) {
+        git::check_bounds()?;
+        lock::timeout_seconds()?;
+    }
     match command {
         Command::Register(args) => register(args),
         Command::Repos(args) => repos(args, providers),
@@ -168,8 +173,13 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             HostCommand::Artifact(args) => host_artifact(args),
             HostCommand::Schema(args) => host_schema(args),
         },
+        Command::Gh(args) => gh_pass_through(args),
         Command::Usage { command } => match command {
             UsageCommand::Report(args) => usage_report(args),
+            UsageCommand::Shim { command } => match command {
+                ShimCommand::Install(args) => usage_shim_install(args),
+                ShimCommand::Remove(args) => usage_shim_remove(args),
+            },
         },
     }
 }
@@ -3272,6 +3282,47 @@ fn usage_report(args: &UsageReportArgs) -> Result<u8> {
                 "cannot write the usage report to standard output: {e}"
             ))
         })?;
+    Ok(0)
+}
+
+/// The exit code a shell answers a command it cannot find with, which is what whoever
+/// asked for `gh` was told before anything stood in front of it.
+// llmlint: ignore[cli_output_contract] the amendment in docs/contract.md fixes this code.
+const GH_NOT_RUN_EXIT: u8 = 127;
+
+fn gh_pass_through(args: &GhArgs) -> Result<u8> {
+    let ended = match crate::usage::pass_through(&args.arguments) {
+        Ok(ended) => ended,
+        Err(error) => {
+            eprintln!("onevcs: {error}");
+            return Ok(GH_NOT_RUN_EXIT);
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(signal) = ended.signal() {
+            crate::usage::end_by(signal);
+        }
+    }
+    let code = ended.code().unwrap_or(i32::from(u8::MAX));
+    Ok(u8::try_from(code).unwrap_or_else(|_| {
+        // Windows has wider ones, which a command of this program's own never answers.
+        std::process::exit(code)
+    }))
+}
+
+fn usage_shim_install(args: &ShimArgs) -> Result<u8> {
+    for file in crate::usage::install_shim(&args.dir)? {
+        println!("{}", file.display());
+    }
+    Ok(0)
+}
+
+fn usage_shim_remove(args: &ShimArgs) -> Result<u8> {
+    for file in crate::usage::remove_shim(&args.dir)? {
+        println!("{}", file.display());
+    }
     Ok(0)
 }
 

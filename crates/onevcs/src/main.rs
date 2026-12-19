@@ -9,8 +9,22 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use onevcs::cli::Cli;
+use onevcs::cli::{Cli, Command, GhArgs};
 
 fn main() -> ExitCode {
-    ExitCode::from(onevcs::run(&Cli::parse()))
+    ExitCode::from(onevcs::run(&parsed()))
+}
+
+/// The command line, read by clap but for what follows `gh`: those arguments are the GitHub
+/// CLI's, and clap takes a leading `--` among them for its own.
+fn parsed() -> Cli {
+    let mut arguments = std::env::args_os().skip(1);
+    if arguments.next().is_some_and(|command| command == "gh") {
+        return Cli {
+            command: Command::Gh(GhArgs {
+                arguments: arguments.collect(),
+            }),
+        };
+    }
+    Cli::parse()
 }

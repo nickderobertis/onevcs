@@ -357,6 +357,17 @@ each once, and names what it did not read; run it again to read on. A CI job is 
 only while GitHub keeps its artifact. `onevcs usage report --help` gives every window,
 grouping and limit.
 
+Every request of a `gh` that `onevcs` starts is recorded. To record everybody else's, put a
+`gh` in front of the real one, in a directory that comes before it on `PATH`:
+
+```
+onevcs usage shim install --dir ~/.local/share/onevcs/shim
+onevcs usage shim remove --dir ~/.local/share/onevcs/shim
+```
+
+It hands each call to the real `gh` untouched and sends GitHub nothing of its own.
+`ONEVCS_USAGE_DISABLE=1` on a call, or the real `gh`'s own path, goes past it.
+
 ## Install
 
 ```console
@@ -380,7 +391,7 @@ onevcs --help
 verification that failed, a request that was invalid, and a base that moved under
 it.
 
-![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, stack-base, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
+![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, stack-base, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host, gh and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
 
 > Every picture in this README is a real capture of this CLI: the release binary
 > driven against a scratch host of real origins, clones and hooks, with no network

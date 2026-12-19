@@ -1,0 +1,1319 @@
+* Request at {at}
+* Request to https://api.github.com/graphql
+> POST /graphql HTTP/1.1
+> Host: api.github.com
+> Accept: application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview
+> Authorization: token ████████████████████
+> Content-Length: 286
+> Content-Type: application/json; charset=utf-8
+> Graphql-Features: merge_queue
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.96.0
+> X-Github-Api-Version: 2022-11-28
+
+GraphQL query:
+query PullRequestByNumber($owner: String!, $repo: String!, $pr_number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $pr_number) {number,headRefName,id}
+    }
+  }
+GraphQL variables: {"owner":"acme","pr_number":807,"repo":"alpha"}
+
+< HTTP/2.0 200 OK
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+< Content-Security-Policy: default-src 'none'
+< Content-Type: application/json; charset=utf-8
+< Date: {date}
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Accepted-Oauth-Scopes: repo
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Edge-Region: iad
+< X-Github-Media-Type: github.v4; param=merge-info-preview.nebula-preview; format=json
+< X-Github-Request-Id: A288:3720CB:CA6F4A:241E904:6B2687ED
+< X-Oauth-Scopes: gist, read:org, repo, workflow
+< X-Ratelimit-Limit: 5000
+< X-Ratelimit-Remaining: 4808
+< X-Ratelimit-Reset: {reset}
+< X-Ratelimit-Resource: graphql
+< X-Ratelimit-Used: 192
+< X-Xss-Protection: 0
+
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 807,
+        "headRefName": "nick/785/onevcs-usage-report",
+        "id": "PR_kwDOTx3GGM8AAAABYJRmLg"
+      }
+    }
+  }
+}
+
+* Request took 231.442557ms
+* Request at {at}
+* Request to https://api.github.com/graphql
+> POST /graphql HTTP/1.1
+> Host: api.github.com
+> Accept: application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview
+> Authorization: token ████████████████████
+> Content-Length: 121
+> Content-Type: application/json
+> Graphql-Features: merge_queue
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.96.0
+> X-Gh-Cache-Ttl: 24h0m0s
+> X-Github-Api-Version: 2022-11-28
+
+* Request at {at}
+* Request to https://api.github.com/graphql
+> POST /graphql HTTP/1.1
+{
+  "query": "query PullRequest_fields2{WorkflowRun: __type(name: \"WorkflowRun\"){fields(includeDeprecated: true){name}}}"
+}
+
+> Host: api.github.com
+> Accept: application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview
+> Authorization: token ████████████████████
+> Content-Length: 248
+> Content-Type: application/json
+> Graphql-Features: merge_queue
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.96.0
+> X-Gh-Cache-Ttl: 24h0m0s
+> X-Github-Api-Version: 2022-11-28
+
+{
+  "query": "query PullRequest_fields{PullRequest: __type(name: \"PullRequest\"){fields(includeDeprecated: true){name}},StatusCheckRollupContextConnection: __type(name: \"StatusCheckRollupContextConnection\"){fields(includeDeprecated: true){name}}}"
+}
+
+< HTTP/2.0 200 OK
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+< Content-Security-Policy: default-src 'none'
+< Content-Type: application/json; charset=utf-8
+< Date: {date-of-cache}
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Accepted-Oauth-Scopes: repo
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Edge-Region: iad
+< X-Github-Media-Type: github.v4; param=merge-info-preview.nebula-preview; format=json
+< X-Github-Request-Id: 8CBA:23E6F3:1694376:4104BC3:6B255DE2
+< X-Oauth-Scopes: gist, read:org, repo, workflow
+< X-Ratelimit-Limit: 5000
+< X-Ratelimit-Remaining: 4996
+< X-Ratelimit-Reset: {reset-of-cache}
+< X-Ratelimit-Resource: graphql
+< HTTP/2.0 200 OK
+< X-Ratelimit-Used: 4
+< X-Xss-Protection: 0
+
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+< Content-Security-Policy: default-src 'none'
+< Content-Type: application/json; charset=utf-8
+< Date: {date-of-cache}
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Accepted-Oauth-Scopes: repo
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Edge-Region: iad
+< X-Github-Media-Type: github.v4; param=merge-info-preview.nebula-preview; format=json
+< X-Github-Request-Id: 8CBA:23E6F3:1694375:4104BC2:6B255DE2
+< X-Oauth-Scopes: gist, read:org, repo, workflow
+< X-Ratelimit-Limit: 5000
+< X-Ratelimit-Remaining: 4887
+< X-Ratelimit-Reset: {reset-of-cache}
+< X-Ratelimit-Resource: graphql
+< X-Ratelimit-Used: 113
+< X-Xss-Protection: 0
+
+{
+  "data": {
+    "WorkflowRun": {
+      "fields": [
+        {
+          "name": "checkSuite"
+        },
+        {
+          "name": "createdAt"
+        },
+        {
+          "name": "databaseId"
+        },
+        {
+          "name": "deploymentReviews"
+        },
+        {
+          "name": "displayTitle"
+        },
+        {
+          "name": "event"
+        },
+        {
+          "name": "file"
+        },
+        {
+          "name": "id"
+        },
+        {
+          "name": "pendingDeploymentRequests"
+        },
+        {
+          "name": "resourcePath"
+        },
+        {
+          "name": "runAttempt"
+        },
+        {
+          "name": "runNumber"
+        },
+        {
+          "name": "updatedAt"
+        },
+        {
+          "name": "url"
+        },
+        {
+          "name": "workflow"
+        }
+      ]
+    }
+  }
+}
+
+* Request took 394.763µs
+{
+  "data": {
+    "PullRequest": {
+      "fields": [
+        {
+          "name": "activeLockReason"
+        },
+        {
+          "name": "additions"
+        },
+        {
+          "name": "agentMerge"
+        },
+        {
+          "name": "assignedActors"
+        },
+        {
+          "name": "assignees"
+        },
+        {
+          "name": "author"
+        },
+        {
+          "name": "authorAssociation"
+        },
+        {
+          "name": "autoMergeRequest"
+        },
+        {
+          "name": "baseRef"
+        },
+        {
+          "name": "baseRefName"
+        },
+        {
+          "name": "baseRefOid"
+        },
+        {
+          "name": "baseRepository"
+        },
+        {
+          "name": "body"
+        },
+        {
+          "name": "bodyHTML"
+        },
+        {
+          "name": "bodyText"
+        },
+        {
+          "name": "canBeRebased"
+        },
+        {
+          "name": "changedFiles"
+        },
+        {
+          "name": "checksResourcePath"
+        },
+        {
+          "name": "checksUrl"
+        },
+        {
+          "name": "closed"
+        },
+        {
+          "name": "closedAt"
+        },
+        {
+          "name": "closingIssuesReferences"
+        },
+        {
+          "name": "comments"
+        },
+        {
+          "name": "commits"
+        },
+        {
+          "name": "createdAt"
+        },
+        {
+          "name": "createdViaEmail"
+        },
+        {
+          "name": "databaseId"
+        },
+        {
+          "name": "deletions"
+        },
+        {
+          "name": "editor"
+        },
+        {
+          "name": "files"
+        },
+        {
+          "name": "fullDatabaseId"
+        },
+        {
+          "name": "headRef"
+        },
+        {
+          "name": "headRefName"
+        },
+        {
+          "name": "headRefOid"
+        },
+        {
+          "name": "headRepository"
+        },
+        {
+          "name": "headRepositoryOwner"
+        },
+        {
+          "name": "hovercard"
+        },
+        {
+          "name": "id"
+        },
+        {
+          "name": "includesCreatedEdit"
+        },
+        {
+          "name": "isArchived"
+        },
+        {
+          "name": "isCrossRepository"
+        },
+        {
+          "name": "isDraft"
+        },
+        {
+          "name": "isInMergeQueue"
+        },
+        {
+          "name": "isMergeQueueEnabled"
+        },
+        {
+          "name": "isReadByViewer"
+        },
+        {
+          "name": "labels"
+        },
+        {
+          "name": "lastEditedAt"
+        },
+        {
+          "name": "latestOpinionatedReviews"
+        },
+        {
+          "name": "latestReviews"
+        },
+        {
+          "name": "locked"
+        },
+        {
+          "name": "maintainerCanModify"
+        },
+        {
+          "name": "mergeCommit"
+        },
+        {
+          "name": "mergeQueue"
+        },
+        {
+          "name": "mergeQueueEntry"
+        },
+        {
+          "name": "mergeStateStatus"
+        },
+        {
+          "name": "mergeable"
+        },
+        {
+          "name": "merged"
+        },
+        {
+          "name": "mergedAt"
+        },
+        {
+          "name": "mergedBy"
+        },
+        {
+          "name": "milestone"
+        },
+        {
+          "name": "number"
+        },
+        {
+          "name": "participants"
+        },
+        {
+          "name": "permalink"
+        },
+        {
+          "name": "planningStatus"
+        },
+        {
+          "name": "potentialMergeCommit"
+        },
+        {
+          "name": "projectCards"
+        },
+        {
+          "name": "projectItems"
+        },
+        {
+          "name": "projectV2"
+        },
+        {
+          "name": "projectsV2"
+        },
+        {
+          "name": "publishedAt"
+        },
+        {
+          "name": "reactionGroups"
+        },
+        {
+          "name": "reactions"
+        },
+        {
+          "name": "repository"
+        },
+        {
+          "name": "resourcePath"
+        },
+        {
+          "name": "revertResourcePath"
+        },
+        {
+          "name": "revertUrl"
+        },
+        {
+          "name": "reviewDecision"
+        },
+        {
+          "name": "reviewRequests"
+        },
+        {
+          "name": "reviewThreads"
+        },
+        {
+          "name": "reviews"
+        },
+        {
+          "name": "stack"
+        },
+        {
+          "name": "stackEntry"
+        },
+        {
+          "name": "state"
+        },
+        {
+          "name": "statusCheckRollup"
+        },
+        {
+          "name": "suggestedActors"
+        },
+        {
+          "name": "suggestedReviewerActors"
+        },
+        {
+          "name": "suggestedReviewers"
+        },
+        {
+          "name": "timeline"
+        },
+        {
+          "name": "timelineItems"
+        },
+        {
+          "name": "title"
+        },
+        {
+          "name": "titleHTML"
+        },
+        {
+          "name": "totalCommentsCount"
+        },
+        {
+          "name": "updatedAt"
+        },
+        {
+          "name": "url"
+        },
+        {
+          "name": "userContentEdits"
+        },
+        {
+          "name": "viewerCanAddAndRemoveFromMergeQueue"
+        },
+        {
+          "name": "viewerCanApplySuggestion"
+        },
+        {
+          "name": "viewerCanAssign"
+        },
+        {
+          "name": "viewerCanClose"
+        },
+        {
+          "name": "viewerCanDeleteHeadRef"
+        },
+        {
+          "name": "viewerCanDisableAgentMerge"
+        },
+        {
+          "name": "viewerCanDisableAutoMerge"
+        },
+        {
+          "name": "viewerCanEditFiles"
+        },
+        {
+          "name": "viewerCanEnableAgentMerge"
+        },
+        {
+          "name": "viewerCanEnableAutoMerge"
+        },
+        {
+          "name": "viewerCanLabel"
+        },
+        {
+          "name": "viewerCanMergeAsAdmin"
+        },
+        {
+          "name": "viewerCanReact"
+        },
+        {
+          "name": "viewerCanReopen"
+        },
+        {
+          "name": "viewerCanSeeAgentMerge"
+        },
+        {
+          "name": "viewerCanSetPlanningStatus"
+        },
+        {
+          "name": "viewerCanSubscribe"
+        },
+        {
+          "name": "viewerCanUpdate"
+        },
+        {
+          "name": "viewerCanUpdateBranch"
+        },
+        {
+          "name": "viewerCannotUpdateReasons"
+        },
+        {
+          "name": "viewerDidAuthor"
+        },
+        {
+          "name": "viewerLatestReview"
+        },
+        {
+          "name": "viewerLatestReviewRequest"
+        },
+        {
+          "name": "viewerMergeBodyText"
+        },
+        {
+          "name": "viewerMergeHeadlineText"
+        },
+        {
+          "name": "viewerSubscription"
+        }
+      ]
+    },
+    "StatusCheckRollupContextConnection": {
+      "fields": [
+        {
+          "name": "checkRunCount"
+        },
+        {
+          "name": "checkRunCountsByState"
+        },
+        {
+          "name": "edges"
+        },
+        {
+          "name": "nodes"
+        },
+        {
+          "name": "pageInfo"
+        },
+        {
+          "name": "statusContextCount"
+        },
+        {
+          "name": "statusContextCountsByState"
+        },
+        {
+          "name": "totalCount"
+        }
+      ]
+    }
+  }
+}
+
+* Request took 770.397µs
+* Request at {at}
+* Request to https://api.github.com/graphql
+> POST /graphql HTTP/1.1
+> Host: api.github.com
+> Accept: application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview
+> Authorization: token ████████████████████
+> Content-Length: 615
+> Content-Type: application/json; charset=utf-8
+> Graphql-Features: merge_queue
+> Time-Zone: Etc/UTC
+> User-Agent: GitHub CLI 2.96.0
+> X-Github-Api-Version: 2022-11-28
+
+GraphQL query:
+query PullRequestStatusChecks($id: ID!, $endCursor: String) {
+    node(id: $id) {
+      ...on PullRequest {
+        statusCheckRollup: commits(last: 1) {nodes {commit {statusCheckRollup {contexts(first:100,after:$endCursor) {nodes {__typename...on StatusContext {context,state,targetUrl,createdAt,description,isRequired(pullRequestId: $id)},...on CheckRun {name,checkSuite{workflowRun{event,workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl,isRequired(pullRequestId: $id)}},pageInfo{hasNextPage,endCursor}}}}}}
+      }
+    }
+  }
+GraphQL variables: {"id":"PR_kwDOTx3GGM8AAAABYJRmLg"}
+
+< HTTP/2.0 200 OK
+< Access-Control-Allow-Origin: *
+< Access-Control-Expose-Headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+< Content-Security-Policy: default-src 'none'
+< Content-Type: application/json; charset=utf-8
+< Date: {date}
+< Referrer-Policy: origin-when-cross-origin, strict-origin-when-cross-origin
+< Server: github.com
+< Strict-Transport-Security: max-age=31536000; includeSubdomains; preload
+< Vary: Accept-Encoding, Accept, X-Requested-With
+< X-Accepted-Oauth-Scopes: repo
+< X-Content-Type-Options: nosniff
+< X-Frame-Options: deny
+< X-Github-Edge-Region: iad
+< X-Github-Media-Type: github.v4; param=merge-info-preview.nebula-preview; format=json
+< X-Github-Request-Id: A288:3720CB:CA7021:241EB0E:6B2687ED
+< X-Oauth-Scopes: gist, read:org, repo, workflow
+< X-Ratelimit-Limit: 5000
+< X-Ratelimit-Remaining: 4953
+< X-Ratelimit-Reset: {reset}
+< X-Ratelimit-Resource: graphql
+< X-Ratelimit-Used: 47
+< X-Xss-Protection: 0
+
+{
+  "data": {
+    "node": {
+      "statusCheckRollup": {
+        "nodes": [
+          {
+            "commit": {
+              "statusCheckRollup": {
+                "contexts": {
+                  "nodes": [
+                    {
+                      "__typename": "CheckRun",
+                      "name": "changes",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:19Z",
+                      "completedAt": "2026-12-19T10:45:36Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753099245",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "affected",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Smoke"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:44:41Z",
+                      "completedAt": "2026-12-19T10:44:51Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782941/job/155752964465",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / pages-preflight",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:44:41Z",
+                      "completedAt": "2026-12-19T10:44:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155752965881",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / pages-preflight",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T13:28:38Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155799956505",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "suppressions",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "notignored"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:44:43Z",
+                      "completedAt": "2026-12-19T10:44:50Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782873/job/155752964430",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / arches",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T13:28:43Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800067118",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "gate",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:12Z",
+                      "completedAt": "2026-12-19T11:40:50Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753099327",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "smoke",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Smoke"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:09Z",
+                      "completedAt": "2026-12-19T10:47:55Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782941/job/155753032807",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / arches",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:01Z",
+                      "completedAt": "2026-12-19T10:45:10Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155753000903",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / cleanup-preview",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T10:44:44Z",
+                      "completedAt": "2026-12-19T10:44:44Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155753002993",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "release-pr",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:11Z",
+                      "completedAt": "2026-12-19T10:47:51Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753099064",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / cleanup-preview",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T13:28:49Z",
+                      "completedAt": "2026-12-19T13:28:53Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800065647",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "install-documented",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T10:45:05Z",
+                      "completedAt": "2026-12-19T10:45:05Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753100573",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / prune-history",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T10:44:44Z",
+                      "completedAt": "2026-12-19T10:44:44Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155753002476",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / prune-history",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T13:28:43Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800066654",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / capture",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T13:28:43Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800067580",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "pr-title",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:11Z",
+                      "completedAt": "2026-12-19T10:45:14Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753099309",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / capture (x86_64, shots/current, shots/verify, Visual docs)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:16Z",
+                      "completedAt": "2026-12-19T10:51:23Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155753123161",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / capture (arm64, shots/current, shots/verify, Visual docs)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:14Z",
+                      "completedAt": "2026-12-19T10:51:19Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155753123181",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / report",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T13:28:44Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800068211",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "llmlint",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:11Z",
+                      "completedAt": "2026-12-19T10:51:15Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753099271",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / report (x86_64, shots/current, shots/verify, Visual docs)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:51:31Z",
+                      "completedAt": "2026-12-19T10:51:47Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155754909307",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / report (arm64, shots/current, shots/verify, Visual docs)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:51:52Z",
+                      "completedAt": "2026-12-19T10:52:05Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155754909315",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / deploy-pages",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T13:28:44Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800068430",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "cross (windows-latest)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:38Z",
+                      "completedAt": "2026-12-19T11:09:08Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753259167",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / deploy-pages",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:52:11Z",
+                      "completedAt": "2026-12-19T10:52:20Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155755098696",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / aggregate-comment",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T10:52:05Z",
+                      "completedAt": "2026-12-19T10:52:05Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477783250/job/155755099749",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "visual-docs / aggregate-comment",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "Visual docs"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T13:28:44Z",
+                      "completedAt": "2026-12-19T13:28:43Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50493112385/job/155800069234",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "msrv",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:43Z",
+                      "completedAt": "2026-12-19T10:47:02Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753259080",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "deny",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T10:45:43Z",
+                      "completedAt": "2026-12-19T10:46:20Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753259075",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "sweep",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SKIPPED",
+                      "startedAt": "2026-12-19T10:45:37Z",
+                      "completedAt": "2026-12-19T10:45:36Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155753261138",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "macos-pr",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T11:40:53Z",
+                      "completedAt": "2026-12-19T13:28:00Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155768756516",
+                      "isRequired": false
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "install (ubuntu-latest)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T11:40:56Z",
+                      "completedAt": "2026-12-19T11:44:15Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155768756544",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "install (windows-latest)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T11:40:53Z",
+                      "completedAt": "2026-12-19T11:48:48Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155768756548",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "cross (macos-latest)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T13:28:06Z",
+                      "completedAt": "2026-12-19T13:28:13Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155799860036",
+                      "isRequired": true
+                    },
+                    {
+                      "__typename": "CheckRun",
+                      "name": "install (macos-latest)",
+                      "checkSuite": {
+                        "workflowRun": {
+                          "event": "pull_request",
+                          "workflow": {
+                            "name": "CI"
+                          }
+                        }
+                      },
+                      "status": "COMPLETED",
+                      "conclusion": "SUCCESS",
+                      "startedAt": "2026-12-19T13:28:06Z",
+                      "completedAt": "2026-12-19T13:28:14Z",
+                      "detailsUrl": "https://github.com/acme/alpha/actions/runs/50477782877/job/155799860088",
+                      "isRequired": true
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": "MzY"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
+* Request took 359.651279ms

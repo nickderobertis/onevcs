@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 17] = [
+const GATE_PROJECTS: [&str; 21] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -43,7 +43,11 @@ const GATE_PROJECTS: [&str; 17] = [
     "onevcs-pool-workload",
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
+    "onevcs-usage-ci-fetch",
+    "onevcs-usage-operations",
+    "onevcs-usage-recording",
     "onevcs-usage-report",
+    "onevcs-usage-workload",
 ];
 
 /// Copy exactly what Nx would hash — everything git would commit from here — and
@@ -331,6 +335,9 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
                 "onevcs-recovery-cost",
                 "onevcs-scripts-e2e",
                 "onevcs-sessionless-e2e",
+                "onevcs-usage-ci-fetch",
+                "onevcs-usage-operations",
+                "onevcs-usage-recording",
                 "onevcs-usage-report",
             ][..],
         ),
@@ -419,6 +426,69 @@ fn export_bounds_only_follow_the_files_their_journeys_read() {
 }
 
 #[test]
+fn the_recording_journeys_follow_what_they_drive_and_not_other_commands_or_suites() {
+    let checkout = Checkout::new();
+    // Beside each path, whether the shim's journeys follow it, and whether those of this
+    // crate's own operations do.
+    for (path, recording, operations) in [
+        ("crates/onevcs/src/usage/shim.rs", true, true),
+        ("crates/onevcs/src/gh.rs", true, true),
+        ("crates/onevcs/src/publish.rs", true, true),
+        ("crates/onevcs-usage/src/store.rs", true, true),
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+            true,
+            true,
+        ),
+        ("crates/onevcs/tests/e2e/usage/desk.rs", true, true),
+        // The local report alone is read behind the shim, and no job's records are fetched.
+        ("crates/onevcs-usage-report/src/window.rs", true, false),
+        ("crates/onevcs-usage-report/src/ci.rs", false, false),
+        ("crates/onevcs/tests/e2e/usage/unix.rs", true, false),
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/pr-checks.txt",
+            true,
+            false,
+        ),
+        // A session and its publication are the operations' alone.
+        ("crates/onevcs/src/workspace.rs", false, true),
+        ("crates/onevcs/src/retire.rs", false, true),
+        ("crates/onevcs/tests/e2e/world.rs", false, true),
+        ("crates/onevcs/tests/e2e/request_labels.rs", false, true),
+        ("crates/onevcs/tests/e2e/usage/operations.rs", false, true),
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/README.md",
+            false,
+            false,
+        ),
+        ("crates/onevcs/tests/e2e/usage_store.rs", false, false),
+        ("crates/onevcs/tests/e2e/cli.rs", false, false),
+        (
+            "crates/onevcs/tests/usage-workload/budgets.yaml",
+            false,
+            false,
+        ),
+        ("crates/onevcs/src/import.rs", false, false),
+        ("crates/onevcs-testing/src/recovery.rs", false, false),
+    ] {
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        let running = projects_running(&tasks, "test");
+        assert_eq!(
+            (
+                running.contains("onevcs-usage-recording"),
+                running.contains("onevcs-usage-operations"),
+            ),
+            (recording, operations),
+            "a change to {path} selected {tasks:?}"
+        );
+    }
+}
+
+#[test]
 fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_commands() {
     let checkout = Checkout::new();
     for (path, expected) in [
@@ -426,6 +496,21 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
         ("crates/onevcs-usage/src/store.rs", true),
         ("crates/onevcs/src/usage.rs", true),
         ("crates/onevcs/tests/e2e/usage_store.rs", true),
+        (
+            "crates/onevcs/tests/fixtures/usage-windows/artifact.json",
+            true,
+        ),
+        // What `gh` prints of a request is read by the CI fetch's journeys alone.
+        (
+            "crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+            false,
+        ),
+        ("crates/onevcs/tests/e2e/usage/desk.rs", false),
+        ("docs/contract.md", true),
+        ("docs/inferred-surface.md", false),
+        // Nor is the registry read where no CI job's records are asked for.
+        ("crates/onevcs/src/registry.rs", false),
+        ("crates/onevcs/src/workspace.rs", false),
         ("crates/onevcs/tests/e2e/cli.rs", false),
         ("crates/onevcs/src/retire.rs", false),
         ("crates/onevcs-testing/src/recovery.rs", false),
@@ -441,6 +526,156 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
             "a change to {path} selected {tasks:?}"
         );
     }
+}
+
+#[test]
+fn the_ci_fetch_journeys_follow_the_two_captures_they_replay_and_no_other() {
+    const CAPTURES: &str = "crates/onevcs/tests/fixtures/gh-debug";
+    let checkout = Checkout::new();
+    let replayed = ["rest-query.txt", "download.txt"].map(|name| format!("{CAPTURES}/{name}"));
+    let others: Vec<String> = std::fs::read_dir(checkout.root.join(CAPTURES))
+        .expect("the captures")
+        .map(|entry| entry.expect("a capture").file_name())
+        .map(|name| format!("{CAPTURES}/{}", name.to_str().expect("a name")))
+        .filter(|path| !replayed.contains(path))
+        .collect();
+    assert!(others.len() > 1, "{others:?}");
+    // What lays a capture out for them to replay.
+    let harness = ["crates/onevcs/tests/e2e/usage/desk.rs".to_owned()];
+    for (paths, expected) in [
+        (&replayed[..1], true),
+        (&replayed[1..], true),
+        (&harness[..], true),
+        (&others[..], false),
+    ] {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        checkout.branch_changing("change", &paths);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-usage-ci-fetch"),
+            expected,
+            "a change to {paths:?} selected {tasks:?}"
+        );
+    }
+}
+
+/// The hash Nx's last run in `checkout` gave each of its tasks.
+fn hashes(checkout: &Checkout) -> std::collections::BTreeMap<String, String> {
+    let run = checkout.root.join(".nx/cache/run.json");
+    let run = std::fs::read_to_string(&run)
+        .unwrap_or_else(|e| panic!("Nx keeps what it ran in {}: {e}", run.display()));
+    let run: serde_json::Value = serde_json::from_str(&run).expect("Nx's run is JSON");
+    run["tasks"]
+        .as_array()
+        .expect("a run lists its tasks")
+        .iter()
+        .map(|task| {
+            let text = |key: &str| task[key].as_str().expect("text").to_owned();
+            (text("taskId"), text("hash"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for_a_threshold_or_another_command(
+) {
+    const WORKLOAD: &str = "onevcs-usage-workload:test";
+    const CI_FETCH: &str = "onevcs-usage-ci-fetch:test";
+    let checkout = Checkout::new();
+    // llmlint: ignore-block[e2e_not_mocked,tests_mirror_real_usage] what is under test is the
+    // hash Nx gives each target's declared inputs, and the journeys those targets run would
+    // take a release build apiece to say nothing more of it. The declarations, `nx.json`,
+    // `scripts/nx.sh`, Nx and its cache are the real ones; only the recipe bodies are counters.
+    let workload = checkout.outside.join("workload-runs");
+    let ci_fetch = checkout.outside.join("ci-fetch-runs");
+    count_runs_of(&checkout, "_usage-workload-test", &workload);
+    count_runs_of(&checkout, "_usage-ci-fetch-test", &ci_fetch);
+    // llmlint: ignore-end[e2e_not_mocked,tests_mirror_real_usage]
+    let ran = || {
+        Reported::from(
+            checkout
+                .command("bash")
+                .args(["scripts/nx.sh", "run-many", "-t", "test", "-p"])
+                .args(["onevcs-usage-workload", "onevcs-usage-ci-fetch"])
+                .output()
+                .expect("the tiers run"),
+        )
+        .succeeded();
+        let hashes = hashes(&checkout);
+        let counted = (runs(&workload), runs(&ci_fetch));
+        (
+            (hashes[WORKLOAD].clone(), hashes[CI_FETCH].clone()),
+            counted,
+        )
+    };
+    let (mut before, counted) = ran();
+    assert_eq!(counted, (1, 1), "a cold cache runs both");
+    assert_eq!(
+        ran(),
+        (before.clone(), (1, 1)),
+        "an unchanged tree replays both"
+    );
+
+    // The shim, and the processes around a `gh` behind it, are what the workload times, and no
+    // part of a report's fetch.
+    for (path, fetches) in [
+        ("crates/onevcs/src/gh.rs", true),
+        ("crates/onevcs/src/usage/recording.rs", true),
+        ("crates/onevcs/src/usage/shim.rs", false),
+        ("crates/onevcs/src/usage/processes.rs", false),
+        ("crates/onevcs-usage/src/store.rs", true),
+    ] {
+        assert!(
+            checkout.root.join(path).is_file(),
+            "{path} is there to change"
+        );
+        checkout.append(path);
+        let earlier = (runs(&workload), runs(&ci_fetch));
+        let (after, counted) = ran();
+        assert_ne!(after.0, before.0, "{path} moves {WORKLOAD}'s hash");
+        assert_eq!(after.1 != before.1, fetches, "{path} and {CI_FETCH}'s hash");
+        let expected = (earlier.0 + 1, earlier.1 + usize::from(fetches));
+        assert_eq!(counted, expected, "what moved runs again for {path}");
+        before = after;
+    }
+    // What judges the figures is read by `budgets` alone, so a threshold times nothing again.
+    for path in [
+        "crates/onevcs/src/release.rs",
+        "crates/onevcs/tests/e2e/cli.rs",
+        "crates/onevcs/tests/usage-workload/budgets.yaml",
+        "crates/onevcs/tests/usage-workload/usage-budget.mjs",
+    ] {
+        checkout.append(path);
+        assert_eq!(ran(), (before.clone(), (6, 4)), "{path} is neither's input");
+    }
+}
+
+#[test]
+fn the_usage_budgets_wait_on_the_two_journeys_they_read_and_coverage_runs_no_usage_workload() {
+    let checkout = Checkout::new();
+    let budgets = checkout.selected(&["npx", "nx", "run", "onevcs-usage-workload:budgets"], &[]);
+    assert_eq!(
+        budgets,
+        set(&[
+            "onevcs-usage-ci-fetch:test",
+            "onevcs-usage-workload:budgets",
+            "onevcs-usage-workload:test",
+        ])
+    );
+    let coverage = checkout.selected(&["npx", "nx", "run", "onevcs:coverage"], &[]);
+    assert!(
+        coverage.contains("onevcs-usage-ci-fetch:test"),
+        "{coverage:?}"
+    );
+    assert!(
+        !coverage
+            .iter()
+            .any(|task| task.starts_with("onevcs-usage-workload:")),
+        "{coverage:?}"
+    );
 }
 
 #[test]
@@ -520,6 +755,8 @@ fn a_change_under_crates_reaches_the_crate_and_every_tier_that_reads_it() {
                     "onevcs-coverage-script",
                     "onevcs-graph",
                     "onevcs-pool-workload",
+                    "onevcs-usage-ci-fetch",
+                    "onevcs-usage-workload",
                 ]
                 .contains(&project.as_str())
             })
@@ -600,6 +837,9 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
             "onevcs-recovery-cost",
             "onevcs-scripts-e2e",
             "onevcs-sessionless-e2e",
+            "onevcs-usage-ci-fetch",
+            "onevcs-usage-operations",
+            "onevcs-usage-recording",
             "onevcs-usage-report"
         ]),
         "an ordinary pull request's affected tier selected {scoped:?}"
@@ -659,18 +899,22 @@ fn the_recovery_tier_accepts_an_empty_run_only_where_its_journeys_do_not_compile
     );
 }
 
-/// Replace the body of one test recipe in the copy's justfile with a counter.
+/// Replace one test recipe in the copy's justfile, dependency and body, with a counter.
 fn count_runs_of(checkout: &Checkout, recipe: &str, counter: &Path) {
     let justfile = checkout.root.join("justfile");
     let text = std::fs::read_to_string(&justfile).expect("the copy has a justfile");
-    let opening = format!("\n{recipe}: ");
+    let opening = format!("\n{recipe}:");
     let at = text
         .find(&opening)
         .unwrap_or_else(|| panic!("the justfile has no {recipe} recipe"));
-    let end = text[at + 1..]
-        .find('\n')
-        .map(|offset| at + 1 + offset)
-        .expect("the recipe line ends");
+    let lines = text[at + 1..].split_inclusive('\n');
+    let length: usize = lines
+        .enumerate()
+        .take_while(|(number, line)| *number == 0 || line.starts_with(' '))
+        .map(|(_, line)| line.len())
+        .sum();
+    // Up to the newline the next recipe, or a blank line, follows.
+    let end = at + length;
     let replaced = format!(
         "{}\n{recipe}:\n    @echo ran >> '{}'{}",
         &text[..at],
