@@ -331,7 +331,8 @@ _usage-ci-fetch-test: (_cover "onevcs-usage-ci-fetch" usage-ci-fetch-tier)
 _usage-ci-fetch-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-ci-fetch-tier)}} {{recovery-no-tests}}
 _usage-recording-test: (_cover "onevcs-usage-recording" usage-recording-tier)
-_usage-recording-test-quick: (_quick usage-recording-tier)
+_usage-recording-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-recording-tier)}}
 _graph-test: (_cover "onevcs-graph" graph-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _graph-test-quick:
