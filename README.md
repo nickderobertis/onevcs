@@ -368,6 +368,18 @@ onevcs usage shim remove --dir ~/.local/share/onevcs/shim
 It hands each call to the real `gh` untouched and sends GitHub nothing of its own.
 `ONEVCS_USAGE_DISABLE=1` on a call, or the real `gh`'s own path, goes past it.
 
+In a GitHub Actions job, one first step does that for the steps after it:
+
+```yaml
+- uses: nickderobertis/onevcs/actions/github-usage@vX.Y.Z # a release of onevcs
+```
+
+It takes no input and no token. The end of the job's log and its step summary say what the
+job spent, and the records are kept as the job's own `github-usage-*` artifact, which
+`onevcs usage report --ci` reads. It sends GitHub's API nothing, and a failure of its own is
+a warning, never the job's. A call that goes past `gh`, as `release-plz` makes them, is not
+recorded.
+
 The records are kept for 30 days, compressed once they are 48 hours old. There is nothing to
 schedule: an `onevcs` that records a request once the last compaction is 24 hours old starts
 `onevcs usage compact` by itself, and it can be run by hand at any time.

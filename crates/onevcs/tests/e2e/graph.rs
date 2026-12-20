@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 22] = [
+const GATE_PROJECTS: [&str; 23] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -43,6 +43,7 @@ const GATE_PROJECTS: [&str; 22] = [
     "onevcs-pool-workload",
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
+    "onevcs-usage-action",
     "onevcs-usage-ci-fetch",
     "onevcs-usage-compaction",
     "onevcs-usage-operations",
@@ -531,6 +532,107 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
 }
 
 #[test]
+fn the_usage_action_follows_what_its_job_runs_and_the_cross_jobs_follow_the_action() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("actions/github-usage/src/post.mjs", true),
+        ("crates/onevcs-usage/src/store.rs", true),
+        ("crates/onevcs/src/usage/shim.rs", true),
+        ("crates/onevcs/src/gh.rs", true),
+        ("crates/onevcs/release/npm-build.mjs", true),
+        ("crates/onevcs-usage-report/src/render.rs", true),
+        // Its copy of what the contract, below, says of a job's names.
+        ("crates/onevcs/tests/fixtures/usage-ci-job.json", true),
+        // A job's summary asks for no other job's records.
+        ("crates/onevcs-usage-report/src/ci.rs", false),
+        ("crates/onevcs/src/publish.rs", false),
+        ("crates/onevcs/tests/e2e/usage_store.rs", false),
+        ("crates/onevcs/tests/usage-workload/budgets.yaml", false),
+        ("docs/contract.md", false),
+    ] {
+        assert!(checkout.root.join(path).is_file(), "{path} is there");
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "check"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        for target in ["onevcs-usage-action:test", "onevcs-usage-action:budgets"] {
+            assert_eq!(
+                tasks.contains(target),
+                expected,
+                "a change to {path} selected {tasks:?}"
+            );
+        }
+    }
+    // The action's test is required on Windows and macOS too, where CI runs what this allows.
+    checkout.branch_changing("change", &["actions/github-usage/action.yml"]);
+    checkout
+        .just(&["affected-rust"], &[("ONEVCS_NX_BASE_REF", "main")])
+        .succeeded()
+        .answered("true");
+    let quick = checkout.selected(
+        &["bash", "scripts/nx.sh", "run-many", "-t", "test-quick"],
+        &[],
+    );
+    assert!(
+        quick.contains("onevcs-usage-action:test-quick"),
+        "{quick:?}"
+    );
+}
+
+#[test]
+fn the_usage_action_s_journeys_run_again_for_what_they_read_and_not_for_its_budget_or_its_prose() {
+    let checkout = Checkout::new();
+    // llmlint: ignore-block[e2e_not_mocked,tests_mirror_real_usage] what is under test is the
+    // cache key Nx makes of the target's declared inputs, and the journeys themselves would
+    // take a release build and a registry to say nothing more of it. The declarations,
+    // `nx.json`, `scripts/nx.sh`, Nx and its cache are the real ones; only the recipe bodies
+    // are counters.
+    let journeys = checkout.outside.join("action-runs");
+    count_runs_of(&checkout, "_usage-action-test", &journeys);
+    count_runs_of(
+        &checkout,
+        "_usage-action-bootstrap",
+        &checkout.outside.join("bootstrap-runs"),
+    );
+    // llmlint: ignore-end[e2e_not_mocked,tests_mirror_real_usage]
+    let ran = || {
+        Reported::from(
+            checkout
+                .command("bash")
+                .args(["scripts/nx.sh", "run", "onevcs-usage-action:test"])
+                .output()
+                .expect("the tier runs"),
+        )
+        .succeeded();
+        runs(&journeys)
+    };
+    assert_eq!(ran(), 1, "a cold cache runs them");
+    assert_eq!(ran(), 1, "an unchanged tree replays them");
+    for (path, reads) in [
+        ("action.yml", true),
+        ("build.mjs", true),
+        ("dist/artifact.cjs", true),
+        ("package-lock.json", true),
+        ("src/post.mjs", true),
+        ("test/services.mjs", true),
+        ("budgets.yaml", false),
+        ("requests-budget.mjs", false),
+        ("AGENTS.md", false),
+    ] {
+        let path = format!("actions/github-usage/{path}");
+        assert!(checkout.root.join(&path).is_file(), "{path} is there");
+        let before = runs(&journeys);
+        checkout.append(&path);
+        assert_eq!(
+            ran(),
+            before + usize::from(reads),
+            "after a change to {path}"
+        );
+    }
+}
+
+#[test]
 fn the_compaction_journeys_follow_the_store_and_what_writes_it_and_no_other_command() {
     let checkout = Checkout::new();
     for (path, expected) in [
@@ -649,13 +751,13 @@ fn the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for
         "an unchanged tree replays both"
     );
 
-    // The shim, and the processes around a `gh` behind it, are what the workload times, and no
-    // part of a report's fetch.
+    // The shim is what the workload times, and no part of a report's fetch, whose journeys
+    // record a job's calls through `onevcs gh` itself.
     for (path, fetches) in [
         ("crates/onevcs/src/gh.rs", true),
         ("crates/onevcs/src/usage/recording.rs", true),
         ("crates/onevcs/src/usage/shim.rs", false),
-        ("crates/onevcs/src/usage/processes.rs", false),
+        ("crates/onevcs/src/usage/processes.rs", true),
         ("crates/onevcs-usage/src/store.rs", true),
     ] {
         assert!(
@@ -679,7 +781,7 @@ fn the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for
         "crates/onevcs/tests/usage-workload/usage-budget.mjs",
     ] {
         checkout.append(path);
-        assert_eq!(ran(), (before.clone(), (6, 4)), "{path} is neither's input");
+        assert_eq!(ran(), (before.clone(), (6, 5)), "{path} is neither's input");
     }
 }
 
@@ -785,6 +887,7 @@ fn a_change_under_crates_reaches_the_crate_and_every_tier_that_reads_it() {
                     "onevcs-coverage-script",
                     "onevcs-graph",
                     "onevcs-pool-workload",
+                    "onevcs-usage-action",
                     "onevcs-usage-ci-fetch",
                     "onevcs-usage-compaction",
                     "onevcs-usage-workload",

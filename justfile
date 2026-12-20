@@ -688,6 +688,35 @@ _usage-workload-budgets:
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
     @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/usage-workload/budgets.yaml
 
+_usage-action-bootstrap:
+    @npm ci --prefix actions/github-usage --ignore-scripts --no-audit --no-fund --silent \
+      || { echo "cannot install the usage action's development tools — check registry access, then re-run 'just bootstrap'" >&2; exit 1; }
+
+# Bundle the locked artifact client into the dist/ a runner runs the action from.
+usage-action-bundle:
+    @node actions/github-usage/build.mjs
+
+_usage-action-lint:
+    @for file in actions/github-usage/*.mjs actions/github-usage/*/*.mjs; do node --check "$file" || exit 1; done
+
+_usage-action-test:
+    @node actions/github-usage/build.mjs --check
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --release --locked --quiet
+    @just _usage-action-journeys target/release/onevcs
+
+# The same journeys over a debug build, which the cross-platform legs compile in less time.
+_usage-action-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --locked --quiet
+    @just _usage-action-journeys target/debug/onevcs
+
+_usage-action-journeys binary:
+    @ONEVCS_USAGE_ACTION_BINARY="{{binary}}" node --test --test-reporter=dot actions/github-usage/test/action.test.mjs
+
+_usage-action-budgets:
+    @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
+      || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check actions/github-usage/budgets.yaml
+
 # --- Pool maintenance (onevcs.toml declares it; onevcs runs it in idle warm slots) ---
 
 # The released pruner the maintenance runs, pinned once; bootstrap installs exactly it.

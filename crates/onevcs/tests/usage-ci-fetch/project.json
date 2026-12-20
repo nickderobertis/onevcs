@@ -21,7 +21,6 @@
       "{workspaceRoot}/crates/onevcs/src/usage.rs",
       "{workspaceRoot}/crates/onevcs/src/usage/**/*",
       "!{workspaceRoot}/crates/onevcs/src/usage/shim.rs",
-      "!{workspaceRoot}/crates/onevcs/src/usage/processes.rs",
       "{workspaceRoot}/crates/onevcs/src/gh.rs",
       "{workspaceRoot}/crates/onevcs/src/registry.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/main.rs",

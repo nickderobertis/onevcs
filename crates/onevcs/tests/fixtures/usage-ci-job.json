@@ -1,0 +1,12 @@
+{
+  "artifact_name": "github-usage-<first>-<last>-<run_id>-<run_attempt>-<job>[-<instance>]",
+  "instances": [
+    {"job": {"check_run_id": 48211733052}, "strategy": {"job-index": 0}, "matrix": {"shard": 1}, "instance": "c48211733052"},
+    {"job": {"check_run_id": 48211733053}, "strategy": {"job-index": 1}, "matrix": {"shard": 2}, "instance": "c48211733053"},
+    {"job": {}, "strategy": {"job-index": 0}, "matrix": {"shard": 1}, "instance": "m0-74a59174"},
+    {"job": {}, "strategy": {"job-index": 1}, "matrix": {"shard": 2}, "instance": "m1-bf9b6112"},
+    {"job": {}, "strategy": {"job-index": 2}, "matrix": {"os": "linux", "node": {"version": 22, "10": "x", "9": "y"}, "arch": ["x64", true], "10": null}, "instance": "m2-a085ae93"},
+    {"job": {"check_run_id": 48211733054}, "strategy": {"job-index": 0}, "matrix": null, "instance": "c48211733054"},
+    {"job": {}, "strategy": {"job-index": 0}, "matrix": null, "instance": ""}
+  ]
+}

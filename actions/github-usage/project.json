@@ -1,0 +1,124 @@
+{
+  "name": "onevcs-usage-action",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:usage-action",
+    "lang:javascript",
+    // What CI's cross jobs run for: its test drives the built onevcs on each system.
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "actionSource": [
+      "{projectRoot}/project.json",
+      "{projectRoot}/action.yml",
+      "{projectRoot}/build.mjs",
+      "{projectRoot}/package.json",
+      "{projectRoot}/package-lock.json",
+      "{projectRoot}/dist/**/*",
+      "{projectRoot}/src/**/*",
+      "{projectRoot}/test/**/*",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      // The summary is this report over the job's own store: all of it but `ci.rs`, the fetch
+      // of other jobs' artifacts, left out by name as affected selection ignores a `!`.
+      "{workspaceRoot}/crates/onevcs-usage-report/src/answer.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/group.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/host.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/lib.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/owner.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/render.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/requests.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/select.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/src/window.rs",
+      "{workspaceRoot}/crates/onevcs-usage-report/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      // Names the host whose token a call's fingerprint is taken of.
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/release/npm-build.mjs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+      // What the contract says of a job's names, held to it by the contract's own tests.
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-ci-job.json"
+    ]
+  },
+  "targets": {
+    "bootstrap": {
+      "command": "just _usage-action-bootstrap"
+    },
+    "build": {
+      "command": "just usage-action-bundle",
+      "inputs": [
+        "{projectRoot}/build.mjs",
+        "{projectRoot}/package-lock.json",
+        "{projectRoot}/src/artifact-client.mjs",
+        "sharedGlobals"
+      ],
+      "outputs": [
+        "{projectRoot}/dist/artifact.cjs"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "lint": {
+      "command": "just _usage-action-lint",
+      "inputs": [
+        "{projectRoot}/**/*",
+        "sharedGlobals"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "test": {
+      "command": "just _usage-action-test",
+      "inputs": [
+        "actionSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/usage-action.json"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-action-test-quick",
+      "inputs": [
+        "actionSource"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "budgets": {
+      "command": "just _usage-action-budgets",
+      "inputs": [
+        "{projectRoot}/budgets.yaml",
+        "{projectRoot}/requests-budget.mjs",
+        {
+          "dependentTasksOutputFiles": "target/budget-records/**/*",
+          "transitive": false
+        }
+      ],
+      "dependsOn": [
+        "test"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "lint",
+        "test",
+        "budgets"
+      ]
+    }
+  }
+}

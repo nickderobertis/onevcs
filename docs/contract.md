@@ -8722,6 +8722,47 @@ is started for an hour after it, however many record at once. A file that cannot
 
 Event kinds added: none.
 
+## Amendment: the `github-usage` action, which keeps a CI job's calls with the job
+
+```yaml usage-ci-step
+- uses: nickderobertis/onevcs/actions/github-usage@v<release>
+```
+
+The first step of a job that calls GitHub through `gh`, `onevcs` or `onetaskgraph`, on Linux,
+macOS or Windows. It has no input to set, no output, and is given no token.
+
+- **Before the job's steps** it installs the `onevcs-cli` of its own release from the npm
+  registry, puts the shim of the amendment above first on the job's `PATH`, and sets
+  `ONEVCS_USAGE_DIR` to `$RUNNER_TEMP/github-usage` and `ONEVCS_USAGE_CI_INSTANCE` to the job's
+  instance key. That is `c<check_run_id>` where the runner gives `job.check_run_id`;
+  `m<job-index>-<hash>` elsewhere, the hash the first 8 lowercase hexadecimal digits of the
+  SHA-256 of the matrix values as RFC 8785 canonical JSON; and empty for a job with no matrix.
+- **After them, whether or not the job failed,** it prints `onevcs usage report` over that store,
+  from when it began to that moment, to the job's log and step summary, and uploads the store's
+  `records/` as the job's artifact, under the name given above and for the repository's own
+  retention. A job that recorded no call uploads nothing. Where there is no Actions artifact
+  service it says so and leaves the records where they are.
+
+The `instance` of a job by what its contexts hold:
+
+```json usage-ci-instances
+[
+  {"job": {"check_run_id": 48211733052}, "strategy": {"job-index": 0}, "matrix": {"shard": 1}, "instance": "c48211733052"},
+  {"job": {"check_run_id": 48211733053}, "strategy": {"job-index": 1}, "matrix": {"shard": 2}, "instance": "c48211733053"},
+  {"job": {}, "strategy": {"job-index": 0}, "matrix": {"shard": 1}, "instance": "m0-74a59174"},
+  {"job": {}, "strategy": {"job-index": 1}, "matrix": {"shard": 2}, "instance": "m1-bf9b6112"},
+  {"job": {}, "strategy": {"job-index": 2}, "matrix": {"os": "linux", "node": {"version": 22, "10": "x", "9": "y"}, "arch": ["x64", true], "10": null}, "instance": "m2-a085ae93"},
+  {"job": {"check_run_id": 48211733054}, "strategy": {"job-index": 0}, "matrix": null, "instance": "c48211733054"},
+  {"job": {}, "strategy": {"job-index": 0}, "matrix": null, "instance": ""}
+]
+```
+
+It sends GitHub's API no request. Whatever of it fails is a `::warning::` naming what could not
+be done, and never fails the job. What a job's tools send without `gh`, `onevcs` or
+`onetaskgraph` is not recorded.
+
+Event kinds added: none.
+
 ---
 
 ### Shared event envelope (the shape is `onemessagebus`'s; the words in it are this crate's)

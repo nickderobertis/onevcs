@@ -74,6 +74,9 @@ jobs:
       # for this tier, and the tier has no default. It must end in `-smoke` — the tier
       # refuses anything else.
     steps:
+      # Records what the journeys spend of the token's quota through gh and onevcs.
+      # release-plz.yml says why it is first and at `main`.
+      - uses: nickderobertis/onevcs/actions/github-usage@main
       # Before anything is built: a run without the credential is a red X that
       # names it, in seconds, rather than a build that fails at its first journey.
       - name: Require the scratch repository and its credential

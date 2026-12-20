@@ -20,6 +20,7 @@
 
 # How this repository is built, released, and distributed.
 /.github/              @nickderobertis
+/actions/              @nickderobertis
 /scripts/              @nickderobertis
 /npm/                  @nickderobertis
 /justfile              @nickderobertis

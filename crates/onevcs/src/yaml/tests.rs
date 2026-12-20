@@ -18,7 +18,8 @@ fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The YAML blocks of the contract, in the order the document gives them.
+/// The YAML blocks of the contract, in the order the document gives them. One that is no
+/// host file, such as a workflow's step, says what it is after `yaml` and is not read here.
 fn contract_blocks() -> Vec<String> {
     let contract = std::fs::read_to_string(crate_dir().join("../../docs/contract.md"))
         .expect("docs/contract.md is readable");

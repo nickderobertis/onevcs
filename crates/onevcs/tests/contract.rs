@@ -12684,3 +12684,23 @@ fn a_store_s_retention_and_the_workload_it_is_budgeted_at_are_stated_once() {
         }
     }
 }
+
+/// The action's journeys name a job's instance and artifact by this fixture and not by the
+/// contract itself, which would run them, over a release build, for every edit of it.
+#[test]
+fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contract_does() {
+    let parsed = |text: &str| serde_json::from_str::<Value>(text).expect("it is JSON");
+    let fixture = parsed(&repo_file("crates/onevcs/tests/fixtures/usage-ci-job.json"));
+    let instances = only_block(
+        "json usage-ci-instances",
+        &regions().0,
+        "the contract's amendments",
+    );
+    assert_eq!(fixture["instances"], parsed(&instances));
+    let contract = contract();
+    let (_, stated) = contract
+        .split_once("An artifact's name is\n`")
+        .expect("the contract names the artifact");
+    let (artifact, _) = stated.split_once('`').expect("the name is closed");
+    assert_eq!(fixture["artifact_name"], artifact);
+}
