@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 use super::decisions_support::{
     base_commit, gain_unrelated, landed_on_main, landed_state, list, onevcs_digest, run, Host,
 };
+use crate::support::workspace_root;
 use crate::world::{token_of, World};
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -1137,6 +1138,50 @@ fn damaged_records_and_a_cache_that_cannot_be_written_change_no_answer_and_fail_
         .assert()
         .success();
     assert_finished(&cache.cleanup().unwrap(), false);
+}
+
+/// Everything a pass says of itself: the keys `docs/contract.md` names, in numbers, a time
+/// and a flag, so nothing in it can be what a file, repository or branch is called.
+#[test]
+fn a_pass_says_exactly_what_the_contract_states_and_names_nothing() {
+    let contract = workspace_root().join("docs/contract.md");
+    let contract = std::fs::read_to_string(contract).unwrap();
+    let (_, stated) = contract
+        .split_once("Where `ONEVCS_CLEANUP_DIAGNOSTICS` names a file")
+        .expect("the contract states the diagnostics");
+    let (stated, _) = stated.split_once(". It names no file").unwrap();
+    let stated: BTreeSet<&str> = stated.split('`').skip(1).step_by(2).collect();
+
+    let host = Host::new();
+    wide_branch(&host, "wide/a");
+    let cache = Cache::of(&host);
+    rows_at(&host, "full");
+    cache.plant("git", "other.json", r#"{"version":5}"#, 2 * DAY);
+    cache.close_one("work/a");
+    let passes = cache.passes();
+    let [pass] = &passes[..] else {
+        panic!("one pass, one line: {passes:?}");
+    };
+    let pass = pass.as_object().unwrap();
+    assert_eq!(
+        pass.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        stated
+    );
+    assert_eq!(
+        pass["finished_at"],
+        cache.cleanup().unwrap()["finished_at"],
+        "the one text in it is the time"
+    );
+    for count in ["pid", "took_ms", "listed", "examined", "removed"] {
+        assert!(pass[count].is_u64(), "{count}: {pass:?}");
+    }
+    assert!(pass["more"].is_boolean(), "{pass:?}");
+    let left: usize = ["git", "stores", "uses"]
+        .map(|directory| cache.names(directory).len())
+        .iter()
+        .sum();
+    assert_eq!(pass["listed"], left + 1, "the one it removed, and the rest");
+    assert_eq!(pass["removed"], 1);
 }
 
 #[test]
