@@ -8686,7 +8686,8 @@ One compaction, by the time in UTC when it runs:
   that has passed, and what a report that was ended left half unpacked there, and nothing else of
   the cache. `listing.json`, `owners/` and `credential/` are kept.
 
-It asks GitHub nothing and writes nothing outside the store. It prints one line saying how much of
+It asks GitHub nothing and writes nothing outside the store: what a link in it leads to is left
+alone. It prints one line saying how much of
 each it did and exits 0, or 2 naming the first file it could not read, write or delete, once it has
 done the rest.
 
@@ -8706,7 +8707,7 @@ compaction that was ended is finished by the next.
 
 **What starts it.** An `onevcs` process that recorded a request and finds the last compaction 24 or
 more hours old starts one `onevcs usage compact` and does not wait for it. A store never compacted
-is due once it holds an hour old enough to compress. A program that links the library starts none:
+is due once it holds an hour to compress or a day to delete. A program that links the library starts none:
 it calls `compact()`.
 
 ```json usage-compaction

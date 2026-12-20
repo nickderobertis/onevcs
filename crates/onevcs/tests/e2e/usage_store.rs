@@ -4042,6 +4042,21 @@ fn compaction_is_started_in_no_store_with_nothing_to_do_and_by_nothing_but_onevc
     records_a_request(&desk);
     assert!(!desk.store().join("compaction.json").exists());
 
+    // Nor has one whose only old record was written late: that file is left as it is.
+    desk.keep(&an_hour_of(pat("mine"), 1, 72, 7));
+    records_a_request(&desk);
+    assert!(!desk.store().join("compaction.json").exists());
+    // A day to delete is something to do, whatever it holds.
+    desk.keep(&an_hour_of(pat("mine"), 1, 40 * 24, 7));
+    let recorded = desk
+        .running(&["gh", "api", "repos/acme/alpha/pulls"])
+        .output();
+    assert!(recorded.expect("the binary runs").status.success());
+    until("the store is compacted", || {
+        desk.store().join("compaction.json").exists() && desk.state()["started_at"].is_null()
+    });
+    assert_eq!(desk.records().len(), 4);
+
     // A program of another name has no such command, as one that links the library has not.
     let (desk, hour) = a_recording_desk();
     let other = desk.path().join("bin/links-the-library");
@@ -4641,6 +4656,46 @@ fn compaction_waits_for_a_report_filling_or_reading_the_ci_cache_and_so_does_a_s
         .status
         .success());
     assert!(!desk.kept(7).exists());
+}
+
+#[test]
+fn compaction_leaves_alone_what_a_link_in_the_store_leads_to() {
+    let mine = pat("mine");
+    let elsewhere = Desk::new();
+    let reset = now() - 2 * HOUR;
+    elsewhere.keep_aged(3, &an_hour_of(mine, 2, 1, 40));
+    elsewhere.lists("acme/alpha", &[vec![a_job_s(mine, 7, reset)]]);
+    elsewhere.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    elsewhere.lets_go_of(7);
+    let before = files(elsewhere.path());
+
+    let desk = Desk::new();
+    let (there, here) = (elsewhere.store(), desk.store());
+    let day = tree(&there.join("records"))[0].parent().map(|day| {
+        let name = day.file_name().expect("a day");
+        std::path::Path::new("records").join(name)
+    });
+    for (link, to) in [
+        (day.clone().expect("a day"), day.expect("a day")),
+        ("ci-cache/linked".into(), "ci-cache/acme".into()),
+        ("ci-cache/acme/linked".into(), "ci-cache/acme/alpha".into()),
+        (
+            "ci-cache/acme/beta/7".into(),
+            "ci-cache/acme/alpha/7".into(),
+        ),
+        (
+            "ci-cache/acme/beta/.unpacking-x".into(),
+            "ci-cache/acme/alpha/7".into(),
+        ),
+    ] {
+        let link = here.join(link);
+        std::fs::create_dir_all(link.parent().expect("its place")).expect("a directory");
+        std::os::unix::fs::symlink(there.join(to), link).expect("a link");
+    }
+    let nothing = "hours compressed: 0; days deleted: 0; CI artifacts deleted: 0\n";
+    assert_eq!(desk.compacts(), nothing);
+    assert_eq!(files(elsewhere.path()), before);
+    assert!(here.join("ci-cache/acme/beta/7").exists());
 }
 
 #[test]

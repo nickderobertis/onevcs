@@ -130,11 +130,11 @@ impl Pass {
     }
 
     fn records(&mut self, records: &Path) {
-        for day in self.went(entries(records)).unwrap_or_default() {
+        for day in self.went(directories(records)).unwrap_or_default() {
             let Some(begins) = day.midnight() else {
                 continue;
             };
-            if self.now - begins >= KEPT_FOR + Duration::DAY {
+            if is_spent(begins, self.now) {
                 let deleted = std::fs::remove_dir_all(&day.path);
                 if self
                     .went(deleted.map_err(error::at("delete", &day.path)))
@@ -154,8 +154,8 @@ impl Pass {
     }
 
     fn ci_cache(&mut self, cache: &Path) {
-        for owner in self.went(entries(cache)).unwrap_or_default() {
-            for repository in self.went(entries(&owner.path)).unwrap_or_default() {
+        for owner in self.went(directories(cache)).unwrap_or_default() {
+            for repository in self.went(directories(&owner.path)).unwrap_or_default() {
                 let settled = self.ci_artifacts(&repository.path);
                 self.went(settled);
             }
@@ -166,15 +166,22 @@ impl Pass {
     /// unpacked, in the turn every report takes to read or fill one.
     fn ci_artifacts(&mut self, repository: &Path) -> Result<()> {
         let now = self.now;
-        let is_spent = |entry: &Entry| entry.is_temporary() || has_expired(&entry.path, now);
-        if !entries(repository)?.iter().any(is_spent) {
+        let is_over = |entry: &Entry| {
+            entry.is_temporary() || (entry.is_directory && has_expired(&entry.path, now))
+        };
+        if !entries(repository)?.iter().any(is_over) {
             return Ok(());
         }
         let _turn = lock::exclusive_at(&repository.join("listing.lock"))?;
-        for entry in entries(repository)?.iter().filter(|entry| is_spent(entry)) {
+        for entry in entries(repository)?.iter().filter(|entry| is_over(entry)) {
             // `artifact.json` goes last: it is what tells the next compaction to go on, were
             // this one ended here.
-            let removed = remove(&entry.path.join("records")).and_then(|()| remove(&entry.path));
+            let emptied = if entry.is_directory {
+                remove(&entry.path.join("records"))
+            } else {
+                Ok(())
+            };
+            let removed = emptied.and_then(|()| remove(&entry.path));
             if self.went(removed).is_some() && !entry.is_temporary() {
                 self.done.ci_artifacts_deleted += 1;
             }
@@ -196,6 +203,11 @@ impl Pass {
 /// Whether the hour that began at `begins` is to be compressed.
 fn is_old(begins: OffsetDateTime, now: OffsetDateTime) -> bool {
     now - begins >= PLAIN_FOR + Duration::HOUR
+}
+
+/// Whether the day that began at `begins` is to be deleted.
+fn is_spent(begins: OffsetDateTime, now: OffsetDateTime) -> bool {
+    now - begins >= KEPT_FOR + Duration::DAY
 }
 
 /// Replaces an hour's plain file with the same lines compressed, and answers whether it had to
@@ -255,6 +267,8 @@ fn has_expired(entry: &Path, now: OffsetDateTime) -> bool {
 struct Entry {
     name: String,
     path: PathBuf,
+    /// Whether it is one itself: a link to one is not, and what it leads to is not the store's.
+    is_directory: bool,
 }
 
 impl Entry {
@@ -281,6 +295,7 @@ fn entries(directory: &Path) -> Result<Vec<Entry>> {
                 Ok(Entry {
                     name: entry.file_name().to_string_lossy().into_owned(),
                     path: entry.path(),
+                    is_directory: entry.file_type()?.is_dir(),
                 })
             })
             .collect::<io::Result<Vec<_>>>()
@@ -300,6 +315,22 @@ fn entries(directory: &Path) -> Result<Vec<Entry>> {
         }
         Err(error) => Err(error::at("list", directory)(error)),
     }
+}
+
+/// The directories in `directory`, by name.
+fn directories(directory: &Path) -> Result<Vec<Entry>> {
+    let mut entries = entries(directory)?;
+    entries.retain(|entry| entry.is_directory);
+    Ok(entries)
+}
+
+/// Whether the `day` that began at `begins` holds anything a compaction would do.
+fn has_work(day: &Entry, begins: OffsetDateTime, now: OffsetDateTime) -> bool {
+    let is_compressible = |hour: u8| {
+        is_old(begins + Duration::hours(hour.into()), now)
+            && day.path.join(format!("{hour:02}.jsonl")).exists()
+    };
+    is_spent(begins, now) || (0..24).any(is_compressible)
 }
 
 /// Deletes a file, or a directory and all it holds, where there is one.
@@ -370,7 +401,7 @@ impl State {
     }
 
     /// Whether the store at `root` is to be compacted now. One that never was is, once it holds
-    /// an hour there is something to do about.
+    /// an hour to compress or a day to delete.
     fn is_due(&self, root: &Path, now: OffsetDateTime) -> bool {
         if self
             .started_at
@@ -380,9 +411,11 @@ impl State {
         }
         match self.compacted_at {
             Some(at) => !at.is_within(DUE_AFTER, now),
-            None => entries(&root.join("records")).is_ok_and(|days| {
-                let first = days.iter().find_map(Entry::midnight);
-                first.is_some_and(|begins| is_old(begins, now))
+            None => directories(&root.join("records")).is_ok_and(|days| {
+                days.iter().any(|day| {
+                    day.midnight()
+                        .is_some_and(|begins| has_work(day, begins, now))
+                })
             }),
         }
     }
