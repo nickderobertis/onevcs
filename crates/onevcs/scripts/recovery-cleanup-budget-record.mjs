@@ -70,7 +70,6 @@ export function readRecoveryCleanupRecord(directory = recordDirectory, sourceRoo
   return record;
 }
 
-// One budget's entrypoint: read the record, and report what `measure` makes of it.
 export function reportRecoveryCleanup(script, measure) {
   if (process.argv.length > 2) {
     console.error(`recovery cleanup telemetry: expected no arguments, got ${process.argv.slice(2).join(" ")}\n` +

@@ -135,8 +135,6 @@ impl<'h> Cache<'h> {
         self.host.root.join("cleanup.ndjson")
     }
 
-    /// Open a session on `branch` and close it, through the real binary: the close is
-    /// where the pass runs.
     fn open(&self, branch: &str) -> String {
         let opened = self
             .host
@@ -147,6 +145,7 @@ impl<'h> Cache<'h> {
         token_of(&opened.get_output().stdout)
     }
 
+    /// Close a session through the real binary, which is where a pass runs.
     fn close(&self, token: &str) {
         self.host
             .binary()

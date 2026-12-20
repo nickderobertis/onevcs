@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, copyFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, copyFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
@@ -106,6 +106,42 @@ for (const [name, [value, phrases]] of Object.entries(budgets)) test(`${name} re
     assert.match(refused.stderr, /recovery cleanup telemetry: /);
     assert.match(refused.stderr, /next: run 'just recoverable-journeys'/);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("the invocation wrapper retracts the record with recovery's when a producer starts or fails", () => {
+  const f = fixture();
+  try {
+    const records = join(f.root, "target", "budget-records");
+    mkdirSync(join(f.root, "scripts"));
+    mkdirSync(records, { recursive: true });
+    const wrapper = join(f.root, "scripts", "recoverable-invocation.mjs");
+    copyFileSync(new URL("../../../scripts/recoverable-invocation.mjs", import.meta.url), wrapper);
+    const record = join(records, "recovery-cleanup.json");
+    const seed = () => copyFileSync(join(f.root, "recovery-cleanup.json"), record);
+    const produce = script => spawnSync(process.execPath, [wrapper, process.execPath, "-e", script], { cwd: f.root, encoding: "utf8" });
+    const path = "target/budget-records/recovery-cleanup.json";
+    seed();
+    const started = produce(`process.exit(require('node:fs').existsSync('${path}') ? 2 : 0)`);
+    assert.equal(started.status, 0, "the record was retracted before the producer started: " + started.stderr);
+    const failed = produce(`require('node:fs').writeFileSync('${path}', '{}'); process.exit(1)`);
+    assert.equal(failed.status, 1);
+    assert.ok(!existsSync(record), "and after one that failed");
+    assert.throws(() => readRecoveryCleanupRecord(records), /incomplete/);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("each budget describes the workload its producer builds", () => {
+  const text = readFileSync(new URL("../budgets.yaml", import.meta.url), "utf8");
+  const described = id => text.split(`- id: ${id}\n`)[1].split("\n  #")[0].replace(/\s+/g, " ");
+  const { stretch, backlog } = schema["x-workload"];
+  const number = n => n.toLocaleString("en-US");
+  for (const [id, phrases] of Object.entries({
+    "recovery-cache-size": [`${stretch.branches} unfinished branches`, `${number(stretch.paths)} paths`, `the base moves ${stretch.moves} times`],
+    "session-close-backlog-time": [`${number(backlog.older_format + backlog.current_format)} entries of about ${backlog.entry_bytes / 1000} KB`,
+      `${number(backlog.older_format)} of them in an older format and ${number(backlog.current_format)} current`, `last written ${backlog.age_days} days ago`],
+  })) for (const phrase of phrases) assert.ok(described(id).includes(phrase), `${id}: ${phrase}`);
+  const directories = /at least (\d+) directories/.exec(described("recovery-cache-size"));
+  assert.ok(stretch.directories >= Number(directories[1]), `${stretch.directories} directories`);
 });
 
 test("the budgets and their producer are wired where the onevcs project's budgets target reads them", () => {

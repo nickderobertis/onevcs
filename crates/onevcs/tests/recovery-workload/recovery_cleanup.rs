@@ -378,10 +378,24 @@ fn stretch(path: &OsString) -> Stretch {
     }
 }
 
+/// The format the build under test writes, read where it is stated.
+fn current_format() -> u32 {
+    let stated = include_str!("../../src/recovery_cache.rs")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("const VERSION: u32 = ")?
+                .strip_suffix(';')
+        });
+    stated
+        .and_then(|version| version.parse().ok())
+        .expect("the cache states its format")
+}
+
 /// Fill a cache with a backlog: entries of two formats, all last written long ago.
 fn fill(directory: &Path) {
     std::fs::create_dir_all(directory).expect("the cache");
     let written = SystemTime::now() - Duration::from_secs(AGE_DAYS * 24 * 60 * 60);
+    let current = current_format();
     let next = std::sync::atomic::AtomicUsize::new(0);
     std::thread::scope(|scope| {
         for _ in 0..8 {
@@ -390,7 +404,11 @@ fn fill(directory: &Path) {
                 if at >= OLDER_FORMAT + CURRENT_FORMAT {
                     break;
                 }
-                let version = if at < OLDER_FORMAT { 5 } else { 6 };
+                let version = if at < OLDER_FORMAT {
+                    current - 1
+                } else {
+                    current
+                };
                 let key = digest(at.to_string().as_bytes());
                 let opening = format!("{{\"version\":{version},\"key\":\"{key}\",\"answer\":\"");
                 let fill = ENTRY_BYTES - opening.len() - 2;
