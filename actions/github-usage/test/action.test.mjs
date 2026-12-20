@@ -353,6 +353,18 @@ test("a summary that cannot be written costs the job no record, compressed or da
     assert.deepEqual({ ...unzipped(archive) }, kept);
   }));
 
+test("a report that cannot be made costs the job no record", () =>
+  partly({}, async (job) => {
+    await job.pre();
+    await job.step({ named: "first", token: PERSONAL.value, shell: "bash", times: 1, at: Date.now() });
+    const kept = job.kept();
+    rmSync(join(job.temp, "github-usage-tools"), { recursive: true });
+    await warns(job.post("success"), "report the job's GitHub usage");
+    assert.equal(job.summary(), "");
+    assert.equal(job.records().length, 1);
+    assert.deepEqual({ ...unzipped(job.services.artifacts[0].archive) }, kept);
+  }));
+
 test("records none of which says when its call was made are named and not uploaded", () =>
   partly({}, async (job) => {
     await job.pre();
