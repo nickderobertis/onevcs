@@ -1574,6 +1574,10 @@ fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha2
             "no author header",
         ),
         (
+            "author A <a@example.invalid> 1700000000 +0000",
+            "no committer header",
+        ),
+        (
             "author Nobody 1700000000 +0000\ncommitter C <c@example.invalid> 1700000000 +0000",
             "author is not",
         ),
