@@ -18,6 +18,9 @@ files:
     # journeys, so they can carry no suppression; their patches quote other
     # repositories' llmlint directives. The scenario sidecars and README stay judged.
     - "crates/onevcs/tests/fixtures/host-queries/recordings/**"
+    # The published Actions artifact client as esbuild bundles it, over 100,000 generated
+    # lines; the action's test holds it to its lockfile. The action's own sources stay judged.
+    - "actions/github-usage/dist/**"
 rationales: true
 # No `agents` block: the harness/model are NOT pinned here. `oneharness.toml`
 # (composed alongside this file) selects them in fallback mode — codex + gpt-6.1-sol

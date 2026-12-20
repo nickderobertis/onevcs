@@ -1,0 +1,13 @@
+{
+  "name": "onevcs-usage-action",
+  "private": true,
+  "type": "module",
+  "description": "The development tools of the github-usage action. A runner installs none of them.",
+  "license": "MIT",
+  "devDependencies": {
+    "@actions/artifact": "6.3.1",
+    "@actions/expressions": "0.3.61",
+    "esbuild": "0.28.2",
+    "yaml": "2.9.0"
+  }
+}

@@ -1,0 +1,251 @@
+// The action over whole jobs: its entry points, its bundled artifact client and this
+// branch's onevcs, in a job of two steps each handed a token of its own.
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { Job, released } from "./job.mjs";
+import { unzipped } from "./services.mjs";
+
+const WINDOWS = process.platform === "win32";
+const CALLS = 10;
+// Fixtures of the two types, of no account.
+const PERSONAL = { value: `github_pat_${"1".repeat(22)}_${"a".repeat(59)}`, type: "fine-grained-pat" };
+const INSTALLATION = { value: `ghs_${"b".repeat(36)}`, type: "installation" };
+const CHECK_RUN = { job: { check_run_id: 48211733052 }, strategy: { "job-index": 1, "job-total": 2 }, matrix: { os: "linux", shard: 2 } };
+const NO_CHECK_RUN = { ...CHECK_RUN, job: {} };
+const NO_MATRIX = { job: {}, strategy: { "job-index": 0, "job-total": 1 }, matrix: null };
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const credential = ({ value, type }) => ({ fingerprint: sha256(value).slice(0, 8), type });
+
+let release;
+/** What the action added to each case's requests, which the budget reads. */
+const cases = [];
+
+before(() => {
+  release = released();
+});
+after(() => {
+  release?.drop();
+  const kept = new URL("../../../target/budget-records/", import.meta.url);
+  mkdirSync(kept, { recursive: true });
+  writeFileSync(new URL("usage-action.json", kept), `${JSON.stringify({ cases }, null, 2)}\n`);
+});
+
+/** Runs `name` as one whole job, has `check` look at it, and holds it to what every job owes. */
+async function whole(name, { calls = CALLS, status = "success", apart = 0, beforePost, check, ...options }) {
+  const job = await Job.begin(release, options);
+  try {
+    const pre = await job.pre();
+    const added = job.added;
+    const began = Date.now();
+    if (calls > 0) {
+      await job.step({ named: "first", token: PERSONAL.value, shell: "bash", times: calls, at: began });
+      const shell = WINDOWS ? "pwsh" : "bash";
+      await job.step({ named: "second", token: INSTALLATION.value, shell, times: calls, at: began + apart, fails: status === "failure" });
+    }
+    await new Promise((passed) => setTimeout(passed, Math.max(0, began + apart - Date.now())));
+    const kept = job.kept();
+    await beforePost?.(job);
+    const post = await job.post(status);
+    assert.ok(post, "the runner runs post whatever became of the job");
+
+    assert.deepEqual([pre.code, post.code], [0, 0], job.printed);
+    await check({ job, pre, post, added, kept, records: job.records() });
+
+    assert.deepEqual(job.services.asked.elsewhere, [], "no git remote, nor any host but the services, is sent a request");
+    const held = [job.printed, job.summary(), ...Object.values(job.kept())];
+    for (const { archive } of job.services.artifacts) held.push(...Object.values(unzipped(archive ?? Buffer.alloc(22))));
+    for (const { value } of [PERSONAL, INSTALLATION])
+      assert.ok(!held.some((text) => text.includes(value)), "no token's value is written anywhere");
+    cases.push({ case: name, calls: 2 * calls, added: job.addedRequests(2 * calls) });
+  } finally {
+    await job.end();
+  }
+}
+
+/** Holds the records to the calls of both steps, as made by the job instance `instance`. */
+function holdsBothSteps(records, instance, job = "build") {
+  assert.equal(records.length, 2 * CALLS);
+  const ci = { repository: "acme/alpha", workflow: "CI", job, run_id: "77", run_attempt: "2", instance };
+  for (const [from, token] of [[0, PERSONAL], [CALLS, INSTALLATION]])
+    for (const record of records.slice(from, from + CALLS)) {
+      assert.equal(record.tool, "onevcs-gh");
+      const { runner_os: system, ...named } = record.ci;
+      assert.deepEqual(named, ci);
+      assert.ok(["Linux", "macOS", "Windows"].includes(system));
+      assert.deepEqual(record.credential, credential(token));
+    }
+}
+
+/** Holds what `post` printed to the report over the store, between the two entry points. */
+async function holdsTheReport({ job, post }, records, [began, ended]) {
+  const [, from, to] = /^GitHub usage · window (\d+)\.\.(\d+)$/m.exec(post.output) ?? assert.fail(post.output);
+  assert.ok(began[0] <= from && from <= began[1], "the window begins when pre ran");
+  // The range leaves its end out, so it names the second after.
+  assert.ok(ended[0] < to && to <= ended[1] + 1, "the window ends when post ran");
+  const report = await job.report(`${from}..${to}`);
+  assert.ok(post.output.startsWith(report), post.output);
+  assert.equal(job.summary(), `~~~~text\n${report}~~~~\n`);
+  for (const token of records.length ? [PERSONAL, INSTALLATION] : []) {
+    const { fingerprint, type } = credential(token);
+    const { tool, caller } = records.find((record) => record.credential.fingerprint === fingerprint);
+    const section = report.slice(report.indexOf(`token ${fingerprint} (${type})`)).split("───")[0];
+    assert.match(section, new RegExp(`Recorded calls: ${CALLS}\\n`));
+    assert.match(section, new RegExp(`^  ${tool} +${caller.replaceAll(".", "\\.")} +${CALLS} 100\\.0%$`, "m"));
+  }
+}
+
+/** Holds the one uploaded artifact to the store's files, under the name the contract gives. */
+function holdsTheArtifact({ job, kept, records }, of) {
+  const [artifact, ...others] = job.services.artifacts;
+  assert.deepEqual(others, []);
+  const seconds = records.map(({ at }) => Math.floor(Date.parse(at) / 1000));
+  const span = [Math.min(...seconds), Math.max(...seconds)];
+  assert.equal(artifact.created.name, `github-usage-${span.join("-")}-77-2-${of}`);
+  assert.equal(artifact.authorization, `Bearer ${job.runtimeToken}`);
+  assert.equal(artifact.created.workflow_run_backend_id, "workflow-run-backend");
+  assert.equal(artifact.created.expires_at, undefined, "the repository's own retention holds");
+  assert.equal(artifact.finalized.name, artifact.created.name);
+  assert.equal(artifact.finalized.hash, `sha256:${sha256(artifact.archive)}`);
+  const files = Object.entries(unzipped(artifact.archive)).filter(([name]) => !name.endsWith("/"));
+  assert.ok(files.length > 0);
+  assert.deepEqual(Object.fromEntries(files), kept);
+  return span;
+}
+
+const second = () => Math.floor(Date.now() / 1000);
+
+test("a job's calls are recorded, summarised and kept as its own artifact", async () => {
+  const began = [second()];
+  await whole("the job succeeds", {
+    contexts: CHECK_RUN,
+    apart: 1200,
+    async check(ran) {
+      const { job, pre, post, added, records } = ran;
+      assert.deepEqual([...pre.warnings, ...post.warnings], []);
+      assert.deepEqual(added.env, { ONEVCS_USAGE_DIR: job.store, ONEVCS_USAGE_CI_INSTANCE: "c48211733052" });
+      assert.deepEqual(added.path, [join(job.temp, "github-usage-tools", "shim")]);
+      holdsBothSteps(records, "c48211733052");
+      const [first, last] = holdsTheArtifact(ran, "build-c48211733052");
+      assert.ok(first < last);
+      assert.deepEqual(job.kept(), ran.kept, "the upload changes no record");
+      await holdsTheReport(ran, records, [[began[0], first], [last, second()]]);
+    },
+  });
+});
+
+test("a job that failed keeps its records as one that succeeded does", async () => {
+  const began = second();
+  const instance = `m1-${sha256(JSON.stringify(NO_CHECK_RUN.matrix)).slice(0, 8)}`;
+  await whole("the job fails", {
+    contexts: NO_CHECK_RUN,
+    status: "failure",
+    async check(ran) {
+      assert.deepEqual([...ran.pre.warnings, ...ran.post.warnings], []);
+      holdsBothSteps(ran.records, instance);
+      const [first, last] = holdsTheArtifact(ran, `build-${instance}`);
+      await holdsTheReport(ran, ran.records, [[began, first], [last, second()]]);
+    },
+  });
+});
+
+test("a job that made no call says so and uploads nothing", async () => {
+  const began = second();
+  await whole("the job makes no call", {
+    contexts: CHECK_RUN,
+    calls: 0,
+    async check(ran) {
+      assert.deepEqual([...ran.pre.warnings, ...ran.post.warnings], []);
+      assert.match(ran.job.summary(), /recorded no GitHub call/);
+      await holdsTheReport(ran, [], [[began, second()], [began, second()]]);
+      assert.deepEqual(ran.job.services.asked.artifacts, []);
+    },
+  });
+});
+
+test("with no artifact service the records stay where they are", async () => {
+  const began = second();
+  await whole("there is no artifact service", {
+    contexts: NO_MATRIX,
+    hasArtifacts: false,
+    async check(ran) {
+      const { job, post, kept, records, added } = ran;
+      assert.equal(added.env.ONEVCS_USAGE_CI_INSTANCE, "");
+      holdsBothSteps(records, "");
+      assert.equal(post.warnings.length, 1);
+      assert.match(post.warnings[0], /skipped the artifact upload: no Actions artifact service is reachable/);
+      assert.deepEqual(job.services.asked.artifacts, []);
+      assert.deepEqual(job.kept(), kept);
+      await holdsTheReport(ran, records, [[began, second()], [began, second()]]);
+    },
+  });
+});
+
+/** Holds `warnings` to one naming `operation` among them. */
+function names(warnings, operation) {
+  assert.ok(warnings.some((line) => line.startsWith(`::warning::github-usage: could not ${operation}: `)), `${operation}: ${warnings}`);
+}
+
+test("a runner directory nothing can be written to costs the job its records alone", async () => {
+  await whole("the install has no directory", {
+    contexts: CHECK_RUN,
+    unwritable: true,
+    check({ pre, post, added, records }) {
+      names(pre.warnings, "make the install's directory");
+      names(post.warnings, "report the job's GitHub usage");
+      assert.deepEqual([added.path, records], [[], []]);
+    },
+  });
+});
+
+test("a download the registry refuses costs the job its records alone", async () => {
+  await whole("the download is refused", {
+    contexts: CHECK_RUN,
+    refusesDownloads: true,
+    check({ job, pre, post, added, records }) {
+      assert.equal(pre.warnings.length, 1);
+      names(pre.warnings, "download onevcs-cli");
+      names(post.warnings, "report the job's GitHub usage");
+      assert.deepEqual([added.path, records], [[], []]);
+      assert.deepEqual(job.services.asked.artifacts, []);
+    },
+  });
+});
+
+test("records that cannot be read are named and not uploaded", async () => {
+  await whole("the summary's store cannot be read", {
+    contexts: CHECK_RUN,
+    beforePost(job) {
+      const records = join(job.store, "records");
+      rmSync(records, { recursive: true });
+      writeFileSync(records, "");
+    },
+    check({ job, post }) {
+      names(post.warnings, "read the job's records");
+      assert.deepEqual(job.services.asked.artifacts, []);
+    },
+  });
+});
+
+test("an artifact service that does not answer leaves the records where they are", async () => {
+  const closed = createServer();
+  await new Promise((listening) => closed.listen(0, "127.0.0.1", listening));
+  const { port } = closed.address();
+  await new Promise((stopped) => closed.close(stopped));
+  await whole("the artifact service is unreachable", {
+    contexts: CHECK_RUN,
+    beforePost(job) {
+      job.resultsUrl = `http://127.0.0.1:${port}/`;
+    },
+    check({ job, post, kept, records }) {
+      assert.equal(post.warnings.length, 1);
+      names(post.warnings, "upload the job's records");
+      holdsBothSteps(records, "c48211733052");
+      assert.deepEqual(job.kept(), kept);
+    },
+  });
+});

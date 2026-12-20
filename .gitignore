@@ -3,6 +3,8 @@
 # re-creates node_modules from the committed lockfile whenever it is missing.
 /node_modules
 /.nx
+# The usage action's development tools, installed from its own lockfile.
+/actions/github-usage/node_modules
 # Preserved command output (scripts/preserved-log.sh). Owner-only, truncated per
 # run, and never a source: it is the evidence a captured run leaves behind.
 /.logs

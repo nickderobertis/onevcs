@@ -1,0 +1,90 @@
+{
+  "name": "onevcs-usage-action",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:usage-action",
+    "lang:javascript",
+    // What CI's cross jobs run for: its test drives the built onevcs on each system.
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "actionSource": [
+      "{projectRoot}/**/*",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-usage/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage/Cargo.toml",
+      // The summary is this report, and the test holds what it prints of a job.
+      "{workspaceRoot}/crates/onevcs-usage-report/src/**/*",
+      "{workspaceRoot}/crates/onevcs-usage-report/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/usage.rs",
+      "{workspaceRoot}/crates/onevcs/src/usage/**/*",
+      "{workspaceRoot}/crates/onevcs/src/gh.rs",
+      "{workspaceRoot}/crates/onevcs/release/npm-build.mjs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt"
+    ]
+  },
+  "targets": {
+    "bootstrap": {
+      "command": "just _usage-action-bootstrap"
+    },
+    "lint": {
+      "command": "just _usage-action-lint",
+      "inputs": [
+        "{projectRoot}/**/*",
+        "sharedGlobals"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "test": {
+      "command": "just _usage-action-test",
+      "inputs": [
+        "actionSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/usage-action.json"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "test-quick": {
+      "command": "just _usage-action-test-quick",
+      "inputs": [
+        "actionSource"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
+    "budgets": {
+      "command": "just _usage-action-budgets",
+      "inputs": [
+        "{projectRoot}/budgets.yaml",
+        "{projectRoot}/requests-budget.mjs",
+        {
+          "dependentTasksOutputFiles": "target/budget-records/**/*",
+          "transitive": false
+        }
+      ],
+      "dependsOn": [
+        "test"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "lint",
+        "test",
+        "budgets"
+      ]
+    }
+  }
+}

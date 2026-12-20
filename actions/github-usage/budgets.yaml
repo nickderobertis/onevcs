@@ -1,0 +1,24 @@
+schema_version: 1
+budgets:
+  # Basis: design (a profiler may add no recurring request: pre downloads from the npm
+  # registry, the shim records what each call already returned, a report in a CI job looks no
+  # account up, and the upload goes to the Actions artifact service on the job's own runtime
+  # credential). Measurement source: telemetry, the record test/action.test.mjs writes.
+  # Check runtime: about 2 seconds.
+  - id: usage-action-added-requests
+    measure: reported
+    command: [node, requests-budget.mjs]
+    unit: requests
+    direction: max
+    threshold: 0
+    description: >-
+      GitHub requests the CI action adds to one job: GitHub API requests the usage action
+      adds to one whole job, every request the action test's GitHub API stand-in and its gh
+      stand-in received beyond those the job's own steps made, from pre's install, the
+      recording of the job's calls, post's summary and the artifact upload together, as the
+      highest over the test's cases. Workload: one CI job run whole, its two token-holding
+      steps making 10 recorded gh calls each (20 in all), once per case, 8 cases: the job
+      succeeding, failing, making no call and with no artifact service to upload to, and one
+      failure induced in each of the install's directory, its download, the summary's store
+      and the upload. About 170 jobs a day run the action. Detail: each case's count by
+      phase, with each request's method and path.

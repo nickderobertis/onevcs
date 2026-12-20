@@ -1,0 +1,27 @@
+name: GitHub usage
+description: >-
+  Record every GitHub request the job makes through gh, onevcs or onetaskgraph, print what
+  they spent at the end of the job, and keep the records as the job's own workflow artifact.
+author: nickderobertis
+
+# Not inputs to set: they are how a JavaScript action reads its own job, since the runner
+# evaluates a default in that job's contexts and gives the action nothing else that tells
+# one instance of a matrix job from another.
+inputs:
+  check_run_id:
+    description: Read by the action itself. Do not set it.
+    default: ${{ job.check_run_id }}
+  job_index:
+    description: Read by the action itself. Do not set it.
+    default: ${{ strategy.job-index }}
+  matrix:
+    description: Read by the action itself. Do not set it.
+    default: ${{ toJSON(matrix) }}
+
+runs:
+  using: node24
+  pre: src/pre.mjs
+  pre-if: always()
+  main: src/main.mjs
+  post: src/post.mjs
+  post-if: always()
