@@ -5299,6 +5299,7 @@ evidence, presence and value of `held_by`, `retirement`, `session`, `labels` and
 
 No registry, session, stream or other existing `$ONEVCS_HOME` file migrates.
 Disposable recovery proof caches may live only under `cache/recoverable/v1/`.
+What is kept there, and what removes it, is *What the recovery cache keeps*, below.
 Deleting, corrupting or making that cache unreadable changes no answer. Entries
 are derived only from immutable inputs, with complete Git-context guards; mutable
 holders, leases, publication, landing and supersession records remain fresh.
@@ -5346,6 +5347,89 @@ separate findings channel in which to carry that unanswered read alongside rows.
 The testing-provider state document advances to version 19 for `Recoverable.tip`;
 older provider documents remain readable with a defaulted tip. This changes no
 file shape in the real Git provider’s `$ONEVCS_HOME`.
+
+### What the recovery cache keeps, and what removes the rest
+
+`cache/recoverable/v1/git/` holds one stored answer a file, and `stores/` what each object
+store held. Both keep their format, names, keys and validity rules, so an `onevcs` released
+before this goes on sharing them. Two things remove what is no longer in use, and neither
+changes an answer: a record or a file that cannot be read or written, or a race that is lost,
+costs a later read time and fails no read and no close.
+
+**A read records which answers it used.** While a public read works out one thing, every file of
+`git/` it reuses or stores is noted, and when that work ends without an error one *uses record*
+is written by atomic rename, at `uses/<name>.json`:
+
+```json recovery-uses-record
+{"version": 1, "reader": "recovery", "checkout": "/home/me/src/project",
+ "about": "4f2c1d0e9b8a7f6e5d4c3b2a190817263544f5e6",
+ "against": "90ab12cd34ef56ab78cd90ef12ab34cd56ef78ab",
+ "entries": ["00048ac0046dae20d70f7d1deec1cd97fc1442c6e558f2f5d7403d35b4c2bc3d.json"]}
+```
+
+| Field | Type | Holds |
+|---|---|---|
+| `version` | integer, `1` | The shape of this record |
+| `reader` | string | One word for the public read the work was done for: `recovery`, `landing`, `session`, `holders` or `sweep` |
+| `checkout` | string | Absolute path of the checkout the work was asked in |
+| `about` | string | The branch tip's full commit id. For the check of what a base gained, the base's full ref name |
+| `against` | string | The full commit id of the base it was compared with |
+| `entries` | array of strings | File names in `git/`, sorted |
+
+`<name>` is the SHA-256, in hex, of `reader`, `checkout` and `about` joined by NUL. Where the
+record already there has the same `against`, the new entries join its own. Where it has another,
+it is replaced, and every file only it named is deleted. A record that would not change is not
+rewritten. Every entry a read leaves stored is named by a record.
+
+A branch that landed, or that holds nothing beyond its base, is finished, whether or not it is
+deleted: the read that finds so deletes the entries this work used and those an earlier record
+of it names, sparing one that other work of the same read used for an unfinished branch, and
+leaves no record. A branch landed only in part, or one nothing could decide about, is not
+finished. An entry another record still names may be deleted; that reader works it out again.
+
+**A close cleans up.** `Git::close_session`, and so `onevcs session close`, ends with a pass over
+`git/`, `stores/` and `uses/`, when one is due: 1 hour after the last, or at the next close while
+the last left files unexamined. One pass runs at a time, and a close that finds another running
+makes none. A pass opens or deletes at most 20,000 files of the cache. It removes:
+
+- each uses record, with the entries it names, whose checkout is gone, or whose `about` is neither
+  the commit of any ref in that checkout nor, for a ref name, a ref there. This covers a branch
+  that moved, and one deleted before any read found it finished;
+- each file whose format is not the running build's, and each staged `.tmp` file, once it was last
+  written over 1 day ago. The day is what lets two versions share one state root;
+- each file last used over 14 days ago.
+
+A file's modification time is its last use: a read that reuses a file more than 1 day after it
+sets it to now, and otherwise leaves it alone. The pass reads refs, starts no git process and
+deletes nothing else, and a checkout it cannot read, as opposed to one that is gone, keeps its
+records. Where it ended is `cleanup.json`:
+
+```json recovery-cleanup
+{"version": 1, "finished_at": "2026-12-20T09:00:00Z", "more": true,
+ "after": "git/00048ac0046dae20d70f7d1deec1cd97fc1442c6e558f2f5d7403d35b4c2bc3d.json"}
+```
+
+| Field | Type | Holds |
+|---|---|---|
+| `version` | integer, `1` | The shape of this file |
+| `finished_at` | string | When the last pass ended, RFC 3339 |
+| `more` | boolean | Whether that pass left files unexamined |
+| `after` | string | Present only while `more` is true: the last file examined, as `<directory>/<file name>` |
+
+A pass examines `uses/`, `git/` and `stores/` in that order, each by file name, and one that
+follows an unfinished pass begins at the first place after `after`, whether or not that file is
+still there. It begins at the beginning where `after` is missing or unreadable.
+
+The pass runs at a session's close and nowhere else, and no recovery read makes one. So on a host
+that never closes a session, nothing removes old formats, files unused for 14 days, or the answers
+of deleted and moved branches.
+
+**Diagnostics.** Where `ONEVCS_CLEANUP_DIAGNOSTICS` names a file, each pass appends one JSON line:
+its `pid`, `finished_at` and `took_ms`, how many files it `listed`, `examined` (opened or deleted)
+and `removed`, and `more`. It names no file, repository or branch, and a line that cannot be
+written changes nothing.
+
+Public items, commands, flags and event kinds added: none.
 
 
 ### Private work informs public repositories, and public output never names it

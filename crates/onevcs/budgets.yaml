@@ -85,6 +85,50 @@ budgets:
       sweep, branches examined, branches decided from records alone, branches the host
       was asked about, and requests by kind (merged-state view, open list, merge time).
 
+  # Basis: arithmetic. One stored list is 20,000 x (64 bytes + a 6-byte escaped separator)
+  # = 1.4 MB and a branch stores two against its base, one each way, so one base position
+  # is 6 x 2 x 1.4 = 16.8 MB, plus under 2 MB of logs and store listings. Two positions
+  # held at once would be about 34 MB and all 20 about 336 MB, so 25 MB fails if a single
+  # superseded position stays. Measurement source: telemetry, the record the onevcs-recovery
+  # journey `recovery_cleanup.rs` writes. Check runtime: about 40 seconds.
+  - id: recovery-cache-size
+    measure: reported
+    command: [node, scripts/recovery-cache-size-budget.mjs]
+    unit: megabytes
+    direction: max
+    threshold: 25
+    description: >-
+      Recovery cache size after a busy stretch: disk space, in allocated blocks, that
+      everything under the state root's cache/recoverable/v1 holds after the last read of
+      the workload. Workload: one repository with 6 unfinished branches, each differing
+      from the base in 20,000 paths of about 64 bytes spread over at least 600
+      directories, so git's own listing is stored rather than answered in process; the
+      base moves 20 times, each move touching one path of every branch, and one
+      whole-host `onevcs recoverable --all --json` follows each move. Detail, unbudgeted:
+      bytes in git/, stores/ and uses/, entries written and removed over the workload,
+      entries named by no uses record, and the bytes the last read opened.
+  # Basis: estimate, from figures taken on a developer host on 2026-12-20: listing and
+  # reading the metadata of 80,432 cache files took 0.28 s, opening 20,000 and reading 64
+  # bytes of each 0.37 s, and deleting 20,000 files of 20 KB 0.15 s, so one pass is about
+  # 0.9 s on top of a close of about 1 s, with room for a slower CI runner. Measurement
+  # source: telemetry, the record the onevcs-recovery journey `recovery_cleanup.rs` writes.
+  # Check runtime: about 20 seconds.
+  - id: session-close-backlog-time
+    measure: reported
+    command: [node, scripts/session-close-backlog-time-budget.mjs]
+    unit: seconds
+    direction: max
+    threshold: 3
+    description: >-
+      Session close time with a full recovery cache: wall time of the slowest `onevcs
+      session close` process, from spawn to exit, among the closes that drain the
+      workload's cache. Workload: a state root whose recovery cache holds 100,000 entries
+      of about 20 KB, 80,000 of them in an older format and 20,000 current, all last
+      written 20 days ago, and sessions of one small repository closed one after another
+      until the cleanup has nothing left to examine. Detail, unbudgeted: each close's time
+      and the files it examined and removed, and the same close over an empty cache, so
+      the cleanup's own share is visible.
+
   # Basis: five consecutive developer-host measurements with privateterms 0.1.2;
   # median 5.483166 s plus 25%, rounded up to the next half second (7 s). The
   # unchanged workload is enforced on CI; reader runtime about two seconds.

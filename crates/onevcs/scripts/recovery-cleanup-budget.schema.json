@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Record",
+  "description": "The record the two budgets' readers read, and nothing else writes.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "stretch": {
+      "$ref": "#/$defs/Stretch"
+    },
+    "backlog": {
+      "$ref": "#/$defs/Backlog"
+    },
+    "load1": {
+      "type": "number",
+      "format": "double"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "build",
+    "stretch",
+    "backlog",
+    "load1"
+  ],
+  "$defs": {
+    "Build": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "binary": {
+          "type": "string"
+        },
+        "binary_sha256": {
+          "type": "string"
+        },
+        "source_sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "binary",
+        "binary_sha256",
+        "source_sha256"
+      ]
+    },
+    "Stretch": {
+      "description": "The cache after the last read of the busy stretch, and what went through it.",
+      "type": "object",
+      "properties": {
+        "branches": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "paths": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "directories": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "moves": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "everything": {
+          "$ref": "#/$defs/Held"
+        },
+        "git": {
+          "$ref": "#/$defs/Held"
+        },
+        "stores": {
+          "$ref": "#/$defs/Held"
+        },
+        "uses": {
+          "$ref": "#/$defs/Held"
+        },
+        "written": {
+          "description": "Entries of `git/` that appeared and went between one read's end and the next's.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "unnamed": {
+          "description": "Entries left that no uses record names.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "last_read_opened_bytes": {
+          "description": "The stored bytes the last read opened.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "reads_ms": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "branches",
+        "paths",
+        "directories",
+        "moves",
+        "everything",
+        "git",
+        "stores",
+        "uses",
+        "written",
+        "removed",
+        "unnamed",
+        "last_read_opened_bytes",
+        "reads_ms"
+      ]
+    },
+    "Held": {
+      "description": "One directory of the cache, or all of it.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "allocated_bytes": {
+          "description": "The disk space of its files and directories, in the blocks allocated to them.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "files",
+        "bytes",
+        "allocated_bytes"
+      ]
+    },
+    "Backlog": {
+      "type": "object",
+      "properties": {
+        "older_format": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "current_format": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "entry_bytes": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "age_days": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "closes": {
+          "description": "The closes that drained the cache, in order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Close"
+          }
+        },
+        "empty": {
+          "description": "The same close over a cache holding nothing.",
+          "$ref": "#/$defs/Close"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "older_format",
+        "current_format",
+        "entry_bytes",
+        "age_days",
+        "closes",
+        "empty"
+      ]
+    },
+    "Close": {
+      "description": "One `session close`, from spawn to exit.",
+      "type": "object",
+      "properties": {
+        "wall_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "examined": {
+          "description": "The files its pass opened or deleted, and those it deleted.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "removed": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pass_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "more": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "wall_ms",
+        "examined",
+        "removed",
+        "pass_ms",
+        "more"
+      ]
+    }
+  },
+  "x-workload": {
+    "stretch": {
+      "branches": 6,
+      "paths": 20000,
+      "directories": 625,
+      "moves": 20
+    },
+    "backlog": {
+      "older_format": 80000,
+      "current_format": 20000,
+      "entry_bytes": 20000,
+      "age_days": 20
+    }
+  }
+}

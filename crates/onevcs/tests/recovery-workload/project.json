@@ -25,6 +25,9 @@
         "{workspaceRoot}/crates/onevcs/scripts/draft-early-lift-budget*",
         "{workspaceRoot}/crates/onevcs/scripts/retire-hour-host-requests-budget*",
         "{workspaceRoot}/crates/onevcs/scripts/boundary-sanitize-budget*",
+        "{workspaceRoot}/crates/onevcs/scripts/recovery-cleanup-budget*",
+        "{workspaceRoot}/crates/onevcs/scripts/recovery-cache-size-budget*",
+        "{workspaceRoot}/crates/onevcs/scripts/session-close-backlog-time-budget*",
         "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
         "{workspaceRoot}/crates/onevcs-testing/src/lib.rs",
         "{workspaceRoot}/scripts/recoverable*.mjs",
@@ -42,6 +45,7 @@
         "{workspaceRoot}/target/budget-records/boundary-sanitize.json",
         "{workspaceRoot}/target/budget-records/draft-hold.json",
         "{workspaceRoot}/target/budget-records/retire-hour.json",
+        "{workspaceRoot}/target/budget-records/recovery-cleanup.json",
         "{workspaceRoot}/target/budget-records/recoverable-invocation.json",
         "{workspaceRoot}/target/budget-records/onevcs",
         "{workspaceRoot}/target/coverage/onevcs-recovery.profdata"
@@ -64,6 +68,9 @@
         "{workspaceRoot}/crates/onevcs/scripts/draft-early-lift-budget*",
         "{workspaceRoot}/crates/onevcs/scripts/retire-hour-host-requests-budget*",
         "{workspaceRoot}/crates/onevcs/scripts/boundary-sanitize-budget*",
+        "{workspaceRoot}/crates/onevcs/scripts/recovery-cleanup-budget*",
+        "{workspaceRoot}/crates/onevcs/scripts/recovery-cache-size-budget*",
+        "{workspaceRoot}/crates/onevcs/scripts/session-close-backlog-time-budget*",
         "{workspaceRoot}/crates/onevcs/tests/fixtures/gh",
         "{workspaceRoot}/crates/onevcs-testing/src/lib.rs",
         "{workspaceRoot}/scripts/recoverable*.mjs",
@@ -81,6 +88,7 @@
         "{workspaceRoot}/target/budget-records/boundary-sanitize.json",
         "{workspaceRoot}/target/budget-records/draft-hold.json",
         "{workspaceRoot}/target/budget-records/retire-hour.json",
+        "{workspaceRoot}/target/budget-records/recovery-cleanup.json",
         "{workspaceRoot}/target/budget-records/recoverable-invocation.json",
         "{workspaceRoot}/target/budget-records/onevcs"
       ]

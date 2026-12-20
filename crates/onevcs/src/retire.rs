@@ -2199,7 +2199,9 @@ impl<'a> Census<'a> {
             differing = match &fork {
                 Some(fork) => {
                     let paths = git::changed_paths(asked, fork, tip)?;
-                    git::differing_among(asked, tip, base_tip, &paths)?
+                    // Base first, as the landing tiers ask which paths differ, so that one
+                    // answer serves both rather than its mirror image beside it.
+                    git::differing_among(asked, base_tip, tip, &paths)?
                 }
                 None => git::changed_paths(asked, base_tip, tip)?,
             };

@@ -10266,6 +10266,144 @@ fn the_release_job_and_ci_are_wired_to_the_scripts_that_carry_and_check_the_comp
     );
 }
 
+/// The fields of the amendment's table whose first row is `version`, under the JSON block
+/// tagged `tag`.
+fn tabled_fields(amendment: &str, tag: &str) -> Vec<String> {
+    let (_, after) = amendment
+        .split_once(&format!("```json {tag}\n"))
+        .unwrap_or_else(|| panic!("the amendment spells a {tag} block"));
+    after
+        .lines()
+        .skip_while(|line| !line.starts_with("| `version`"))
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| {
+            let (name, _) = line[3..].split_once('`').expect("a field in backticks");
+            name.to_owned()
+        })
+        .collect()
+}
+
+/// The fields a private struct of the crate declares, each with whether it may be absent.
+fn declared_fields(source: &str, name: &str) -> Vec<(String, bool)> {
+    let (_, body) = source
+        .split_once(&format!("struct {name} {{\n"))
+        .unwrap_or_else(|| panic!("the crate declares {name}"));
+    let (body, _) = body.split_once("\n}").expect("the struct ends");
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//") && !line.starts_with('#'))
+        .map(|line| {
+            let line = line.strip_prefix("pub(super) ").unwrap_or(line);
+            let (field, of) = line.split_once(": ").expect("a field and its type");
+            (field.to_owned(), of.starts_with("Option<"))
+        })
+        .collect()
+}
+
+#[test]
+fn the_recovery_cache_amendment_states_the_records_and_the_limits_the_code_has() {
+    let doc = contract();
+    let (_, amendment) = doc
+        .split_once("### What the recovery cache keeps, and what removes the rest\n")
+        .expect("the amendment is in the contract");
+    let (amendment, _) = amendment.split_once("\n### ").expect("a section follows");
+    let uses = repo_file("crates/onevcs/src/recovery_cache/uses.rs");
+    let cleanup = repo_file("crates/onevcs/src/recovery_cache/cleanup.rs");
+
+    // Each document, field for field: the table, the example and the struct that writes it.
+    for (tag, source, name) in [
+        ("recovery-uses-record", &uses, "Record"),
+        ("recovery-cleanup", &cleanup, "Cleanup"),
+    ] {
+        let declared = declared_fields(source, name);
+        let names: Vec<&String> = declared.iter().map(|(field, _)| field).collect();
+        let documented = tabled_fields(amendment, tag);
+        assert_eq!(documented.iter().collect::<Vec<_>>(), names, "{tag}");
+        let (_, example) = amendment
+            .split_once(&format!("```json {tag}\n"))
+            .expect("the example");
+        let (example, _) = example.split_once("```").expect("the block ends");
+        let example: serde_json::Map<String, Value> =
+            serde_json::from_str(example).expect("the example is JSON");
+        assert_eq!(
+            example.keys().collect::<BTreeSet<_>>(),
+            names.iter().copied().collect(),
+            "{tag}: the example carries every field"
+        );
+        for line in amendment
+            .lines()
+            .filter(|line| line.contains("| integer, `"))
+        {
+            assert!(line.starts_with("| `version` | integer, `1` |"), "{line}");
+        }
+        assert_eq!(example["version"], 1, "{tag}");
+        assert!(
+            source.contains("const VERSION: u32 = 1;"),
+            "{tag}: the code writes the version the amendment states"
+        );
+        let absent: Vec<&String> = declared
+            .iter()
+            .filter(|(_, optional)| *optional)
+            .map(|(field, _)| field)
+            .collect();
+        let stated: Vec<String> = amendment
+            .lines()
+            .filter(|line| tag == "recovery-cleanup" && line.contains("| Present only while"))
+            .map(|line| line[3..].split_once('`').expect("a field").0.to_owned())
+            .collect();
+        assert_eq!(stated.iter().collect::<Vec<_>>(), absent, "{tag}");
+    }
+
+    // The word each public read's records carry.
+    let (_, words) = uses
+        .split_once("fn word(self) -> &'static str {")
+        .expect("uses.rs spells each reader's word");
+    let (words, _) = words.split_once("\n    }\n").expect("the function ends");
+    let reader = amendment
+        .lines()
+        .find(|line| line.starts_with("| `reader`"))
+        .expect("the reader's row");
+    let words: Vec<String> = words
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(|word| format!("`{word}`"))
+        .collect();
+    let (last, rest) = words.split_last().expect("at least one reader");
+    assert!(
+        reader.contains(&format!("{} or {last}", rest.join(", "))),
+        "{words:?}: {reader}"
+    );
+
+    // The four limits, each as its constant has it and as the amendment says it.
+    let prose = amendment.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (constant, stated) in [
+        (
+            "const INTERVAL: Duration = Duration::from_secs(60 * 60);",
+            "when one is due: 1 hour after the last",
+        ),
+        (
+            "const SETTLING: Duration = Duration::from_secs(24 * 60 * 60);",
+            "once it was last written over 1 day ago",
+        ),
+        (
+            "const SETTLING: Duration = Duration::from_secs(24 * 60 * 60);",
+            "more than 1 day after it sets it to now",
+        ),
+        (
+            "const UNUSED: Duration = Duration::from_secs(14 * 24 * 60 * 60);",
+            "each file last used over 14 days ago",
+        ),
+        (
+            "const FILES: usize = 20_000;",
+            "opens or deletes at most 20,000 files of the cache",
+        ),
+    ] {
+        assert!(cleanup.contains(constant), "{constant}");
+        assert!(prose.contains(stated), "{stated}");
+    }
+}
+
 #[test]
 fn recovery_detail_and_tip_match_the_declared_wire_surface() {
     use onevcs::Detail;

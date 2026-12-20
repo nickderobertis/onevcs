@@ -4116,40 +4116,32 @@ pub struct Lines {
 
 /// The lines two commits differ by, as git counts them.
 ///
-/// `--numstat` rather than the `--shortstat` beside it: what comes back is
-/// tab-separated numbers rather than a sentence, so nothing here depends on how a
-/// locale spells "insertions". A file git compares as binary has no line count and it
-/// says so with `-`; that file is skipped rather than counted as nought, because
-/// nought is a number and this is the absence of one. Renames are not detected, for
-/// the reason every other comparison in this module declines them: a rename reported
-/// under its destination alone hides the lines the source took with it.
+/// `--shortstat` rather than `--numstat`, whose line a path was a megabyte of the
+/// recovery cache for a branch of many, kept for two numbers. Each number is found by the
+/// sign git writes after it, whatever it calls it. A file git compares as binary has no
+/// line count and is in neither. Renames are not detected, for the reason every other
+/// comparison in this module declines them: a rename reported under its destination alone
+/// hides the lines the source took with it.
 pub fn line_change<'a>(cwd: impl Into<Asked<'a>>, from: &str, to: &str) -> Result<Lines> {
-    let listed = checked_in(
-        cwd.into(),
-        &["diff", "--numstat", "--no-renames", from, to, "--"],
-    )?;
-    let mut counted = Lines::default();
-    for line in listed.stdout.lines().filter(|line| !line.trim().is_empty()) {
-        let unreadable = || Error::Invalid {
-            reason: format!(
-                "git diff --numstat {from} {to} printed {line:?}, which is not a count of lines \
-                 and a path"
-            ),
+    let summary = shortstat(cwd.into(), from, to)?;
+    let counted = |sign: &str| -> Result<u64> {
+        let Some(part) = summary.split(',').find(|part| part.ends_with(sign)) else {
+            return Ok(0);
         };
-        let (added, rest) = line.split_once('\t').ok_or_else(unreadable)?;
-        let (removed, _path) = rest.split_once('\t').ok_or_else(unreadable)?;
-        // Both or neither: git writes `-` for each side of a binary file, and a pair
-        // that is half a number is a line this cannot read rather than one to
-        // half-count.
-        if added == "-" && removed == "-" {
-            continue;
-        }
-        let added: u64 = added.parse().map_err(|_| unreadable())?;
-        let removed: u64 = removed.parse().map_err(|_| unreadable())?;
-        counted.added = counted.added.saturating_add(added);
-        counted.removed = counted.removed.saturating_add(removed);
-    }
-    Ok(counted)
+        part.split_whitespace()
+            .next()
+            .and_then(|count| count.parse().ok())
+            .ok_or_else(|| Error::Invalid {
+                reason: format!(
+                    "git diff --shortstat {from} {to} printed {part:?}, which is not a count of \
+                     lines"
+                ),
+            })
+    };
+    Ok(Lines {
+        added: counted("(+)")?,
+        removed: counted("(-)")?,
+    })
 }
 
 /// What one commit records, in the facts two copies of a branch are told apart by.
@@ -4376,6 +4368,15 @@ fn oldest_of_one_line(
 /// The most commits [`oldest_of_one_line`] compares two by two before leaving them to git.
 const ONE_LINE_LIMIT: usize = 16;
 
+/// Git's one-line summary of a comparison, which is nothing where no file differs.
+fn shortstat(cwd: Asked<'_>, from: &str, to: &str) -> Result<String> {
+    Ok(checked_in(
+        cwd,
+        &["diff", "--shortstat", "--no-renames", from, to, "--"],
+    )?
+    .trimmed())
+}
+
 /// How many files git says two commits differ in.
 ///
 /// `--shortstat` is a count and a summary, in ASCII whatever a repository names its
@@ -4383,11 +4384,7 @@ const ONE_LINE_LIMIT: usize = 16;
 /// second copy of it. It counts what the listing lists, so it declines rename
 /// detection for the same reason the listing does.
 fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
-    let summary = checked_in(
-        cwd,
-        &["diff", "--shortstat", "--no-renames", from, to, "--"],
-    )?
-    .trimmed();
+    let summary = shortstat(cwd, from, to)?;
     // Nothing at all is what git prints when no file changed, and it is the only
     // summary that means zero: anything else this cannot read a count out of is an
     // answer to refuse rather than to round down, since rounding it down would say

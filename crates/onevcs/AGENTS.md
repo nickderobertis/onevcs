@@ -829,6 +829,31 @@ minutes. Three things are easy to undo.
   names it. Each is stat'ed relative to its listed directory, and a worktree's
   `.gitattributes` files are read where a listing names one.
 
+**What a proof is kept for is recorded by the work that used it** (`recovery_cache/uses.rs`,
+and the pass in `recovery_cache/cleanup.rs`; the amendment in `docs/contract.md` states both).
+Seven things are easy to undo.
+
+- **A public read that stores answers opens `scope_for` with its reader, and stores only inside
+  `begin`…`end`.** An answer made outside any work is not stored, since no record would name it:
+  a new read of a branch that suddenly starts git on every call is missing its `begin`. Work begun
+  inside other work is part of it, and work dropped without `end` is work an error ended.
+- **Records are settled when the scope ends, never as each piece of work does**: only then is it
+  known which entries an unfinished branch also used.
+- **Work that moves a decision forward without deriving it still settles its record**
+  (`serve_recorded`), or the old base's answers outlive every read that could drop them.
+- **An answer the memo repeats is used again** (`git::memoized`'s `proof`), so a branch that shares
+  one with the branch asked first names it too.
+- **A finished branch's short answers stay in this process's memory**, which is what keeps a
+  repeated `landing_status` of a landed branch from starting git (`tests/e2e/repeated_reads.rs`).
+- **Every document of the cache starts with its version**, after a digest line in two kinds of
+  `stores/`: the pass reads nothing else of one, and deletes what does not.
+- **A file is in use only where a reuse says so on it** (`recovery_cache::used`). A read that
+  relies on a file it does not open says so too, or a quiet host loses it after two weeks.
+
+`tests/e2e/recovery_cleanup.rs` holds what is kept and removed; what the cache holds over moving
+bases and what a close costs over a full one are budgets `tests/recovery-workload/recovery_cleanup.rs`
+measures. `ONEVCS_CLEANUP_DIAGNOSTICS=<file>` is a pass's own account of itself.
+
 `tests/e2e/labels.rs` drives ref churn, each overlay and the configuration categories
 against uncached git; `tests/recovery-workload/churn.rs` holds the workload fixture's warm
 read under a concurrent ref writer to the registered warm budgets.
@@ -859,8 +884,8 @@ Five things are easy to undo.
   These reads, and the proofs of a listing of changed paths or of whether any
   changed, are keyed by the context that compares no content, so the worktree's
   `.gitattributes` walk — every directory of the checkout, 200 ms on a real one — is
-  paid only by the comparisons that still go through git (`merge-tree`, `--shortstat`
-  and `--numstat`). Keep those there: the small proof-cache journeys in
+  paid only by the comparisons that still go through git (`merge-tree` and
+  `--shortstat`). Keep those there: the small proof-cache journeys in
   `tests/e2e/labels.rs` observe reuse and invalidation through the proofs they store.
   An attribute can move a listing or `--quiet` only through a driver the configuration
   defines (`diff.<driver>.command` with `trustExitCode`, `textconv`, `diff.external`),

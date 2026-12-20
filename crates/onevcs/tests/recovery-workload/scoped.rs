@@ -8,7 +8,6 @@
 //! selection reads, and the two counts are held to each other.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
 use onevcs::testing::{self, SessionSeed};
@@ -23,44 +22,37 @@ struct Opened {
     streams: usize,
 }
 
-/// An inotify watch on the two record directories, open for one read.
-struct Watch {
+/// An inotify watch on some directories, open for one read.
+pub(super) struct Watch {
     fd: i32,
-    sessions: i32,
-    streams: i32,
+    directories: Vec<i32>,
 }
 
 impl Watch {
-    fn on(home: &Path) -> Self {
+    pub(super) fn on(directories: &[std::path::PathBuf]) -> Self {
         // SAFETY: plain syscalls on a descriptor this value owns; every path is a
         // NUL-terminated copy that outlives the call.
         unsafe {
             let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
             assert!(fd >= 0, "inotify is available");
-            let add = |directory: &str| {
-                let path =
-                    std::ffi::CString::new(home.join(directory).as_os_str().as_encoded_bytes())
+            let directories = directories
+                .iter()
+                .map(|directory| {
+                    let path = std::ffi::CString::new(directory.as_os_str().as_encoded_bytes())
                         .expect("watched path");
-                let wd = libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN);
-                assert!(wd >= 0, "{directory} is watched");
-                wd
-            };
-            let sessions = add("sessions");
-            let streams = add("streams");
-            Self {
-                fd,
-                sessions,
-                streams,
-            }
+                    let wd = libc::inotify_add_watch(fd, path.as_ptr(), libc::IN_OPEN);
+                    assert!(wd >= 0, "{} is watched", directory.display());
+                    wd
+                })
+                .collect();
+            Self { fd, directories }
         }
     }
 
-    /// Every open reported since the watch was set, refusing a queue that overflowed.
-    fn opened(self) -> Opened {
-        let mut opened = Opened {
-            sessions: 0,
-            streams: 0,
-        };
+    /// Every file opened since the watch was set, by its directory's place in the list and
+    /// its name, refusing a queue that overflowed.
+    pub(super) fn opened(self) -> Vec<(usize, String)> {
+        let mut opened = Vec::new();
         let mut buffer = vec![0_u8; 1 << 16];
         loop {
             // SAFETY: reads into a buffer this function owns, at most its length.
@@ -85,10 +77,10 @@ impl Watch {
                 // A named event is a file in the directory; an unnamed one is the
                 // directory itself being listed.
                 if len > 0 && mask & libc::IN_ISDIR == 0 {
-                    if wd == self.sessions {
-                        opened.sessions += 1;
-                    } else if wd == self.streams {
-                        opened.streams += 1;
+                    if let Some(directory) = self.directories.iter().position(|one| *one == wd) {
+                        let name = &buffer[at + 16..at + 16 + len];
+                        let name = name.split(|byte| *byte == 0).next().unwrap_or_default();
+                        opened.push((directory, String::from_utf8_lossy(name).into_owned()));
                     }
                 }
                 at += 16 + len;
@@ -106,9 +98,19 @@ fn warm_opens(fixture: &onevcs_testing::recovery::Fixture) -> (Vec<Value>, Opene
     // a filesystem tick could hide a change in.
     std::thread::sleep(Duration::from_millis(2100));
     let primed = super::query(fixture, "decision", false, None, None);
-    let watch = Watch::on(&fixture.home);
+    let watch = Watch::on(&["sessions", "streams"].map(|kept| fixture.home.join(kept)));
     let rows = super::query(fixture, "decision", false, None, None);
-    let opened = watch.opened();
+    let files = watch.opened();
+    let in_directory = |at| {
+        files
+            .iter()
+            .filter(|(directory, _)| *directory == at)
+            .count()
+    };
+    let opened = Opened {
+        sessions: in_directory(0),
+        streams: in_directory(1),
+    };
     assert_eq!(rows, primed, "an unchanged host answers the same rows");
     (rows, opened)
 }
