@@ -540,6 +540,9 @@ fn the_usage_action_follows_what_its_job_runs_and_the_cross_jobs_follow_the_acti
         ("crates/onevcs/src/usage/shim.rs", true),
         ("crates/onevcs/src/gh.rs", true),
         ("crates/onevcs/release/npm-build.mjs", true),
+        ("crates/onevcs-usage-report/src/render.rs", true),
+        // A job's summary asks for no other job's records.
+        ("crates/onevcs-usage-report/src/ci.rs", false),
         ("crates/onevcs/src/publish.rs", false),
         ("crates/onevcs/tests/e2e/usage_store.rs", false),
         ("crates/onevcs/tests/usage-workload/budgets.yaml", false),
@@ -573,6 +576,58 @@ fn the_usage_action_follows_what_its_job_runs_and_the_cross_jobs_follow_the_acti
         quick.contains("onevcs-usage-action:test-quick"),
         "{quick:?}"
     );
+}
+
+#[test]
+fn the_usage_action_s_journeys_run_again_for_what_they_read_and_not_for_its_budget_or_its_prose() {
+    let checkout = Checkout::new();
+    // llmlint: ignore-block[e2e_not_mocked,tests_mirror_real_usage] what is under test is the
+    // cache key Nx makes of the target's declared inputs, and the journeys themselves would
+    // take a release build and a registry to say nothing more of it. The declarations,
+    // `nx.json`, `scripts/nx.sh`, Nx and its cache are the real ones; only the recipe bodies
+    // are counters.
+    let journeys = checkout.outside.join("action-runs");
+    count_runs_of(&checkout, "_usage-action-test", &journeys);
+    count_runs_of(
+        &checkout,
+        "_usage-action-bootstrap",
+        &checkout.outside.join("bootstrap-runs"),
+    );
+    // llmlint: ignore-end[e2e_not_mocked,tests_mirror_real_usage]
+    let ran = || {
+        Reported::from(
+            checkout
+                .command("bash")
+                .args(["scripts/nx.sh", "run", "onevcs-usage-action:test"])
+                .output()
+                .expect("the tier runs"),
+        )
+        .succeeded();
+        runs(&journeys)
+    };
+    assert_eq!(ran(), 1, "a cold cache runs them");
+    assert_eq!(ran(), 1, "an unchanged tree replays them");
+    for (path, reads) in [
+        ("action.yml", true),
+        ("build.mjs", true),
+        ("dist/artifact.cjs", true),
+        ("package-lock.json", true),
+        ("src/post.mjs", true),
+        ("test/services.mjs", true),
+        ("budgets.yaml", false),
+        ("requests-budget.mjs", false),
+        ("AGENTS.md", false),
+    ] {
+        let path = format!("actions/github-usage/{path}");
+        assert!(checkout.root.join(&path).is_file(), "{path} is there");
+        let before = runs(&journeys);
+        checkout.append(&path);
+        assert_eq!(
+            ran(),
+            before + usize::from(reads),
+            "after a change to {path}"
+        );
+    }
 }
 
 #[test]
