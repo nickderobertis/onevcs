@@ -20,9 +20,9 @@ mod compaction;
 mod host;
 mod reading;
 
-use compaction::{clear_of_midnight, files, gunzip, until, Files};
+use compaction::{clear_of_the_hour_s_end, files, gunzip, hour_of, until, Files};
 #[cfg(target_os = "linux")]
-use compaction::{contents, hour_of, waits_for_a_lock, working_in, Held};
+use compaction::{contents, waits_for_a_lock, working_in, Held};
 use host::{
     archive, archive_of, by, call, calls, climbing, core, graphql, gzip, job, keep, now, pat,
     permit, rate_limited, read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk,
@@ -3775,7 +3775,7 @@ fn any_gh_is_written_down(desk: &Desk) -> impl Fn() -> bool {
 
 #[test]
 fn compaction_keeps_thirty_days_of_records_and_nothing_made_of_them() {
-    clear_of_midnight();
+    clear_of_the_hour_s_end();
     let desk = Desk::new();
     let mine = pat("mine");
     let remote = std::net::TcpListener::bind("127.0.0.1:0").expect("a git remote");
@@ -4644,6 +4644,84 @@ fn compaction_waits_for_a_report_filling_or_reading_the_ci_cache_and_so_does_a_s
 }
 
 #[test]
+fn compaction_names_each_thing_it_may_not_touch_and_is_whole_once_it_may() {
+    clear_of_the_hour_s_end();
+    let mine = pat("mine");
+    let reset = now() - 2 * HOUR;
+    let day = |days: i64| format!("records/{}", hour_of(now() - HOUR - days * host::DAY).0);
+    let hour = hour_of(now() - HOUR).1;
+    let first = format!("{}/{hour}.jsonl", day(3));
+    // What is shut, the refusal, and whether the hour after and the other repository's
+    // artifact were still seen to.
+    for (shut, mode, refusal, goes_on) in [
+        ("compaction.lock".to_owned(), 0, "open the lock at", false),
+        (String::new(), 0o555, "write", true),
+        (day(40), 0o555, "delete", true),
+        (first.clone(), 0, "read", true),
+        (day(3), 0, "read", true),
+        ("records".to_owned(), 0, "list", false),
+        ("ci-cache/acme/alpha".to_owned(), 0, "list", true),
+        (
+            "ci-cache/acme/alpha/listing.lock".to_owned(),
+            0,
+            "open the lock at",
+            true,
+        ),
+    ] {
+        let desk = Desk::new();
+        // Run once while there is nothing to do, so that its lock is there to be shut.
+        desk.keep(&[call(mine, at(now() - HOUR))]);
+        desk.compacts();
+        desk.was_compacted(now() - 25 * HOUR);
+        let state = desk.state();
+        for days in [40, 3, 5] {
+            desk.keep_aged(days, &an_hour_of(mine, 2, 1, 40));
+        }
+        for repository in ["acme/alpha", "acme/beta"] {
+            desk.lists(repository, &[vec![a_job_s(mine, 7, reset)]]);
+        }
+        desk.json(&[
+            "--window",
+            &reset.to_string(),
+            "--ci",
+            "acme/alpha,acme/beta",
+        ]);
+        for repository in ["acme/alpha", "acme/beta"] {
+            desk.lets_go_of_its(repository, 7);
+        }
+
+        let path = desk.store().join(&shut);
+        let open = if path.is_dir() { 0o755 } else { 0o644 };
+        permit(&path, mode);
+        let refused = desk.compaction().output().expect("the binary runs");
+        permit(&path, open);
+        assert_eq!(refused.status.code(), Some(2), "{shut:?}");
+        assert_eq!(refused.stdout, b"", "{shut:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        let named = format!("cannot {refusal} {}", path.display());
+        assert!(said.contains(&named), "{named}: {said}");
+        assert_eq!(desk.state(), state, "{shut:?} is not taken for a whole one");
+        let store = desk.store();
+        let other_hour = store.join(format!("{}/{hour}.jsonl", day(5)));
+        assert_eq!(!other_hour.exists(), goes_on, "{shut:?}");
+        if shut != "compaction.lock" {
+            assert!(!store.join("ci-cache/acme/beta/7").exists(), "{shut:?}");
+        }
+        assert_eq!(
+            store.join(&first).exists(),
+            !goes_on || shut.starts_with(&day(3)),
+            "{shut:?}"
+        );
+
+        desk.compacts();
+        assert!(!store.join(&first).exists() && !other_hour.exists());
+        assert!(!store.join(day(40)).exists());
+        assert!(!desk.kept(7).exists());
+        assert_eq!(desk.records().len(), 5, "{shut:?}: no record is lost");
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
     let (desk, hour) = a_recording_desk();
@@ -4677,7 +4755,20 @@ fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
         held.reached();
         ended.kill().expect("it is ended");
         ended.wait().expect("it ends");
-        assert_eq!(unnamed().len(), 1, "what it had not named yet");
+        let left = unnamed();
+        assert_eq!(left.len(), 1, "what it had not named yet");
+        // Its lock is there by the second, and what is beside that cannot be deleted.
+        if at != "/7" {
+            let state = desk.state();
+            permit(directory, 0o555);
+            let refused = desk.compaction().output().expect("the binary runs");
+            permit(directory, 0o755);
+            assert_eq!(refused.status.code(), Some(2));
+            let said = String::from_utf8_lossy(&refused.stderr);
+            let named = format!("cannot delete {}", directory.join(&left[0]).display());
+            assert!(said.contains(&named), "{said}");
+            assert_eq!(desk.state(), state);
+        }
         desk.compacts();
         assert_eq!(unnamed(), [""; 0]);
     }

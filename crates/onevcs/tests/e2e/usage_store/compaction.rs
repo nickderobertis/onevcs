@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use super::host::{now, read_json, stamp, tree, Desk, DAY};
+use super::host::{now, read_json, stamp, tree, Desk, DAY, HOUR};
 
 /// How long a step of another process is waited for before the journey fails.
 pub const PATIENCE: Duration = Duration::from_secs(60);
@@ -59,10 +59,11 @@ pub fn hour_of(at: i64) -> (String, String) {
     (day, time[..2].to_owned())
 }
 
-/// Returns with a few minutes of this UTC day left, for a journey that counts days.
-pub fn clear_of_midnight() {
-    let left = DAY - now().rem_euclid(DAY);
-    if left < 180 {
+/// Waits for the next hour where this one is nearly over, so that a journey counting hours, and
+/// the days they are of, ends in the one it began in.
+pub fn clear_of_the_hour_s_end() {
+    let left = HOUR - now().rem_euclid(HOUR);
+    if left < 30 {
         std::thread::sleep(Duration::from_secs(left.unsigned_abs() + 1));
     }
 }
@@ -125,7 +126,13 @@ impl Desk {
 
     /// Has GitHub let go of the artifact a report kept as `id`, an hour ago.
     pub fn lets_go_of(&self, id: u64) {
-        let kept = self.kept(id).join("artifact.json");
+        self.lets_go_of_its("acme/alpha", id);
+    }
+
+    /// The same, of an artifact of `repository`.
+    pub fn lets_go_of_its(&self, repository: &str, id: u64) {
+        let cache = self.store().join("ci-cache").join(repository);
+        let kept = cache.join(id.to_string()).join("artifact.json");
         let mut said = read_json(&kept);
         said["expires_at"] = stamp(now() - 3600).into();
         // llmlint: ignore[tests_mirror_real_usage] GitHub keeps an artifact a day at least and the binary has no clock to hand it, so only the time in the file it wrote itself is changed.
