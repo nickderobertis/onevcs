@@ -4555,6 +4555,11 @@ pub(crate) fn already_integrates<'a>(
             checked_in(cwd, &["rev-parse", "--verify", &format!("{base}^{{tree}}")])?.trimmed();
         return Ok(output.stdout.lines().next() == Some(tree.as_str()));
     }
+    // Most landings of a branch that did not go on are plain, and a finished branch's
+    // answers are not kept: without this, each read of one would start a merge.
+    if crate::recovery_cache::plainly_holds(cwd.path(), &cwd.env(), base, commit) {
+        return Ok(true);
+    }
     // `merge-tree --write-tree` writes the synthetic result into the object store.
     // A report is read-only, so isolate those objects in a scratch store and read
     // the repository's real objects through Git's alternates mechanism.
@@ -4582,12 +4587,8 @@ pub(crate) fn already_integrates<'a>(
         // are any, follow it; only a successful, no-op merge can establish that
         // the base already integrates the branch.
         0 => {
-            let tree = checked_with_env(
-                &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
-                Some(cwd.path()),
-                &env,
-            )?
-            .trimmed();
+            let tree =
+                checked_in(cwd, &["rev-parse", "--verify", &format!("{base}^{{tree}}")])?.trimmed();
             Ok(merged.stdout.lines().next() == Some(tree.as_str()))
         }
         // `merge-tree` uses one for a merge with conflicts. A conflict establishes

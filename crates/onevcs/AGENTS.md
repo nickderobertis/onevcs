@@ -861,7 +861,7 @@ read under a concurrent ref writer to the registered warm budgets.
 Inside a context that admits reuse, the immutable reads a decision asks most are not
 reused but answered in process (`native_objects.rs`), never stored, and byte for byte
 as git prints them; any shape or answer git could word differently is still git's.
-Five things are easy to undo.
+Six things are easy to undo.
 
 - **An answer that would read much is not made in process.** Each reads fewer than
   `OBJECT_LIMIT` commits and trees this read has not read already; one that reaches it
@@ -895,6 +895,12 @@ Five things are easy to undo.
   And `git::changed_paths` asks `--shortstat` only of a listing that could be
   incomplete — an empty one, or one whose pipe failed — since a listing that is text
   at all is the whole listing.
+- **A landing told without a merge may only be told `yes`** (`native_objects::plainly_holds`,
+  asked by `git::already_integrates`): a wrong `yes` calls unlanded work landed, and other verbs
+  remove branches on that. Whatever it cannot establish is `merge-tree`'s, and
+  `tests/e2e/plain_landings.rs` holds every `yes` to git's own merge, shape by shape. It exists
+  because a finished branch's answers are not kept, so a read with no decision record would start
+  a merge for each — as it still does where either side took a path away.
 - **The commit graph is shared per identity within a read, keyed by the store a commit
   was read from.** A commit read from the checkout store every clone borrows answers
   for all of them; one read from a clone's own store answers for that clone only.

@@ -769,6 +769,20 @@ fn admitted<'a>(
     readable_in_process(cwd, borrowing).then_some((cwd, borrowing))
 }
 
+/// Whether merging `from` into `into`, two commits by their full ids, is plainly a merge
+/// that changes nothing (see [`crate::native_objects::plainly_holds`]), where this read
+/// admits in-process answers for `cwd`. `false` leaves the merge to git.
+pub(crate) fn plainly_holds(cwd: &Path, env: &[(String, String)], into: &str, from: &str) -> bool {
+    let held = || {
+        let (into, from) = (git::ObjectId::parse(into)?, git::ObjectId::parse(from)?);
+        let into = git2::Oid::from_str(into.as_str()).ok()?;
+        let from = git2::Oid::from_str(from.as_str()).ok()?;
+        let (cwd, borrowing) = admitted(cwd, env)?;
+        crate::native_objects::plainly_holds(cwd, borrowing, into, from)
+    };
+    held().is_some()
+}
+
 /// The commits `git rev-list TIPS --not HIDDEN ALSO` prints, made in process where this
 /// read admits in-process answers for `cwd` (see [`crate::native_objects::unreached`]),
 /// or `None` for git to make.
