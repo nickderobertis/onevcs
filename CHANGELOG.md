@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0](https://github.com/nickderobertis/onevcs/compare/v0.75.0...v0.76.0) - 2026-12-20
+
+### Added
+
+- *(usage)* keep each machine's usage store to 30 days of raw records, compacted by its own recording processes ([#812](https://github.com/nickderobertis/onevcs/pull/812))
+
 ## [0.75.0](https://github.com/nickderobertis/onevcs/compare/v0.74.0...v0.75.0) - 2026-12-19
 
 ### Added
