@@ -171,6 +171,9 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             HostCommand::Runs(args) => host_runs(args),
             HostCommand::RunArtifacts(args) => host_run_artifacts(args),
             HostCommand::Artifact(args) => host_artifact(args),
+            HostCommand::Artifacts(args) => host_named_artifacts(args),
+            HostCommand::Commits(args) => host_commits(args),
+            HostCommand::MergedChange(args) => host_merged_change(args),
             HostCommand::Schema(args) => host_schema(args),
         },
         Command::Gh(args) => gh_pass_through(args),
@@ -410,6 +413,39 @@ fn host_artifact(args: &crate::cli::HostArtifactArgs) -> Result<u8> {
             repo: args.repo.clone(),
             artifact_id: args.id,
             output: args.output.clone(),
+        },
+    ))
+}
+
+fn host_named_artifacts(args: &crate::cli::HostNamedArtifactsArgs) -> Result<u8> {
+    host_answer(crate::host_query::named_artifacts(
+        &crate::host_query::NamedArtifactsRequest {
+            repo: args.repo.clone(),
+            name: args.name.clone(),
+            after: args.after,
+            if_changed_from: args.if_changed_from.clone(),
+            max_pages: args.max_pages,
+        },
+    ))
+}
+
+fn host_commits(args: &crate::cli::HostCommitsArgs) -> Result<u8> {
+    host_answer(crate::host_query::commits(
+        &crate::host_query::CommitsRequest {
+            repo: args.repo.clone(),
+            branch: args.branch.clone(),
+            after: args.after.clone(),
+            since: args.since.clone(),
+            max_pages: args.max_pages,
+        },
+    ))
+}
+
+fn host_merged_change(args: &crate::cli::HostMergedChangeArgs) -> Result<u8> {
+    host_answer(crate::host_query::merged_change(
+        &crate::host_query::MergedChangeRequest {
+            repo: args.repo.clone(),
+            commit: args.commit.clone(),
         },
     ))
 }

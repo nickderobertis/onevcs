@@ -230,6 +230,9 @@ impl Command {
                 HostCommand::Runs(_) => "host runs",
                 HostCommand::RunArtifacts(_) => "host run-artifacts",
                 HostCommand::Artifact(_) => "host artifact",
+                HostCommand::Artifacts(_) => "host artifacts",
+                HostCommand::Commits(_) => "host commits",
+                HostCommand::MergedChange(_) => "host merged-change",
                 HostCommand::Schema(_) => "host schema",
             },
             Command::Gh(_) => "gh",
@@ -346,6 +349,13 @@ pub enum HostCommand {
     RunArtifacts(HostRunArtifactsArgs),
     /// Download an artifact ZIP archive.
     Artifact(HostArtifactArgs),
+    /// Every artifact of one name in a repository, newest first, with the run that
+    /// uploaded each.
+    Artifacts(HostNamedArtifactsArgs),
+    /// A branch's commits, newest first: parents, subject, author name, time and link.
+    Commits(HostCommitsArgs),
+    /// The merged pull request whose merge made a commit, or none.
+    MergedChange(HostMergedChangeArgs),
     /// Print the versioned JSON schemas of host answers and standing comments.
     Schema(HostSchemaArgs),
 }
@@ -484,6 +494,72 @@ pub struct HostArtifactArgs {
     #[arg(long)]
     pub output: PathBuf,
     /// Print JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// The pages a listing reads where `--max-pages` is not given: a thousand items.
+const DEFAULT_MAX_PAGES: u32 = 10;
+
+/// Arguments for `onevcs host artifacts`.
+// llmlint: ignore-block[invalid_states_unrepresentable] These parser operands render the plan's shared String/u32 library request fields; the typed operation refuses an empty name, an unsendable revision and a zero page bound before any request, so the CLI and a Rust caller share one refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct HostNamedArtifactsArgs {
+    /// Repository as OWNER/NAME.
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub repo: RepositorySlug,
+    /// The artifact name, matched exactly.
+    #[arg(long, value_name = "NAME")]
+    pub name: String,
+    /// The newest artifact id an earlier answer held; only newer artifacts are listed.
+    #[arg(long, value_name = "ID")]
+    pub after: Option<PositiveId>,
+    /// The `revision` an earlier answer gave; unchanged, the answer is `unchanged: true`
+    /// and the host is not charged.
+    #[arg(long, value_name = "REVISION")]
+    pub if_changed_from: Option<String>,
+    /// The most pages of 100 read.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_PAGES)]
+    pub max_pages: u32,
+    /// Accepted for symmetry with other verbs; JSON is the only answer.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments for `onevcs host commits`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct HostCommitsArgs {
+    /// Repository as OWNER/NAME.
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub repo: RepositorySlug,
+    /// The branch.
+    #[arg(long, value_name = "REF")]
+    pub branch: String,
+    /// The newest commit an earlier answer held; only newer commits are listed.
+    #[arg(long, value_name = "SHA")]
+    pub after: Option<CommitSha>,
+    /// Only commits dated at or after this, RFC 3339.
+    #[arg(long, value_name = "TIMESTAMP")]
+    pub since: Option<Timestamp>,
+    /// The most pages of 100 read.
+    #[arg(long, value_name = "N", default_value_t = DEFAULT_MAX_PAGES)]
+    pub max_pages: u32,
+    /// Accepted for symmetry with other verbs; JSON is the only answer.
+    #[arg(long)]
+    pub json: bool,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// Arguments for `onevcs host merged-change`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct HostMergedChangeArgs {
+    /// Repository as OWNER/NAME.
+    #[arg(long, value_name = "OWNER/NAME")]
+    pub repo: RepositorySlug,
+    /// The commit, 40 hexadecimal characters.
+    #[arg(long, value_name = "SHA")]
+    pub commit: CommitSha,
+    /// Accepted for symmetry with other verbs; JSON is the only answer.
     #[arg(long)]
     pub json: bool,
 }

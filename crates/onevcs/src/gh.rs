@@ -743,6 +743,15 @@ pub(crate) const NOT_MODIFIED: u16 = 304;
 /// under this; anything longer is not one of them.
 const ETAG_LIMIT: usize = 200;
 
+/// Whether `value` can go back to the host as an `If-None-Match` header on `gh`'s
+/// argument vector: printable ASCII with no control character, and short.
+pub(crate) fn sendable_etag(value: &str) -> bool {
+    (1..=ETAG_LIMIT).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+}
+
 /// What one `gh api --include` wrote to standard output: the response's status line
 /// and headers, then its body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -805,12 +814,7 @@ impl Response {
     /// and short — and one that is not is no `ETag`: that answer is simply read in full
     /// next time.
     pub(crate) fn etag(&self) -> Option<&str> {
-        self.header("ETag").filter(|value| {
-            (1..=ETAG_LIMIT).contains(&value.len())
-                && value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_graphic() || byte == b' ')
-        })
+        self.header("ETag").filter(|value| sendable_etag(value))
     }
 
     /// The response's `Link` header, which names the pages around this one.

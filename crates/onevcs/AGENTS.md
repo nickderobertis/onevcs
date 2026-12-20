@@ -1839,7 +1839,7 @@ worse than a refusal.
 
 ## `onevcs host` asks GitHub and nothing else
 
-`host_query.rs` is `onevcs host release-changes|change-checks|commit-runs|run-jobs|runs|run-artifacts|artifact|schema`,
+`host_query.rs` is `onevcs host release-changes|change-checks|commit-runs|run-jobs|runs|run-artifacts|artifact|artifacts|commits|merged-change|schema`,
 the read-only queries a CI/CD time budget makes; the amendment in `docs/contract.md` is the
 surface, and other repositories' budget nodes name its command lines. Four things are easy
 to undo.
@@ -1861,6 +1861,13 @@ to undo.
   --include --method GET` from a public repository and run `onevcs boundary check
   --destination public` over it before committing: a response's commit messages and author addresses can name a private
   organisation, and no answer field is what carries it.
+- **Sent and charged are held apart against a stand-in that sees real `gh`.** `artifacts`,
+  `commits` and `merged-change` are journeyed in `tests/e2e/host_queries/stand_in.rs`, which
+  runs the `gh` on `PATH` with `GH_HOST=github.localhost` and `HTTP_PROXY` at a loopback
+  listener, so a conditional request's `If-None-Match` and the 304 arrive as GitHub would
+  see them. That is why a followed `Link` is handed to `gh` as its path and query: a full
+  `https://api.github.com/` URL would leave the stand-in for the real host. A journey that
+  finds no `gh` on `PATH` fails rather than skips.
 
 ## `onevcs usage report` is another crate's answer
 

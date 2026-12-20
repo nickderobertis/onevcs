@@ -1170,3 +1170,22 @@ provider-based entry points. `Session.sealed_bundle` is the close outcome becaus
 them. The bundle reader requires a single branch, infers its name when none is supplied,
 and refuses an explicit different branch or a branch-name proposal. Slashes in the
 bundle filename become hyphens, matching the repository's flattened branch convention.
+
+## The commit and artifact reads, and what their contract left to inference
+
+The plan fixed the types and signatures of `named_artifacts`, `commits`, `merged_change`
+and `history::commit_facts`, and said "these structs are `#[non_exhaustive]`" without
+saying which. Four things were inferred, and the amendment states each as built:
+
+- **Only the five answer structs are `#[non_exhaustive]`.** A non-exhaustive request
+  could not be built outside the crate without a constructor the contract does not name,
+  so the three requests stay exhaustive.
+- **The revision is the first page's `ETag`.** New artifacts arrive at the top of a
+  newest-first listing, so an unchanged first page is an unchanged listing, and only that
+  one request is made conditional. `charged` counts every response but a 304, which is
+  the rule GitHub states for its primary allowance.
+- **`--max-pages` defaults to 10** on the command line (a thousand items, past the 516
+  `budget-results` artifacts the plan measured), and `0` is refused before any request as
+  `runs`' `--limit` out of range is: exit 1 with the failure object.
+- **A SHA-256 repository's `commit_facts` is refused**, because `CommitSha` is the
+  contract's 40-hex commit and widening it would move every host answer's schema.
