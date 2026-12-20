@@ -594,8 +594,9 @@ fn a_branchs_line_counts_are_what_git_counts_path_by_path() {
     std::fs::write(host.repo.join("image.bin"), [0, 1, 2, 10, 0]).unwrap();
     base_commit(&host, "chore: files to change", "more.txt");
     run(&host.repo, &["push", "-q", "origin", "main"]);
-    type Change = fn(&Path);
-    let branches: [(&str, Change, Option<(u64, u64)>); 6] = [
+    /// A branch, the change it makes, and the lines its row counts where they are negative.
+    type Counted = (&'static str, fn(&Path), Option<(u64, u64)>);
+    let branches: [Counted; 6] = [
         (
             "lines/added",
             |repo| std::fs::write(repo.join("new.txt"), "a\nb\n").unwrap(),
@@ -927,7 +928,6 @@ fn a_close_that_meets_a_running_pass_leaves_it_to_that_one() {
         .home
         .join("locks")
         .join(format!("{}.lock", onevcs_digest("recovery-cache-cleanup")));
-    // llmlint: ignore[no_manual_lock] placeholder
     std::fs::write(&lock, "").unwrap();
     let running = World::occupy(&lock);
     cache.close(&token);
