@@ -402,9 +402,7 @@ fn commit_page(repo: &Path) -> Result<Option<String>> {
         0 => {}
         // git's answer for a key that is not set: a repository with no origin.
         1 => return Ok(None),
-        // llmlint: ignore[changed_behavior_has_e2e] `git config --get` fails otherwise only
-        // on a configuration it cannot read, and the `rev-parse` every read here starts
-        // with already refuses such a repository, so no journey can reach this refusal.
+        // Anything else is a configuration git could not read, which is the read's refusal.
         _ => return Err(failed(repo, &args, &output)),
     }
     // `slug` answers only for a `github.com/OWNER/NAME` identity, so a GitLab origin, a
@@ -470,11 +468,23 @@ fn parse_facts(id: String, raw: &[u8], page: Option<&str>) -> Result<CommitFacts
             .find_map(|line| line.strip_prefix(name))
             .ok_or_else(|| invalid(format!("commit {} has no {name}header", commit.id.0)))
     };
-    // `Name <address> seconds offset`: the name is everything before the last `<`.
+    // `Name <address> seconds offset`, with one `<` and one `>`, in that order: git
+    // writes no other identity, and the name is everything before the `<`. Anything else
+    // is refused, because a name read out of it could carry the address beside it.
     let author = header("author ")?;
     let author = author
-        .rsplit_once('<')
-        .map(|(name, _)| name.trim().to_owned())
+        .split_once('<')
+        .and_then(|(name, rest)| {
+            let (_, when) = rest.split_once('>')?;
+            let well_formed = !name.contains('>')
+                && !rest.contains('<')
+                && !when.contains('>')
+                && when
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|seconds| seconds.parse::<i64>().is_ok());
+            well_formed.then(|| name.trim().to_owned())
+        })
         .ok_or_else(|| {
             invalid(format!(
                 "commit {}'s author is not `name <address> time zone`",

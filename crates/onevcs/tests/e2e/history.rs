@@ -1582,6 +1582,25 @@ fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha2
             "author is not",
         ),
         (
+            "author Ada <ada@example.invalid> extra < 1700000000 +0000\n\
+             committer C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada > <ada@example.invalid> 1700000000 +0000\n\
+             committer C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada <ada@example.invalid> > 1700000000 +0000\n\
+             committer C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada <ada@example.invalid>\ncommitter C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
             "author A <a@example.invalid> 1700000000 +0000\ncommitter C <c@example.invalid>",
             "no committer time",
         ),
@@ -1599,6 +1618,17 @@ fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha2
             "{headers:?} is refused naming {refusal:?}: {error}"
         );
     }
+
+    // A configuration git cannot read is the read's refusal, never an answer with no link.
+    let unreadable = scratch.init("unreadable-config");
+    let head = scratch.commit(&unreadable, "root");
+    let config = unreadable.join(".git").join("config");
+    let mut text = std::fs::read_to_string(&config).expect("the repository's config");
+    text.push_str("[remote \"origin\"\n\turl = never read\n");
+    std::fs::write(&config, text).expect("a config git cannot read");
+    let error = history::commit_facts(&unreadable, None, &head, false)
+        .expect_err("an unreadable configuration is refused");
+    assert!(error.to_string().contains("config"), "{error}");
 
     let sha256 = scratch.path("sha256");
     std::fs::create_dir_all(&sha256).expect("a directory");

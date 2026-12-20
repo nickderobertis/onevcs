@@ -757,6 +757,34 @@ fn a_page_bound_reached_first_answers_incomplete_and_a_failed_page_is_an_error_w
         let failure = host.refusal(&args);
         assert_eq!(failure["cost"]["rest_requests"], 0, "{failure}");
     }
+
+    // A revision is at most 200 bytes: one longer is refused before any request, and
+    // one of exactly 200 is asked with, and answers the listing it does not match.
+    let longest = "r".repeat(200);
+    let past = "r".repeat(201);
+    let refused = host.refusal(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "budget-results",
+        "--if-changed-from",
+        &past,
+    ]);
+    assert_eq!(refused["cost"]["rest_requests"], 0, "{refused}");
+    let asked = host.answer(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "budget-results",
+        "--if-changed-from",
+        &longest,
+        "--max-pages",
+        "1",
+    ]);
+    assert_eq!(asked["unchanged"], false, "{asked}");
+    assert_eq!(asked["cost"]["rest_requests"], 1, "{asked}");
 }
 
 /// A commit as GitHub's listing carries it, by a named author with an address.
@@ -828,6 +856,8 @@ fn commit_world() -> World {
         vec![unrelated(11), unrelated(12), pull(13, true, 2, Some(2))],
     );
     pulls.insert(sha_of(1), vec![unrelated(14), unrelated(15), unrelated(16)]);
+    // Commit 21 is the very commit an open change request names as its test merge.
+    pulls.insert(sha_of(21), vec![pull(10, false, 21, Some(21))]);
     let mut commits = BTreeMap::new();
     commits.insert("main".to_owned(), main);
     // A branch whose name must be percent-encoded into the query.
@@ -951,6 +981,10 @@ fn a_merged_change_is_the_one_whose_merge_made_the_commit_and_never_one_that_con
     // not this commit's merge either.
     let neither = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(4)]);
     assert_eq!(neither["change"], Value::Null, "{neither}");
+    // Unmerged, a change request whose merge commit is this one did not make it.
+    let unmerged = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(21)]);
+    assert_eq!(unmerged["change"], Value::Null, "{unmerged}");
+    assert_eq!(unmerged["cost"]["rest_requests"], 1);
     // Found on a later page, the walk ends there.
     let later = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(2)]);
     assert_eq!(later["change"]["number"], 13, "{later}");

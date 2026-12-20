@@ -1839,10 +1839,9 @@ worse than a refusal.
 
 ## `onevcs host` asks GitHub and nothing else
 
-`host_query.rs` is `onevcs host release-changes|change-checks|commit-runs|run-jobs|runs|run-artifacts|artifact|artifacts|commits|merged-change|schema`,
-the read-only queries a CI/CD time budget makes; the amendment in `docs/contract.md` is the
-surface, and other repositories' budget nodes name its command lines. Four things are easy
-to undo.
+`host_query.rs` is `onevcs host`, the read-only queries a CI/CD time budget makes; the
+amendment in `docs/contract.md` is the surface, and other repositories' budget nodes name
+its command lines. Four things are easy to undo.
 
 - **No state root, no registry, no `Hosting`.** The repository is the caller's
   `OWNER/NAME` and the host is `gh` through `gh::attempt_with_env`. A query that resolved an

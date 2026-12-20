@@ -3020,6 +3020,39 @@ fn spelled_flags(line: &str) -> BTreeSet<String> {
 }
 
 #[test]
+fn the_history_reads_amendment_spells_exactly_the_flags_each_host_verb_takes() {
+    // The gate above asks whether a documented flag exists on *some* command, and
+    // `--repo`, `--after` and `--max-pages` exist on several, so a flag dropped from one
+    // of these lines or added to one of these parsers would pass there. Budget nodes in
+    // other repositories name these command lines, so each is held to its own parser in
+    // both directions.
+    let usage = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs host artifacts "))
+        .expect("the history reads amendment spells the `host artifacts` usage");
+    let mut held = BTreeSet::new();
+    for line in usage.lines() {
+        let Some(rest) = line.strip_prefix("onevcs host ") else {
+            continue;
+        };
+        let verb = rest.split_whitespace().next().expect("a verb");
+        assert_eq!(
+            spelled_flags(line),
+            parser_flags(&["host", verb]),
+            "the amendment's `host {verb}` usage and the parser disagree about its flags"
+        );
+        held.insert(verb.to_owned());
+    }
+    assert_eq!(
+        held,
+        ["artifacts", "commits", "merged-change"]
+            .map(str::to_owned)
+            .into(),
+        "the block spells `host artifacts`, `host commits` and `host merged-change`"
+    );
+}
+
+#[test]
 fn the_labels_amendment_spells_exactly_the_flags_the_session_verbs_take() {
     // The gate above asks whether a documented flag exists on *some* command, and a
     // `--label` on one verb would answer for the other. The amendment that added
