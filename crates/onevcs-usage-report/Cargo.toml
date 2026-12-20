@@ -1,7 +1,7 @@
 [package]
 name = "onevcs-usage-report"
 # Versioned by release-plz on its own, like `onevcs-usage`: `onevcs` names a version of it.
-version = "0.1.1"
+version = "0.1.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
