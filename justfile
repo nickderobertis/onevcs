@@ -697,7 +697,7 @@ usage-action-bundle:
     @node actions/github-usage/build.mjs
 
 _usage-action-lint:
-    @for file in actions/github-usage/*.mjs actions/github-usage/*/*.mjs; do node --check "$file"; done
+    @for file in actions/github-usage/*.mjs actions/github-usage/*/*.mjs; do node --check "$file" || exit 1; done
 
 _usage-action-test:
     @node actions/github-usage/build.mjs --check
