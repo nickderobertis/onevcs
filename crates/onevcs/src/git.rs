@@ -4386,28 +4386,32 @@ fn shortstat(cwd: Asked<'_>, from: &str, to: &str) -> Result<Summary> {
     })
 }
 
-/// `N files changed`, and then the lines added and removed, each where there are any and
-/// each told by the sign git writes after it.
+/// `N files changed`, then the lines added and then those removed, each at most once and
+/// only where git says any; `None` for anything else.
 fn read_summary(printed: &str) -> Option<Summary> {
-    fn counted<T: std::str::FromStr>(part: &str) -> Option<T> {
-        part.split_whitespace().next()?.parse().ok()
+    fn counted<T: std::str::FromStr>(part: &str, one: &str, many: &str) -> Option<T> {
+        let (count, what) = part.split_once(' ')?;
+        let is_count = count.bytes().all(|byte| byte.is_ascii_digit());
+        (is_count && (what == one || what == many))
+            .then(|| count.parse().ok())
+            .flatten()
     }
-    let mut parts = printed.split(',');
-    let files = parts.next()?;
+    let mut parts = printed.split(", ").peekable();
     let mut summary = Summary {
-        files: files.contains(" file").then(|| counted(files))??,
+        files: counted(parts.next()?, "file changed", "files changed")?,
         lines: Lines::default(),
     };
-    for part in parts {
-        if part.ends_with("(+)") {
-            summary.lines.added = counted(part)?;
-        } else if part.ends_with("(-)") {
-            summary.lines.removed = counted(part)?;
-        } else {
-            return None;
-        }
+    let added = |part: &&str| counted(part, "insertion(+)", "insertions(+)");
+    if let Some(added) = parts.peek().and_then(added) {
+        summary.lines.added = added;
+        parts.next();
     }
-    Some(summary)
+    let removed = |part: &&str| counted(part, "deletion(-)", "deletions(-)");
+    if let Some(removed) = parts.peek().and_then(removed) {
+        summary.lines.removed = removed;
+        parts.next();
+    }
+    parts.next().is_none().then_some(summary)
 }
 
 fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
