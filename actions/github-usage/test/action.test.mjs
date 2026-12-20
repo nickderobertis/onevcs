@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { COMMAND_FILES, Job, released } from "./job.mjs";
 import { unzipped } from "./services.mjs";
@@ -365,14 +366,46 @@ test("a report that cannot be made costs the job no record", () =>
     assert.deepEqual({ ...unzipped(job.services.artifacts[0].archive) }, kept);
   }));
 
-test("records none of which says when its call was made are named and not uploaded", () =>
+for (const [what, name, content] of [
+  ["none of which says when its call was made", "20.jsonl", "{}\n"],
+  ["that are a damaged archive", "19.jsonl.gz", "no archive"],
+])
+  test(`records ${what} are named and not uploaded`, () =>
+    partly({}, async (job) => {
+      await job.pre();
+      const day = join(job.store, "records", "2026-12-18");
+      mkdirSync(day, { recursive: true });
+      writeFileSync(join(day, name), content);
+      await warns(job.post("success"), "read the job's records");
+      assert.deepEqual(job.services.asked.artifacts, []);
+    }));
+
+test("a store with nothing in it is uploaded no more than one that is not there", () =>
   partly({}, async (job) => {
     await job.pre();
-    const day = join(job.store, "records", "2026-12-18");
-    mkdirSync(day, { recursive: true });
-    writeFileSync(join(day, "20.jsonl"), "{}\n");
-    await warns(job.post("success"), "read the job's records");
+    mkdirSync(join(job.store, "records"), { recursive: true });
+    assert.deepEqual((await job.post("success")).warnings, []);
     assert.deepEqual(job.services.asked.artifacts, []);
+  }));
+
+test("a binary that cannot be written is named as a failed download", () =>
+  partly({}, async (job) => {
+    mkdirSync(join(job.temp, "github-usage-tools", WINDOWS ? "onevcs.exe" : "onevcs"), { recursive: true });
+    await warns(job.pre(), "download onevcs-cli");
+    assert.deepEqual(job.added.path, []);
+  }));
+
+test("a runner directory of two lines sets no variable of its own", () =>
+  partly({ unwritable: true }, async (job) => {
+    const file = join(job.root, "ENV");
+    const env = { ...process.env, GITHUB_ENV: file, GITHUB_STATE: file, INPUT_MATRIX: "null", RUNNER_TEMP: `${job.temp}/a\nOTHER=1` };
+    const pre = new URL("../src/pre.mjs", import.meta.url);
+    const ended = spawnSync(process.execPath, [fileURLToPath(pre)], { encoding: "utf8", env });
+    assert.equal(ended.status, 0);
+    names(ended.stdout.split("\n"), "name the job's store");
+    const told = readFileSync(file, "utf8");
+    assert.match(told, /^ONEVCS_USAGE_CI_INSTANCE=$/m);
+    assert.doesNotMatch(told, /OTHER/);
   }));
 
 test("an error nothing waits for is a warning and an exit of 0", () => {
