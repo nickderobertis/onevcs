@@ -8724,7 +8724,7 @@ Event kinds added: none.
 
 ## Amendment: the `github-usage` action, which keeps a CI job's calls with the job
 
-```yaml
+```yaml usage-ci-step
 - uses: nickderobertis/onevcs/actions/github-usage@v<release>
 ```
 
