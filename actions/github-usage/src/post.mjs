@@ -1,7 +1,7 @@
 // Says what the job spent of GitHub's quota, and keeps its records as its own artifact.
-import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { store } from "./layout.mjs";
+import { run } from "./onevcs.mjs";
 import { recorded } from "./records.mjs";
 import { attempt, enter, variable, warn } from "./runner.mjs";
 
@@ -15,12 +15,7 @@ function summary(root) {
   if (!onevcs || !/^\d+$/.test(from ?? "")) throw new Error("onevcs was not installed when the job began");
   // The range leaves its end out.
   const window = `${from}..${Math.floor(Date.now() / 1000) + 1}`;
-  return execFileSync(onevcs, ["usage", "report", "--window", window, "--by", "tool,caller"], {
-    encoding: "utf8",
-    env: { ...process.env, ONEVCS_USAGE_DIR: root },
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 60_000,
-  });
+  return run(onevcs, ["usage", "report", "--window", window, "--by", "tool,caller"], { ...process.env, ONEVCS_USAGE_DIR: root });
 }
 
 function artifactName({ first, last }) {

@@ -1,12 +1,14 @@
-// Installs the onevcs binary of this action's own release from the npm registry, which
-// answers without a GitHub API request.
+// Installs the onevcs binary of this action's own release, and runs it. It comes from the npm
+// registry, which answers without a GitHub API request.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-// No journey waits this out: it would hold the gate for the minute, and what an expired wait
-// does is what any refused download does.
+// How long a download or a command of onevcs's may take. No journey waits either out: it would
+// hold the gate for the minute, and an expired wait throws where a refused download and a
+// command that fails do, which the action's test drives.
 const WAIT_MS = 60_000;
 
 /** The release this action is part of: the runner unpacks the whole repository at its ref. */
@@ -53,4 +55,9 @@ export async function install(directory) {
   const path = join(directory, program);
   writeFileSync(path, entry(gunzipSync(packed), `package/bin/${program}`), { mode: 0o755 });
   return path;
+}
+
+/** Runs the onevcs at `path` and answers what it printed. */
+export function run(path, args, env = process.env) {
+  return execFileSync(path, args, { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: WAIT_MS });
 }

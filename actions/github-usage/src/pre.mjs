@@ -1,10 +1,9 @@
 // Has every later step of the job record the GitHub requests it makes.
-import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { instance } from "./instance.mjs";
 import { store, tools } from "./layout.mjs";
-import { install } from "./onevcs.mjs";
+import { install, run } from "./onevcs.mjs";
 import { attempt, enter, tell } from "./runner.mjs";
 
 await enter(async () => {
@@ -25,7 +24,7 @@ await enter(async () => {
   await attempt("keep where onevcs is", () => tell("GITHUB_STATE", `onevcs=${onevcs}`));
   await attempt("install the gh shim", () => {
     const shim = join(directory, "shim");
-    execFileSync(onevcs, ["usage", "shim", "install", "--dir", shim], { stdio: "pipe", timeout: 60_000 });
+    run(onevcs, ["usage", "shim", "install", "--dir", shim]);
     tell("GITHUB_PATH", shim);
   });
 });
