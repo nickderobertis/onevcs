@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{self, Error, Result};
 use crate::host::Sha;
+use crate::recovery_cache::{EntryName, Found};
 use crate::{ids, lock};
 
 mod kept;
@@ -385,11 +386,12 @@ fn run_fed(
         .is_none()
         .then(|| crate::recovery_cache::query(args, cwd, env))
         .flatten();
+    let proof = reusable.as_ref().map(crate::recovery_cache::Query::name);
     if let Some(output) = reusable
         .as_ref()
         .and_then(crate::recovery_cache::Query::read)
     {
-        reads::remember(args, cwd, env, &output);
+        reads::remember_proved(args, cwd, env, &output, proof.as_ref());
         return Ok(output);
     }
     // The one-name reads answered from a repository opened for this call alone,
@@ -473,7 +475,7 @@ fn run_fed(
         reusable.write(&output);
     }
     if input.is_none() {
-        reads::remember(args, cwd, env, &output);
+        reads::remember_proved(args, cwd, env, &output, proof.as_ref());
     }
     if let Some(stamped) = stamped {
         kept::keep(args, cwd, env, stamped, &output);
@@ -595,11 +597,28 @@ mod reads {
 
     type Key = (Option<PathBuf>, Vec<String>, Vec<(String, String)>);
 
+    /// An answer, and the recovery proof on disk it came from or went to, where it did.
+    #[derive(Clone)]
+    struct Remembered {
+        output: Output,
+        proof: Option<EntryName>,
+    }
+
+    impl Remembered {
+        /// The answer, which is its proof used once more by whatever asked again.
+        fn answer(self) -> Output {
+            if let Some(proof) = &self.proof {
+                crate::recovery_cache::reused(proof);
+            }
+            self.output
+        }
+    }
+
     thread_local! {
         static DEPTH: Cell<usize> = const { Cell::new(0) };
-        static MEMO: RefCell<HashMap<Key, Output>> = RefCell::new(HashMap::new());
+        static MEMO: RefCell<HashMap<Key, Remembered>> = RefCell::new(HashMap::new());
         /// The answers no write inside the scope can move, kept past every write.
-        static SETTLED: RefCell<HashMap<Key, Output>> = RefCell::new(HashMap::new());
+        static SETTLED: RefCell<HashMap<Key, Remembered>> = RefCell::new(HashMap::new());
         /// The same two questions answered in process rather than by git, under the
         /// same rule: a commit held and either answer about ancestry are kept past
         /// every write, and a commit not held is asked again after one.
@@ -743,10 +762,12 @@ mod reads {
         }
         let asked = key(args, cwd, env);
         if let Some(settled) = SETTLED.with(|settled| settled.borrow().get(&asked).cloned()) {
-            return Some(settled);
+            return Some(settled.answer());
         }
         if remembered(args) {
-            return MEMO.with(|memo| memo.borrow().get(&asked).cloned());
+            return MEMO
+                .with(|memo| memo.borrow().get(&asked).cloned())
+                .map(Remembered::answer);
         }
         if !harmless(args) {
             MEMO.with(|memo| memo.borrow_mut().clear());
@@ -764,17 +785,31 @@ mod reads {
         env: &[(String, String)],
         output: &Output,
     ) {
+        remember_proved(args, cwd, env, output, None);
+    }
+
+    /// [`remember`] an answer whose recovery proof is the file `proof`.
+    pub(super) fn remember_proved(
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &[(String, String)],
+        output: &Output,
+        proof: Option<&EntryName>,
+    ) {
         if active() && remembered(args) {
+            let answer = Remembered {
+                output: output.clone(),
+                proof: proof.cloned(),
+            };
             if settled(args, output) {
                 SETTLED.with(|settled| {
                     settled
                         .borrow_mut()
-                        .insert(key(args, cwd, env), output.clone());
+                        .insert(key(args, cwd, env), answer.clone());
                 });
             }
             MEMO.with(|memo| {
-                memo.borrow_mut()
-                    .insert(key(args, cwd, env), output.clone());
+                memo.borrow_mut().insert(key(args, cwd, env), answer);
             });
         }
     }
@@ -3506,23 +3541,33 @@ pub fn unpublished_branches_among(
 
 /// What a read of unpublished branches does when one branch's count cannot be made.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Undecided {
+enum Undecided<'a> {
     /// Refuses the whole read, the way a close or a reclamation needs.
     Refuse,
-    /// Lists the branch for its row to say so, keeping the host's other answers.
-    List,
+    /// Lists the branch for its row to say so, keeping the host's other answers. Each
+    /// count is recorded as work about its branch, compared with this base and the
+    /// commit it stands at.
+    List { base: &'a str, at: &'a str },
 }
 
 /// [`unpublished_branches_among`] for a report that keeps answering when one branch's
 /// count cannot be made: that branch is listed, for its row to say what could not be
-/// decided, rather than failing the rest of the host's answer.
+/// decided, rather than failing the rest of the host's answer. `base` is the checkout's
+/// own, and the commit it is judged to stand at.
 pub(crate) fn unpublished_branches_answering(
     cwd: &Path,
+    (base, at): (&str, &str),
     keep: impl Fn(&str) -> bool,
     listed_anyway: &BTreeSet<String>,
     based_on: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<(String, String)>> {
-    unpublished_among(cwd, keep, listed_anyway, based_on, Undecided::List)
+    unpublished_among(
+        cwd,
+        keep,
+        listed_anyway,
+        based_on,
+        Undecided::List { base, at },
+    )
 }
 
 fn unpublished_among(
@@ -3530,7 +3575,7 @@ fn unpublished_among(
     keep: impl Fn(&str) -> bool,
     listed_anyway: &BTreeSet<String>,
     based_on: impl Fn(&str) -> Option<String>,
-    undecided: Undecided,
+    undecided: Undecided<'_>,
 ) -> Result<Vec<(String, String)>> {
     let native = crate::native_refs::heads(cwd).zip(crate::native_refs::remote_tips(cwd, "origin"));
     let (heads, origin_tips) = if let Some((heads, origin)) = native {
@@ -3601,7 +3646,7 @@ fn unpublished_among(
             }
             let given = run_given(cwd, &["rev-list", "--stdin", "--"], input.as_bytes())?;
             if !given.ok() || !given.read_failures.is_empty() {
-                if undecided == Undecided::List {
+                if undecided != Undecided::Refuse {
                     // llmlint: ignore[changed_behavior_has_e2e] a walk over thousands of
                     // refs failing is object damage the row journey reaches through the
                     // per-branch count below; only the size of the list differs here.
@@ -3652,10 +3697,25 @@ fn unpublished_among(
             continue;
         }
         let carried: Vec<&str> = base.iter().map(String::as_str).collect();
-        match unpublished_ahead(cwd, &tip, &carried) {
+        let work = match undecided {
+            Undecided::List { at, .. } => Some(crate::recovery_cache::begin(cwd, &tip, at)),
+            Undecided::Refuse => None,
+        };
+        let counted = unpublished_ahead(cwd, &tip, &carried);
+        if let (Some(work), Ok(ahead)) = (work, &counted) {
+            // Nothing beyond the origin's refs is nothing beyond its base — except for the
+            // base's own name, a copy of which every clone holds and none is finished with.
+            let is_base = matches!(undecided, Undecided::List { base, .. } if base == branch);
+            work.end(if *ahead == 0 && !is_base {
+                Found::Finished
+            } else {
+                Found::Unsaid
+            });
+        }
+        match counted {
             Ok(ahead) if ahead > 0 => unpublished.push((branch, tip)),
             Ok(_) => {}
-            Err(_) if undecided == Undecided::List => unpublished.push((branch, tip)),
+            Err(_) if undecided != Undecided::Refuse => unpublished.push((branch, tip)),
             Err(refused) => return Err(refused),
         }
     }
@@ -4056,40 +4116,13 @@ pub struct Lines {
 
 /// The lines two commits differ by, as git counts them.
 ///
-/// `--numstat` rather than the `--shortstat` beside it: what comes back is
-/// tab-separated numbers rather than a sentence, so nothing here depends on how a
-/// locale spells "insertions". A file git compares as binary has no line count and it
-/// says so with `-`; that file is skipped rather than counted as nought, because
-/// nought is a number and this is the absence of one. Renames are not detected, for
-/// the reason every other comparison in this module declines them: a rename reported
-/// under its destination alone hides the lines the source took with it.
+/// `--shortstat` rather than `--numstat`, whose line a path was a megabyte of the
+/// recovery cache for a branch of many, kept for two numbers. A file git compares as
+/// binary has no line count and is in neither. Renames are not detected, for the reason every other
+/// comparison in this module declines them: a rename reported under its destination alone
+/// hides the lines the source took with it.
 pub fn line_change<'a>(cwd: impl Into<Asked<'a>>, from: &str, to: &str) -> Result<Lines> {
-    let listed = checked_in(
-        cwd.into(),
-        &["diff", "--numstat", "--no-renames", from, to, "--"],
-    )?;
-    let mut counted = Lines::default();
-    for line in listed.stdout.lines().filter(|line| !line.trim().is_empty()) {
-        let unreadable = || Error::Invalid {
-            reason: format!(
-                "git diff --numstat {from} {to} printed {line:?}, which is not a count of lines \
-                 and a path"
-            ),
-        };
-        let (added, rest) = line.split_once('\t').ok_or_else(unreadable)?;
-        let (removed, _path) = rest.split_once('\t').ok_or_else(unreadable)?;
-        // Both or neither: git writes `-` for each side of a binary file, and a pair
-        // that is half a number is a line this cannot read rather than one to
-        // half-count.
-        if added == "-" && removed == "-" {
-            continue;
-        }
-        let added: u64 = added.parse().map_err(|_| unreadable())?;
-        let removed: u64 = removed.parse().map_err(|_| unreadable())?;
-        counted.added = counted.added.saturating_add(added);
-        counted.removed = counted.removed.saturating_add(removed);
-    }
-    Ok(counted)
+    Ok(shortstat(cwd.into(), from, to)?.lines)
 }
 
 /// What one commit records, in the facts two copies of a branch are told apart by.
@@ -4316,34 +4349,73 @@ fn oldest_of_one_line(
 /// The most commits [`oldest_of_one_line`] compares two by two before leaving them to git.
 const ONE_LINE_LIMIT: usize = 16;
 
-/// How many files git says two commits differ in.
+/// Git's one-line summary of a comparison, read.
+#[derive(Default)]
+struct Summary {
+    files: usize,
+    lines: Lines,
+}
+
+/// How many files git says two commits differ in, and by how many lines.
 ///
 /// `--shortstat` is a count and a summary, in ASCII whatever a repository names its
 /// files, which is what makes it the check on a listing of those names rather than a
 /// second copy of it. It counts what the listing lists, so it declines rename
 /// detection for the same reason the listing does.
-fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
-    let summary = checked_in(
+fn shortstat(cwd: Asked<'_>, from: &str, to: &str) -> Result<Summary> {
+    let printed = checked_in(
         cwd,
         &["diff", "--shortstat", "--no-renames", from, to, "--"],
     )?
     .trimmed();
     // Nothing at all is what git prints when no file changed, and it is the only
-    // summary that means zero: anything else this cannot read a count out of is an
-    // answer to refuse rather than to round down, since rounding it down would say
-    // that a listing of some paths is a listing of all of them.
-    if summary.is_empty() {
-        return Ok(0);
+    // summary that means zero: anything else this cannot read whole is an answer to
+    // refuse rather than to round down, since rounding it down would say that a listing
+    // of some paths is a listing of all of them, or that a branch removes nothing.
+    if printed.is_empty() {
+        return Ok(Summary::default());
     }
-    summary
-        .split_once(" file")
-        .map(|(count, _)| count.trim())
-        .and_then(|count| count.parse().ok())
-        .ok_or_else(|| Error::Invalid {
-            reason: format!(
-                "git diff --shortstat {from} {to} did not begin with a count of files: {summary}"
-            ),
-        })
+    // llmlint: ignore[changed_behavior_has_e2e] no repository makes git print another
+    // summary, so a journey would substitute a git of its own for one branch; every shape
+    // git does print is held to its own count path by path in
+    // `recovery_cleanup::a_branchs_line_counts_are_what_git_counts_path_by_path`.
+    read_summary(&printed).ok_or_else(|| Error::Invalid {
+        reason: format!(
+            "git diff --shortstat {from} {to} did not print a count of files and of lines: {printed}"
+        ),
+    })
+}
+
+/// `N files changed`, then the lines added and then those removed, each at most once and
+/// only where git says any; `None` for anything else.
+fn read_summary(printed: &str) -> Option<Summary> {
+    fn counted<T: std::str::FromStr>(part: &str, one: &str, many: &str) -> Option<T> {
+        let (count, what) = part.split_once(' ')?;
+        let is_count = count.bytes().all(|byte| byte.is_ascii_digit());
+        (is_count && (what == one || what == many))
+            .then(|| count.parse().ok())
+            .flatten()
+    }
+    let mut parts = printed.split(", ").peekable();
+    let mut summary = Summary {
+        files: counted(parts.next()?, "file changed", "files changed")?,
+        lines: Lines::default(),
+    };
+    let added = |part: &&str| counted(part, "insertion(+)", "insertions(+)");
+    if let Some(added) = parts.peek().and_then(added) {
+        summary.lines.added = added;
+        parts.next();
+    }
+    let removed = |part: &&str| counted(part, "deletion(-)", "deletions(-)");
+    if let Some(removed) = parts.peek().and_then(removed) {
+        summary.lines.removed = removed;
+        parts.next();
+    }
+    parts.next().is_none().then_some(summary)
+}
+
+fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
+    Ok(shortstat(cwd, from, to)?.files)
 }
 
 /// Whether `base` is *known* to carry everything `commit` changed since `fork`.
@@ -4487,6 +4559,11 @@ pub(crate) fn already_integrates<'a>(
             checked_in(cwd, &["rev-parse", "--verify", &format!("{base}^{{tree}}")])?.trimmed();
         return Ok(output.stdout.lines().next() == Some(tree.as_str()));
     }
+    // Most landings of a branch that did not go on are plain, and a finished branch's
+    // answers are not kept: without this, each read of one would start a merge.
+    if crate::recovery_cache::plainly_holds(cwd.path(), &cwd.env(), base, commit) {
+        return Ok(true);
+    }
     // `merge-tree --write-tree` writes the synthetic result into the object store.
     // A report is read-only, so isolate those objects in a scratch store and read
     // the repository's real objects through Git's alternates mechanism.
@@ -4514,12 +4591,8 @@ pub(crate) fn already_integrates<'a>(
         // are any, follow it; only a successful, no-op merge can establish that
         // the base already integrates the branch.
         0 => {
-            let tree = checked_with_env(
-                &["rev-parse", "--verify", &format!("{base}^{{tree}}")],
-                Some(cwd.path()),
-                &env,
-            )?
-            .trimmed();
+            let tree =
+                checked_in(cwd, &["rev-parse", "--verify", &format!("{base}^{{tree}}")])?.trimmed();
             Ok(merged.stdout.lines().next() == Some(tree.as_str()))
         }
         // `merge-tree` uses one for a merge with conflicts. A conflict establishes
@@ -5845,8 +5918,25 @@ fn refused_refs(porcelain: &str) -> Vec<String> {
 /// hexadecimal object id and nothing else: what a remote advertises is external
 /// input, and a line of it that is not an id must not go on to be compared against
 /// a lease as though it were one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub struct ObjectId(String);
+
+impl TryFrom<String> for ObjectId {
+    type Error = String;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        ObjectId::parse(&value).ok_or_else(|| format!("{value:?} is not a complete object id"))
+    }
+}
+
+impl From<ObjectId> for String {
+    fn from(id: ObjectId) -> Self {
+        id.0
+    }
+}
 
 impl ObjectId {
     /// The id, if this is one at all.

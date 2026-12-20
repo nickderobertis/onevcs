@@ -935,7 +935,75 @@ fn refs_moving(at: &Path) -> bool {
         || std::fs::metadata(common.join("packed-refs")).is_ok_and(|meta| recent(&meta))
         || moving(&common.join("refs"))
 }
+/// Every ref of a checkout and every commit one names, an annotated tag's being the one it
+/// peels to, or `None` where the refs, or a tag on the way to its commit, cannot be read in
+/// process now. A ref at an object the store does not hold is taken to name a commit, and one
+/// at a tree or a blob names none. Takes no turn, starts no git and keeps nothing on disk, so
+/// it may be asked of any checkout outside a read — and so of one no read has proved safe to
+/// read in process, which is why each object is proved here first.
+pub(crate) fn every_ref_and_commit(repo: &Path) -> Option<std::collections::HashSet<String>> {
+    let snapshot = snapshot_keeping(repo, false)?;
+    let store = snapshot.repository.odb().ok()?;
+    let mut directories = Vec::new();
+    with_alternates(&snapshot.objects, &mut directories)?;
+    let mut named = std::collections::HashSet::new();
+    for (name, tip) in &snapshot.tips {
+        named.insert(name.clone());
+        let mut at = *tip;
+        loop {
+            let id = at.to_string();
+            let loose = Path::new(&id[..2]).join(&id[2..]);
+            if !directories
+                .iter()
+                .all(|objects| crate::recovery_cache::is_safe_to_read(&objects.join(&loose)))
+            {
+                return None;
+            }
+            match store.read_header(at) {
+                Ok((_, git2::ObjectType::Tag)) => {
+                    at = snapshot.repository.find_tag(at).ok()?.target_id();
+                    continue;
+                }
+                Ok((_, git2::ObjectType::Commit)) => {
+                    named.insert(id);
+                }
+                Ok(_) => {}
+                Err(why) if why.code() == git2::ErrorCode::NotFound && at == *tip => {
+                    named.insert(id);
+                }
+                Err(_) => return None,
+            }
+            break;
+        }
+    }
+    Some(named)
+}
+/// Gather `objects` and every store it borrows from, through as many as there are, or
+/// `None` where one's alternates cannot be read.
+fn with_alternates(objects: &Path, found: &mut Vec<PathBuf>) -> Option<()> {
+    if found.iter().any(|seen| seen == objects) {
+        return Some(());
+    }
+    found.push(objects.to_owned());
+    match std::fs::read_to_string(objects.join("info/alternates")) {
+        Ok(raw) => raw
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .try_for_each(|line| {
+                // Git quotes a path it could not otherwise write, which is not read here.
+                (!line.starts_with('"')).then_some(())?;
+                with_alternates(&objects.join(line), found)
+            }),
+        Err(why) => (why.kind() == std::io::ErrorKind::NotFound).then_some(()),
+    }
+}
 fn snapshot(at: &Path) -> Option<Snapshot> {
+    snapshot_keeping(at, true)
+}
+/// `keeping` is whether the loose refs read are kept for a later read's use.
+// llmlint: ignore[invalid_states_unrepresentable] one private switch with two callers,
+// both beside it.
+fn snapshot_keeping(at: &Path, keeping: bool) -> Option<Snapshot> {
     if !Path::new(crate::git::git_program()).is_absolute()
         || crate::recovery_cache::has_git_overrides()
     {
@@ -992,7 +1060,9 @@ fn snapshot(at: &Path) -> Option<Snapshot> {
             &mut kept,
         )?;
     }
-    kept.save();
+    if keeping {
+        kept.save();
+    }
     canonical_value(&std::fs::read(directory.join("HEAD")).ok()?)?;
     // Gathered and then merged with the loose refs in one pass rather than inserted one
     // by one: a checkout's packed refs number in the thousands, and building maps of them

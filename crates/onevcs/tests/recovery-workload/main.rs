@@ -21,6 +21,8 @@ mod decisions_support;
 mod draft_hold;
 mod holders;
 mod host;
+#[cfg(target_os = "linux")]
+mod recovery_cleanup;
 mod retire_hour;
 #[cfg(target_os = "linux")]
 mod scoped;

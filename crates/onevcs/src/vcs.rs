@@ -9,6 +9,7 @@ use crate::event::EventKind;
 use crate::host::{Hosting, Sha};
 use crate::landed::{self, Landed};
 use crate::publish::{Publication, PublicationCancellation, PublishRequest};
+use crate::recovery_cache::{self, Found, Reader};
 use crate::registry::Identity;
 use crate::session::{
     HeldBy, Holding, Lifecycle, LineChange, Liveness, NetNegative, OnOrigin, PreservedBranch,
@@ -192,16 +193,20 @@ impl Git {
                     .map(|token| SessionToken(token.to_string())),
             });
         }
+        let work = recovery_cache::begin(&held_in, &record.branch, &record.base);
         let target = publish::standing_target(&record)?;
         let base = base_ref(&held_in, target.base());
+        work.compare_with(&base);
+        // Read off the branch rather than remembered: an adoption that met a
+        // dirty tree writes the marker, and a recovery clears it, so what the
+        // branch carries now is the only answer that stays true.
+        let provenance = provenance::provenance_of(&held_in, &base, &record.branch, &trailers)?;
+        work.end(Found::Unfinished);
         Ok(SessionRecord {
             session: record.session(),
             identity: record.identity.clone(),
             lifecycle: record.state,
-            // Read off the branch rather than remembered: an adoption that met a
-            // dirty tree writes the marker, and a recovery clears it, so what the
-            // branch carries now is the only answer that stays true.
-            provenance: provenance::provenance_of(&held_in, &base, &record.branch, &trailers)?,
+            provenance,
             retried_by: record
                 .retried_by
                 .as_ref()
@@ -228,7 +233,9 @@ impl Vcs for Git {
     }
 
     fn session(&self, token: &SessionToken) -> Result<SessionRecord> {
-        crate::recovery_cache::scope(|| git::memoized(|| self.session_read(token)))
+        crate::recovery_cache::scope_for(Reader::Session, || {
+            git::memoized(|| self.session_read(token))
+        })
     }
 
     fn prepare_release(&self, token: &SessionToken) -> Result<crate::Candidate> {
@@ -253,6 +260,9 @@ impl Vcs for Git {
             crate::retire::after_close(&record);
         }
         crate::decisions::refresh(&record.publication_checkout, &record.branch);
+        // Last, when the close holds no turn or lease and has retired what it would: a
+        // branch this close deleted is one the pass then finds gone.
+        crate::recovery_cache::cleanup::after_close();
         Ok(record.session())
     }
 
@@ -670,7 +680,9 @@ pub fn collect_matching(
     reporting: Reporting,
     selection: &Selection,
 ) -> Result<Vec<Recoverable>> {
-    crate::recovery_cache::scope(|| git::memoized(|| collected(scope, reporting, selection)))
+    crate::recovery_cache::scope_for(Reader::Recovery, || {
+        git::memoized(|| collected(scope, reporting, selection))
+    })
 }
 
 fn collected(
@@ -789,7 +801,7 @@ fn collected(
     let mut withheld_rows: Vec<(Option<u64>, Recoverable)> = Vec::new();
     let mut seen: Vec<(String, String)> = Vec::new();
     for scanned in concurrently(&identities, |identity| {
-        crate::recovery_cache::scope(|| {
+        crate::recovery_cache::scope_for(Reader::Recovery, || {
             git::memoized(|| git::local_only(|| scan_identity(identity, &scan)))
         })
     }) {
@@ -1165,6 +1177,8 @@ fn serve_recorded(
         }
     }
     let mut named_by_base: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+    // The base commit each unlanded record was held to here.
+    let mut held_to: BTreeMap<(String, PathBuf), String> = BTreeMap::new();
     for ((repo, base), members) in &groups {
         let named_here = |members: &[(&String, &Decision)]| {
             members
@@ -1189,6 +1203,9 @@ fn serve_recorded(
             named_by_base.extend(named_here(members));
             continue;
         };
+        for key in named_here(members) {
+            held_to.insert(key, compared.clone());
+        }
         let decided: BTreeSet<String> = members
             .iter()
             .filter_map(|(_, decision)| decision.decided_against.clone())
@@ -1197,9 +1214,13 @@ fn serve_recorded(
             continue;
         }
         let started = Instant::now();
+        let work = recovery_cache::begin_base(repo, base, &compared);
         let gained = decisions::gained(asked, &compared, &decided, trailers.landed());
         let gained = match gained {
-            Ok(gained) => gained,
+            Ok(gained) => {
+                work.end(Found::Unfinished);
+                gained
+            }
             Err(_) => {
                 decisions::note_check(identity, repo, 0, members.len(), started);
                 named_by_base.extend(named_here(members));
@@ -1303,11 +1324,34 @@ fn serve_recorded(
                     break;
                 }
             };
+            let compared = held_to.get(&(branch.clone(), repo.clone()));
+            let work = recovery_cache::begin(
+                repo,
+                &decision.tip,
+                compared.map_or(decision.listing.base.as_str(), String::as_str),
+            );
             let classified = crate::retire::classify_offline_kept(
                 &census,
                 branch,
                 decision.listing.verdict.as_ref(),
             );
+            let rederived = classified
+                .as_ref()
+                .is_some_and(|(_, verdict)| *verdict != decision.listing.verdict);
+            // Where its base stands where the record left it and its verdict was reused,
+            // nothing was worked out here and what an earlier read stored still stands.
+            if !rederived && compared == decision.decided_against.as_ref() {
+                work.only_if_used();
+            }
+            work.end(Found::finished(
+                decision.landed
+                    || classified.as_ref().is_some_and(|(retirement, verdict)| {
+                        crate::retire::found_nothing_beyond_the_base(
+                            Some(retirement),
+                            verdict.as_ref(),
+                        )
+                    }),
+            ));
             // A verdict derived again — its holders moved since it was kept — is kept in
             // its place, as the derivation keeps the one it reaches, so the next read
             // whose holders are these reuses it rather than deriving it once more.
@@ -1517,6 +1561,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             .collect();
         let listed = reported_branches(
             &repo,
+            (&base, &compared),
             &listed_regardless,
             |branch| {
                 only.is_none_or(|wanted| wanted.contains(branch))
@@ -1549,6 +1594,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             if !decided.insert((identity.to_owned(), branch.clone(), tip.clone())) {
                 continue;
             }
+            let work = recovery_cache::begin(&repo, &tip, &compared);
             // Measured against this checkout's remote-tracking refs, which a copy-back
             // or a publication from somewhere else leaves behind: a branch this host
             // put on origin at or past this tip is published work, whatever this copy
@@ -1573,6 +1619,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
                 && reporting == Reporting::UnpublishedOnly
                 && held_by(sessions, identity, &branch)?.is_none();
             if published && !scan.writing {
+                work.end(Found::Unfinished);
                 continue;
             }
             // Judged against the base the session that cut it recorded — a stack base,
@@ -1590,6 +1637,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
                 }
                 None => (base.clone(), current.clone(), compared.clone()),
             };
+            work.compare_with(&compared);
             // Unpublished by ref is not the same as unfinished: publication
             // squashes, so a branch that landed is never an ancestor of the base
             // afterwards. What answers the question is what the base's own history
@@ -1642,6 +1690,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             let withheld = verdict.is_landed();
             let writing = scan.writing;
             if withheld && reporting == Reporting::UnpublishedOnly && !writing {
+                work.end(Found::Finished);
                 continue;
             }
             // A stack base is not preserved work in either report: it merges branches
@@ -1651,6 +1700,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             // commits carry or what this host recorded assembling, so every host reads
             // one ref one way and a change cut from a stack base is judged as itself.
             if crate::stack_base::is_stack_base(&branch) {
+                work.end(Found::finished(withheld));
                 continue;
             }
             let (retirement, verdict_kept) = classified
@@ -1667,9 +1717,17 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             let retirable = retirement
                 .as_ref()
                 .is_some_and(|found| found.class == crate::retire::RetirementClass::Retirable);
+            let found = Found::finished(
+                withheld
+                    || crate::retire::found_nothing_beyond_the_base(
+                        retirement.as_ref(),
+                        verdict_kept.as_ref(),
+                    ),
+            );
             let skip =
                 published || ((withheld || retirable) && reporting == Reporting::UnpublishedOnly);
             if skip && !writing {
+                work.end(found);
                 continue;
             }
             // Marked seen only once it is a row this report is answering with, so
@@ -1771,6 +1829,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
                     trailers,
                 );
             }
+            work.end(found);
             if skip {
                 continue;
             }
@@ -2432,6 +2491,7 @@ pub(crate) fn latest_session<'a>(
 /// a name `keep` declines is in neither.
 fn reported_branches(
     repo: &Path,
+    base: (&str, &str),
     preserved: &BTreeSet<String>,
     keep: impl Fn(&str) -> bool,
     based_on: impl Fn(&str) -> Option<String>,
@@ -2440,7 +2500,7 @@ fn reported_branches(
     // checkout holds counts as published for that branch beside the origin's own refs:
     // a child a session cut at a stack base's head holds nothing beyond its base, exactly
     // as a branch at an origin ref does, and one with commits of its own is still listed.
-    git::unpublished_branches_answering(repo, keep, preserved, based_on)
+    git::unpublished_branches_answering(repo, base, keep, preserved, based_on)
 }
 
 /// The base the session that cut `branch` recorded, read off the newest record naming

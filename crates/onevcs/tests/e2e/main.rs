@@ -54,6 +54,11 @@ mod check_executions;
 mod decisions;
 #[cfg(unix)]
 mod decisions_support;
+// Unix only, for the fixture these share with the decision record's journeys.
+#[cfg(unix)]
+mod plain_landings;
+#[cfg(unix)]
+mod recovery_cleanup;
 // Unix only: the prefix a host configures and the name a caller proposes, driven
 // against real branches in real clones. Mostly the compiled binary; three journeys
 // drive the library seam in process, for the reason `library.rs` gives. Its own

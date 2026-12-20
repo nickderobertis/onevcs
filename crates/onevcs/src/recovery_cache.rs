@@ -7,12 +7,18 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
 use sha2::{Digest, Sha256};
 
 use crate::git;
+
+pub(crate) mod cleanup;
+mod uses;
+
+pub(crate) use uses::{begin, begin_base, EntryName, Found, Reader};
 
 #[derive(PartialEq, Eq, Hash)]
 struct ContextKey {
@@ -85,7 +91,19 @@ thread_local! {
 #[cfg(unix)]
 type Prefix = (Sha256, Vec<(PathBuf, Store)>);
 
+/// [`scope`] over the whole of one public read, whose work's uses are recorded for
+/// `reader`.
+pub(crate) fn scope_for<T>(reader: Reader, read: impl FnOnce() -> T) -> T {
+    scope_of(Some(reader), read)
+}
+
+/// Reuse answers for the length of `read`, on this thread.
+#[cfg(unix)]
 pub(crate) fn scope<T>(read: impl FnOnce() -> T) -> T {
+    scope_of(None, read)
+}
+
+fn scope_of<T>(reader: Option<Reader>, read: impl FnOnce() -> T) -> T {
     struct Reset(bool);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -94,7 +112,55 @@ pub(crate) fn scope<T>(read: impl FnOnce() -> T) -> T {
         }
     }
     let _reset = Reset(ENABLED.with(|enabled| enabled.replace(true)));
-    read()
+    // A read told to bypass reuse says nothing of what is in use.
+    uses::within(reader.filter(|_| !has_git_overrides()), read)
+}
+
+/// Where everything here is kept, under this process's state root.
+fn directory() -> Option<PathBuf> {
+    Some(crate::home::root().ok()?.join("cache/recoverable/v1"))
+}
+
+/// A stored file's bytes and when it was last used, which is its modification time.
+fn opened(path: &Path) -> Option<(Vec<u8>, Option<SystemTime>)> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes).ok()?;
+    Some((bytes, metadata.modified().ok()))
+}
+
+/// A stored document that follows a line digesting it, where the two agree and it
+/// `is_current`: one that is not is of no use, and is not marked as used.
+#[cfg(unix)]
+fn digested<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    is_current: impl FnOnce(&T) -> bool,
+) -> Option<T> {
+    let (bytes, modified) = opened(path)?;
+    let (digest, body) = std::str::from_utf8(&bytes).ok()?.split_once('\n')?;
+    let document = (crate::ids::digest(body) == digest)
+        .then(|| serde_json::from_str(body).ok())
+        .flatten()
+        .filter(is_current)?;
+    used(path, modified);
+    Some(document)
+}
+
+/// Say that `path`, last used at `modified`, is used now — written at most once a day a
+/// file, since a warm read reuses about a thousand.
+fn used(path: &Path, modified: Option<SystemTime>) {
+    let now = SystemTime::now();
+    let stale = modified
+        .and_then(|at| now.duration_since(at).ok())
+        .is_some_and(|age| age > cleanup::SETTLING);
+    if stale {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(now));
+    }
 }
 
 // These reads capture output and never launch an editor or an interactive pager.
@@ -185,8 +251,15 @@ pub(crate) struct Query {
 }
 
 impl Query {
+    /// This query's answer: the stored one, or the one this process kept of a branch it
+    /// found finished, whose stored answers it deleted.
     pub(crate) fn read(&self) -> Option<git::Output> {
-        let entry: Entry = serde_json::from_slice(&std::fs::read(&self.path).ok()?).ok()?;
+        self.read_stored().or_else(|| native_answers::read(self))
+    }
+
+    fn read_stored(&self) -> Option<git::Output> {
+        let (bytes, modified) = opened(&self.path)?;
+        let entry: Entry = serde_json::from_slice(&bytes).ok()?;
         if entry.version != VERSION
             || entry.key != self.key
             || entry.checksum != checksum(&entry.key, &entry.answer, &entry.stores)
@@ -195,10 +268,7 @@ impl Query {
             return None;
         }
         for (recorded, (path, store)) in entry.stores.iter().zip(&self.stores) {
-            if recorded.store != *path
-                || (recorded.generation != store.generation
-                    && !self.covers(path, store, &recorded.generation))
-            {
+            if recorded.store != *path || !self.covers(path, store, &recorded.generation) {
                 return None;
             }
         }
@@ -212,6 +282,8 @@ impl Query {
         if self.kind == QueryKind::Merge && !self.valid_tree(&stdout) {
             return None;
         }
+        used(&self.path, modified);
+        uses::reused(&self.name());
         Some(git::Output {
             status,
             ended: crate::git::Ended::Code(status),
@@ -219,6 +291,11 @@ impl Query {
             stderr: String::new(),
             read_failures: Vec::new(),
         })
+    }
+
+    /// The file this query's answer is stored in, as a uses record names it.
+    pub(crate) fn name(&self) -> EntryName {
+        EntryName::of(&self.key)
     }
 
     fn valid_tree(&self, stdout: &str) -> bool {
@@ -232,10 +309,21 @@ impl Query {
         if let Some(known) = COVERED.with(|covered| covered.borrow().get(&asked).copied()) {
             return known;
         }
-        let covered = self
-            .listing(path)
-            .filter(|listing| listing.generation == generation)
-            .is_some_and(|listing| listing.held.iter().all(|line| store.held.contains(line)));
+        let covered = if generation == store.generation {
+            // Nothing to compare, and the listing is in use all the same: without it every
+            // entry of this generation is lost once the store grows.
+            if let Some(listing) = self.listing_path(path) {
+                used(
+                    &listing,
+                    listing.metadata().and_then(|at| at.modified()).ok(),
+                );
+            }
+            true
+        } else {
+            self.listing(path)
+                .filter(|listing| listing.generation == generation)
+                .is_some_and(|listing| listing.held.iter().all(|line| store.held.contains(line)))
+        };
         COVERED.with(|known| known.borrow_mut().insert(asked, covered));
         covered
     }
@@ -243,12 +331,17 @@ impl Query {
     /// The listing recorded for one store, where it is this format's, names this
     /// store and is the generation its own lines digest to.
     fn listing(&self, store: &Path) -> Option<Listing> {
-        let listing: Listing =
-            serde_json::from_slice(&std::fs::read(self.listing_path(store)?).ok()?).ok()?;
-        (listing.version == VERSION
-            && listing.store == store
-            && generation_of(listing.held.iter()) == listing.generation)
-            .then_some(listing)
+        let path = self.listing_path(store)?;
+        let (bytes, modified) = opened(&path)?;
+        let listing: Listing = serde_json::from_slice(&bytes).ok()?;
+        if listing.version != VERSION
+            || listing.store != store
+            || generation_of(listing.held.iter()) != listing.generation
+        {
+            return None;
+        }
+        used(&path, modified);
+        Some(listing)
     }
 
     fn listing_path(&self, store: &Path) -> Option<PathBuf> {
@@ -304,7 +397,8 @@ impl Query {
     pub(crate) fn write(&self, output: &git::Output) {
         // An error or a refusal is never stored: git names it on stderr, and an answer
         // a missing object produced is not one a grown store may reuse.
-        if !output.stderr.is_empty()
+        if !uses::may_store()
+            || !output.stderr.is_empty()
             || !output.read_failures.is_empty()
             || self.names_present().is_none()
         {
@@ -352,7 +446,13 @@ impl Query {
         };
         self.list_stores();
         replace(&self.path, &self.key, &bytes);
+        uses::stored(&self.name(), native_answers::Answered::short(self, output));
     }
+}
+
+/// Note that the work under way was answered, from memory, by the stored file `name`.
+pub(crate) fn reused(name: &EntryName) {
+    uses::reused(name);
 }
 
 /// Atomic replacement, with one temporary path per name/process/thread.
@@ -433,6 +533,7 @@ mod native_answers {
 
     const ENTRIES: usize = 8192;
     const BYTES: usize = 16 << 20;
+    const SHORT: usize = 4 << 10;
 
     #[derive(Default)]
     struct Answers {
@@ -459,8 +560,49 @@ mod native_answers {
     }
 
     pub(super) fn write(proof: &Query, output: &git::Output) {
+        if proof.names_present().is_some() {
+            keep(Answered::of(proof, output));
+        }
+    }
+
+    /// An answer with what it is reused under: its query's key and the generations of the
+    /// stores it was read from.
+    #[derive(Clone)]
+    pub(super) struct Answered {
+        key: String,
+        generations: Vec<String>,
+        output: std::rc::Rc<git::Output>,
+    }
+
+    impl Answered {
+        /// [`of`](Self::of) an answer short enough to hold, for every branch a read works
+        /// out, until that read ends.
+        pub(super) fn short(proof: &Query, output: &git::Output) -> Option<Self> {
+            (output.stdout.len() <= SHORT).then(|| Self::of(proof, output))
+        }
+
+        pub(super) fn of(proof: &Query, output: &git::Output) -> Self {
+            Answered {
+                key: proof.key.clone(),
+                generations: proof
+                    .stores
+                    .iter()
+                    .map(|(_, store)| store.generation.clone())
+                    .collect(),
+                output: std::rc::Rc::new(output.clone()),
+            }
+        }
+    }
+
+    /// Keep an answer whose named objects were found present when it was made.
+    pub(super) fn keep(answered: Answered) {
+        let Answered {
+            key,
+            generations,
+            output,
+        } = answered;
         let bytes = output.stdout.len() + output.stderr.len();
-        if bytes > BYTES || proof.names_present().is_none() {
+        if bytes > BYTES {
             return;
         }
         let Ok(mut held) = ANSWERS.lock() else {
@@ -470,14 +612,9 @@ mod native_answers {
         if held.entries.len() >= ENTRIES || held.bytes + bytes > BYTES {
             *held = Answers::default();
         }
-        let generations = proof
-            .stores
-            .iter()
-            .map(|(_, store)| store.generation.clone())
-            .collect();
         if let Some((_, previous)) = held
             .entries
-            .insert(proof.key.clone(), (generations, output.clone()))
+            .insert(key, (generations, git::Output::clone(&output)))
         {
             held.bytes -= previous.stdout.len() + previous.stderr.len();
         }
@@ -639,6 +776,20 @@ fn admitted<'a>(
     readable_in_process(cwd, borrowing).then_some((cwd, borrowing))
 }
 
+/// Whether merging `from` into `into`, two commits by their full ids, is plainly a merge
+/// that changes nothing (see [`crate::native_objects::plainly_holds`]), where this read
+/// admits in-process answers for `cwd`. `false` leaves the merge to git.
+pub(crate) fn plainly_holds(cwd: &Path, env: &[(String, String)], into: &str, from: &str) -> bool {
+    let held = || {
+        let (into, from) = (git::ObjectId::parse(into)?, git::ObjectId::parse(from)?);
+        let into = git2::Oid::from_str(into.as_str()).ok()?;
+        let from = git2::Oid::from_str(from.as_str()).ok()?;
+        let (cwd, borrowing) = admitted(cwd, env)?;
+        crate::native_objects::plainly_holds(cwd, borrowing, into, from)
+    };
+    held().is_some()
+}
+
 /// The commits `git rev-list TIPS --not HIDDEN ALSO` prints, made in process where this
 /// read admits in-process answers for `cwd` (see [`crate::native_objects::unreached`]),
 /// or `None` for git to make.
@@ -771,10 +922,7 @@ pub(crate) fn query(args: &[&str], cwd: Option<&Path>, env: &[(String, String)])
         &serde_json::to_string(&(VERSION, &context.digest, cwd, args, env)).ok()?,
     );
     Some(Query {
-        path: crate::home::root()
-            .ok()?
-            .join("cache/recoverable/v1/git")
-            .join(format!("{key}.json")),
+        path: directory()?.join("git").join(format!("{key}.json")),
         key,
         kind: if args.first() == Some(&"merge-tree") {
             QueryKind::Merge
@@ -1222,29 +1370,28 @@ fn sound(root: &Path, store: &Store) -> bool {
         .map(|path| path.with_file_name(format!("{named}.sound.json")));
     let proved_generation = settled
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| {
-            let (digest, body) = raw.split_once('\n')?;
-            (crate::ids::digest(body) == digest)
-                .then(|| serde_json::from_str::<Settled>(body).ok())
-                .flatten()
+        .and_then(|path| {
+            digested(path, |settled: &Settled| {
+                settled.version == VERSION && settled.store == root
+            })
         })
-        .filter(|settled| settled.version == VERSION && settled.store == root)
         .map(|settled| settled.generation);
     if proved_generation.as_deref() == Some(store.generation.as_str()) {
         SOUND.with(|known| known.borrow_mut().insert(asked, true));
+        // The proofs it stands for are in use too: once the store grows they are all that
+        // keeps every object from being proved again.
+        if let Some(record) = &record {
+            used(record, record.metadata().and_then(|at| at.modified()).ok());
+        }
         return true;
     }
     let remembered: BTreeSet<String> = record
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| {
-            let (digest, body) = raw.split_once('\n')?;
-            (crate::ids::digest(body) == digest)
-                .then(|| serde_json::from_str::<Proved>(body).ok())
-                .flatten()
+        .and_then(|path| {
+            digested(path, |proved: &Proved| {
+                proved.version == VERSION && proved.store == root
+            })
         })
-        .filter(|proved| proved.version == VERSION && proved.store == root)
         .map(|proved| proved.whole)
         .unwrap_or_default();
     let loose: BTreeSet<&String> = store
@@ -1413,6 +1560,22 @@ fn loose_header(path: &Path) -> Option<Vec<u8>> {
         true
     })?;
     ended.then_some(header)
+}
+
+/// Whether libgit2 can be asked for the object this file would hold: there is none, or its
+/// header reads and, where it is a tag, whose content is read too, its stream ends whole.
+/// For the few objects a caller names, outside any read that proves a whole store.
+pub(crate) fn is_safe_to_read(object: &Path) -> bool {
+    match object.try_exists() {
+        Ok(false) => true,
+        #[cfg(unix)]
+        Ok(true) => loose_header(object)
+            .is_some_and(|header| !header.starts_with(b"tag ") || inflates_whole(object)),
+        // Nothing here proves one whole on another platform.
+        #[cfg(not(unix))]
+        Ok(true) => false,
+        Err(_) => false,
+    }
 }
 
 /// Inflate the file's stream, handing each piece of output to `more` until it asks

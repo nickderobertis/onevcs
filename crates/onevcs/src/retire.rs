@@ -50,6 +50,7 @@ use crate::event::EventKind;
 use crate::git::{self, LocalTip, ObjectId, RemoteTip};
 use crate::host::{ChangeId, ChangeRequest, Hosting, Sha};
 use crate::provenance::{self, Trailers};
+use crate::recovery_cache::{self, Found};
 use crate::registry::Registry;
 use crate::session::{Lifecycle, Scope, SessionToken};
 use crate::store::{self, Resolution};
@@ -531,6 +532,11 @@ impl Retirement {
             cause: Some(cause),
             ..Retirement::kept(census, branch, KeepReason::Unknown, copies)
         }
+    }
+
+    /// Whether the class says every copy of the branch holds nothing beyond its base.
+    pub(crate) fn holds_nothing_beyond_its_base(&self) -> bool {
+        self.class == RetirementClass::Retirable || self.reason == Some(KeepReason::IsBase)
     }
 
     /// The read that failed, for a branch kept as [`KeepReason::Unknown`].
@@ -1797,7 +1803,7 @@ impl<'a> Census<'a> {
                 replies = Some(heard);
             }
         }
-        let derived = self.derive(branch, base_tip, copies, ask, replies.as_ref());
+        let derived = self.derived(branch, base_tip, copies, ask, replies.as_ref());
         let reusable =
             derived.retirement.reason != Some(KeepReason::Unknown) && !derived.host.failed();
         if let (Some((store, key)), true) = (&recorded, reusable) {
@@ -1933,6 +1939,30 @@ impl<'a> Census<'a> {
             .session_of(branch)
             .map(|record| record.token.to_string());
         Evidence::of(self, branch, session.as_deref())
+    }
+
+    /// [`derive`](Self::derive), as one piece of a read's work about the first copy a
+    /// repository here holds — or as part of the work it was asked inside.
+    fn derived(
+        &self,
+        branch: &str,
+        base_tip: &str,
+        copies: &Copies,
+        ask: &Ask<'_>,
+        replies: Option<&crate::verdict::HostAnswer>,
+    ) -> crate::verdict::Verdict {
+        let held = copies.copies.iter().find_map(|copy| match copy.at {
+            Holding::Local(index) => Some((&self.places[index].repo, copy)),
+            Holding::Origin => None,
+        });
+        let work = held.map(|(repo, copy)| recovery_cache::begin(repo, &copy.tip, base_tip));
+        let derived = self.derive(branch, base_tip, copies, ask, replies);
+        if let Some(work) = work {
+            work.end(Found::finished(
+                derived.retirement.holds_nothing_beyond_its_base(),
+            ));
+        }
+        derived
     }
 
     /// Derive a branch's verdict: every copy judged against the base, the change
@@ -2169,7 +2199,9 @@ impl<'a> Census<'a> {
             differing = match &fork {
                 Some(fork) => {
                     let paths = git::changed_paths(asked, fork, tip)?;
-                    git::differing_among(asked, tip, base_tip, &paths)?
+                    // Base first, as the landing tiers ask which paths differ, so that one
+                    // answer serves both rather than its mirror image beside it.
+                    git::differing_among(asked, base_tip, tip, &paths)?
                 }
                 None => git::changed_paths(asked, base_tip, tip)?,
             };
@@ -3090,6 +3122,18 @@ pub(crate) fn classify_offline_kept(
         .classify(branch, census.copies(branch, &ask), &ask)
         .ok()
         .map(|classified| (classified.retirement, classified.verdict))
+}
+
+/// Whether a classification found the branch holds nothing beyond its base. Its verdict
+/// says so for a branch kept only because somebody has it checked out.
+pub(crate) fn found_nothing_beyond_the_base(
+    retirement: Option<&Retirement>,
+    verdict: Option<&crate::verdict::Verdict>,
+) -> bool {
+    retirement
+        .into_iter()
+        .chain(verdict.map(|verdict| &verdict.retirement))
+        .any(Retirement::holds_nothing_beyond_its_base)
 }
 
 /// Read at once the cleanliness of every worktree [`classify_offline_kept`] may ask about

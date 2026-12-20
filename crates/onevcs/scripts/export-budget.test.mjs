@@ -245,7 +245,10 @@ test("expensive export inputs and telemetry fingerprint share the production dep
   const nx = readFileSync(new URL("../../../nx.json", import.meta.url), "utf8");
   const declared = JSON.parse(nx.match(/"exportSource"\s*:\s*(\[[\s\S]*?\])/)[1]);
   const manifest = JSON.parse(readFileSync(new URL("../../../scripts/export-build-inputs.json", import.meta.url)));
-  assert.deepEqual(declared.map(path => path.replace("{workspaceRoot}/", "")).sort(), manifest.files.filter(path => path.startsWith("crates/onevcs/src/")).sort());
+  // A directory the manifest walks is the pattern Nx matches all of it by.
+  const fingerprinted = [...manifest.files, ...manifest.directories.map(path => `${path}/**/*`)];
+  assert.deepEqual(declared.map(path => path.replace("{workspaceRoot}/", "")).sort(), fingerprinted.filter(path => path.startsWith("crates/onevcs/src/")).sort());
   const selected = inputFiles(repositoryRoot,"scripts/export-build-inputs.json");
+  for (const path of ["crates/onevcs/src/recovery_cache/cleanup.rs", "crates/onevcs/src/recovery_cache/uses.rs"]) assert.ok(selected.includes(path), `${path} is linked into export`);
   for (const path of ["crates/onevcs/src/publish.rs", "crates/onevcs/src/retire.rs", "crates/onevcs-testing/src/recovery.rs"]) assert.ok(!selected.includes(path), `${path} is unrelated to export`);
 });

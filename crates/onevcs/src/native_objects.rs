@@ -111,6 +111,76 @@ pub(crate) fn is_ancestor(
     graph::View::of(repo, borrowing).is_ancestor(ancestor, descendant)
 }
 
+/// `Some` where merging `from` into `into` is plainly a merge that changes nothing, and
+/// `None` everywhere else, which says nothing of what git's merge would do.
+///
+/// Plain is: the two forked from exactly one commit, neither has taken a path away since,
+/// and `into` has the very entry `from` has — its mode and its object — at every path
+/// `from` changed. With no path gone from either side there is nothing a rename could
+/// start from, so git's merge reads no file and takes each path by its entry: the one both
+/// sides have, or the one only `into` changed. Every tree either side changed is read, so
+/// a tree git's merge would stop at is never passed over as unchanged.
+pub(crate) fn plainly_holds(
+    repo: &Path,
+    borrowing: Option<&Path>,
+    into: git2::Oid,
+    from: git2::Oid,
+) -> Option<()> {
+    let fork = graph::View::of(repo, borrowing).merge_base(into, from)?;
+    UNSPENT.with(|unspent| unspent.set(OBJECT_LIMIT));
+    let held = crate::native_refs::with_objects_holding(
+        repo,
+        borrowing,
+        &[fork, into, from],
+        |repository| {
+            let tree = |id| tree_of(repository, id).map(Some);
+            holds_changes(repository, tree(fork)?, tree(from)?, tree(into)?)
+        },
+    );
+    let spent = UNSPENT.with(|unspent| unspent.replace(usize::MAX)) == 0;
+    held.filter(|()| !spent)
+}
+
+/// [`plainly_holds`], of one directory as each of the three commits has it.
+fn holds_changes(
+    repository: &git2::Repository,
+    fork: Option<git2::Oid>,
+    from: Option<git2::Oid>,
+    into: Option<git2::Oid>,
+) -> Option<()> {
+    if fork == from && from == into {
+        return Some(());
+    }
+    let read = |id: Option<git2::Oid>| {
+        id.map_or_else(
+            || Some(Entries::new()),
+            |id| entries(repository, id, |entry| entry.filemode_raw()),
+        )
+    };
+    let (fork, from, into) = (read(fork)?, read(from)?, read(into)?);
+    let names: BTreeSet<&Vec<u8>> = fork.keys().chain(from.keys()).chain(into.keys()).collect();
+    for name in names {
+        let (was, is, held) = (fork.get(name), from.get(name), into.get(name));
+        let gone = |side: Option<&(git2::Oid, i32)>| was.is_some() && side.is_none();
+        if gone(is) || gone(held) {
+            return None;
+        }
+        let trees: Vec<bool> = [was, is, held]
+            .into_iter()
+            .flatten()
+            .map(|(_, mode)| *mode == TREE)
+            .collect();
+        if trees.iter().all(|tree| *tree) {
+            let tree = |entry: Option<&(git2::Oid, i32)>| entry.map(|(id, _)| *id);
+            holds_changes(repository, tree(was), tree(is), tree(held))?;
+        } else if trees.contains(&true) || (is != was && held != is) {
+            // A file that became a directory, or the other way round, is a path gone.
+            return None;
+        }
+    }
+    Some(())
+}
+
 /// Of the commits reachable from `tips`, those no commit in `hidden` or `also` reaches:
 /// what `git rev-list TIPS --not HIDDEN ALSO` prints, as a set.
 ///
@@ -1147,6 +1217,21 @@ const TREE: i32 = 0o040_000;
 /// One tree's entries by name: each id and mode.
 type Entries = BTreeMap<Vec<u8>, (git2::Oid, i32)>;
 
+/// What one tree holds, read whole, each entry's mode as `mode` tells it.
+fn entries(
+    repository: &git2::Repository,
+    id: git2::Oid,
+    mode: fn(&git2::TreeEntry<'_>) -> i32,
+) -> Option<Entries> {
+    spend()?;
+    let tree = repository.find_tree(id).ok()?;
+    Some(
+        tree.iter()
+            .map(|entry| (entry.name_bytes().to_vec(), (entry.id(), mode(&entry))))
+            .collect(),
+    )
+}
+
 /// Every path under `prefix` at which the trees `old` and `new` differ.
 fn differ(
     repository: &git2::Repository,
@@ -1158,16 +1243,10 @@ fn differ(
     if old == new {
         return Some(());
     }
-    let entries = |id: Option<git2::Oid>| -> Option<Entries> {
-        let Some(id) = id else {
-            return Some(BTreeMap::new());
-        };
-        spend()?;
-        let tree = repository.find_tree(id).ok()?;
-        Some(
-            tree.iter()
-                .map(|entry| (entry.name_bytes().to_vec(), (entry.id(), entry.filemode())))
-                .collect(),
+    let entries = |id: Option<git2::Oid>| {
+        id.map_or_else(
+            || Some(Entries::new()),
+            |id| entries(repository, id, |entry| entry.filemode()),
         )
     };
     let (before, after) = (entries(old)?, entries(new)?);

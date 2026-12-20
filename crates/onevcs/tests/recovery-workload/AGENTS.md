@@ -67,6 +67,13 @@ binary. It counts what the stand-in's ledger and call log say each run asked, wr
 `retire-hour.json`, retracted with the other records, and
 `crates/onevcs/scripts/retire-hour-host-requests-budget.mjs` is the only reader.
 
+`recovery_cleanup.rs` is the recovery cache's budget journey, and records both its workloads in
+one `recovery-cleanup.json`. Its `PATH` leaves out the fixture's counting `git`, which would add
+a shell to every start it times, and the cache's entries are written one by one rather than
+linked, because what deleting them costs is what is measured. Two readers,
+`recovery-cache-size-budget.mjs` and `session-close-backlog-time-budget.mjs`, share
+`recovery-cleanup-budget-record.mjs`.
+
 
 `export-workload` must run with `--release`: its budget times the in-process
 library, so a debug or coverage-instrumented build would measure different code.

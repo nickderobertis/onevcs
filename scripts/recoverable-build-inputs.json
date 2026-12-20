@@ -41,6 +41,18 @@
     {
       "directory": "crates/onevcs/scripts",
       "prefix": "boundary-sanitize-budget"
+    },
+    {
+      "directory": "crates/onevcs/scripts",
+      "prefix": "recovery-cleanup-budget"
+    },
+    {
+      "directory": "crates/onevcs/scripts",
+      "prefix": "recovery-cache-size-budget"
+    },
+    {
+      "directory": "crates/onevcs/scripts",
+      "prefix": "session-close-backlog-time-budget"
     }
   ],
   "excludes": [

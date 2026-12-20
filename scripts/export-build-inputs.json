@@ -58,6 +58,7 @@
     "crates/onevcs/src/yaml.rs"
   ],
   "directories": [
+    "crates/onevcs/src/recovery_cache",
     "crates/onevcs/tests/recovery-workload/export"
   ],
   "prefixes": [

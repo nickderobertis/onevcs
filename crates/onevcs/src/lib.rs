@@ -714,7 +714,7 @@ pub(crate) fn release_status_with(
 pub fn landing_status(reference: &str, repo: Option<&str>) -> Result<Landed> {
     let _running = crate::usage::running("landing_status");
     let registry = store::load()?;
-    crate::recovery_cache::scope(|| {
+    crate::recovery_cache::scope_for(crate::recovery_cache::Reader::Landing, || {
         git::memoized(|| Ok(status::landing_of_within(&registry, reference, repo, None)?.landed))
     })
 }
@@ -742,7 +742,7 @@ pub fn landing_status(reference: &str, repo: Option<&str>) -> Result<Landed> {
 pub fn landing_statuses(references: &[&str], repo: &str) -> Result<Vec<Result<Landed>>> {
     let _running = crate::usage::running("landing_statuses");
     let registry = store::load()?;
-    crate::recovery_cache::scope(|| {
+    crate::recovery_cache::scope_for(crate::recovery_cache::Reader::Landing, || {
         git::memoized(|| status::landings_within(&registry, references, repo))
     })
 }
