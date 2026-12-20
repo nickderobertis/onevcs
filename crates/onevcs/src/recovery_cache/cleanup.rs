@@ -28,7 +28,7 @@ const VERSION: u32 = 1;
 
 const DIAGNOSTICS_ENV: &str = "ONEVCS_CLEANUP_DIAGNOSTICS";
 
-/// `cleanup.json`: where the last pass ended.
+/// `cleanup.json`, as it is written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cleanup {
@@ -39,20 +39,60 @@ struct Cleanup {
     after: Option<String>,
 }
 
-impl Cleanup {
+/// Where the last pass ended.
+struct Ended {
+    finished: OffsetDateTime,
+    left: Left,
+}
+
+/// What a pass left unexamined.
+#[derive(Clone)]
+enum Left {
+    Nothing,
+    /// Everything after a place, or everything where the place is not known.
+    After(Option<Place>),
+}
+
+impl Ended {
+    /// What `cleanup.json` says, or `None` where it says nothing this build can act on,
+    /// which makes a pass due.
     fn read(path: &Path) -> Option<Self> {
         let cleanup: Cleanup = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        (cleanup.version == VERSION).then_some(cleanup)
+        (cleanup.version == VERSION).then_some(())?;
+        Some(Ended {
+            finished: OffsetDateTime::parse(&cleanup.finished_at, &Rfc3339).ok()?,
+            left: if cleanup.more {
+                Left::After(cleanup.after.as_deref().and_then(Place::parse))
+            } else {
+                Left::Nothing
+            },
+        })
+    }
+
+    fn write(&self, path: &Path) {
+        let cleanup = Cleanup {
+            version: VERSION,
+            finished_at: self.finished_at(),
+            more: matches!(self.left, Left::After(_)),
+            after: match &self.left {
+                Left::After(Some(place)) => Some(place.to_string()),
+                Left::After(None) | Left::Nothing => None,
+            },
+        };
+        if let Ok(bytes) = serde_json::to_vec(&cleanup) {
+            super::replace(path, "cleanup", &bytes);
+        }
+    }
+
+    fn finished_at(&self) -> String {
+        self.finished.format(&Rfc3339).unwrap_or_default()
     }
 
     /// A time in the future is a clock that was wrong once, and must not stop every pass
     /// until it comes round.
     fn is_due(&self) -> bool {
-        self.more
-            || OffsetDateTime::parse(&self.finished_at, &Rfc3339).map_or(true, |finished| {
-                let since = OffsetDateTime::now_utc() - finished;
-                since.is_negative() || since >= INTERVAL
-            })
+        let since = OffsetDateTime::now_utc() - self.finished;
+        matches!(self.left, Left::After(_)) || since.is_negative() || since >= INTERVAL
     }
 }
 
@@ -89,14 +129,30 @@ impl Kept {
 
 /// A file's place in the order a pass examines them, which a later pass resumes after
 /// whether or not the file is still there.
-type Place = (Kept, String);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    kept: Kept,
+    name: String,
+}
 
-fn place(after: &str) -> Option<Place> {
-    let (directory, name) = after.split_once('/')?;
-    let kept = Kept::ALL
-        .into_iter()
-        .find(|kept| kept.directory() == directory)?;
-    Some((kept, name.to_owned()))
+impl Place {
+    /// `<directory>/<file name>`, as [`Display`](std::fmt::Display) spells one.
+    fn parse(place: &str) -> Option<Self> {
+        let (directory, name) = place.split_once('/')?;
+        let kept = Kept::ALL
+            .into_iter()
+            .find(|kept| kept.directory() == directory)?;
+        crate::ids::is_safe_name(name).then(|| Place {
+            kept,
+            name: name.to_owned(),
+        })
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.kept.directory(), self.name)
+    }
 }
 
 /// Make the pass that is due, if one is and no other close is making it.
@@ -105,52 +161,47 @@ pub(crate) fn after_close() {
         return;
     };
     let state = root.join("cleanup.json");
-    let due = || Cleanup::read(&state).is_none_or(|last| last.is_due());
-    if !due() {
+    let is_due = |last: &Option<Ended>| last.as_ref().is_none_or(Ended::is_due);
+    if !is_due(&Ended::read(&state)) {
         return;
     }
     let Ok(Some(_alone)) = crate::lock::try_exclusive("recovery-cache-cleanup") else {
         return;
     };
     // Another close may have made this pass between the two.
-    if !due() {
+    let last = Ended::read(&state);
+    if !is_due(&last) {
         return;
     }
     let started = Instant::now();
-    let after = Cleanup::read(&state)
-        .filter(|last| last.more)
-        .and_then(|last| place(&last.after?));
+    let after = last.and_then(|last| match last.left {
+        Left::After(place) => place,
+        Left::Nothing => None,
+    });
     let mut pass = Pass::new(&root);
-    let stopped = pass.run(after.as_ref());
-    let cleanup = Cleanup {
-        version: VERSION,
-        finished_at: crate::decisions::now(),
-        more: stopped.is_some(),
-        after: stopped
-            .flatten()
-            .map(|(kept, name)| format!("{}/{name}", kept.directory())),
+    let ended = Ended {
+        left: pass.run(after.as_ref()),
+        finished: OffsetDateTime::now_utc(),
     };
-    if let Ok(bytes) = serde_json::to_vec(&cleanup) {
-        super::replace(&state, "cleanup", &bytes);
-    }
-    note(&cleanup, &pass, started.elapsed());
+    ended.write(&state);
+    note(&ended, &pass, started.elapsed());
 }
 
 /// Append one line about a pass to the file [`DIAGNOSTICS_ENV`] names, where it names
 /// one: counts and times, and nothing a file, repository or branch is called.
-fn note(cleanup: &Cleanup, pass: &Pass<'_>, took: Duration) {
+fn note(ended: &Ended, pass: &Pass<'_>, took: Duration) {
     use std::io::Write as _;
     let Some(path) = std::env::var_os(DIAGNOSTICS_ENV).filter(|value| !value.is_empty()) else {
         return;
     };
     let line = serde_json::json!({
         "pid": std::process::id(),
-        "finished_at": cleanup.finished_at,
+        "finished_at": ended.finished_at(),
         "took_ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
         "listed": pass.listed,
         "examined": pass.examined,
         "removed": pass.removed,
-        "more": cleanup.more,
+        "more": matches!(ended.left, Left::After(_)),
     });
     // One write of the whole line, so lines from several processes never interleave.
     let _ = std::fs::OpenOptions::new()
@@ -215,42 +266,41 @@ impl<'a> Pass<'a> {
         }
     }
 
-    /// Examine every file after `after`. Answers `None` where none is left, and
-    /// otherwise the last one examined, where any was.
-    fn run(&mut self, after: Option<&Place>) -> Option<Option<Place>> {
+    /// Examine every file after `after`, and answer what is left.
+    fn run(&mut self, after: Option<&Place>) -> Left {
         let mut last = after.cloned();
         for kept in Kept::ALL {
-            if after.is_some_and(|(done, _)| *done > kept) {
-                continue;
-            }
             let opening = kept.opening();
             for name in self.names(kept) {
-                if after.is_some_and(|(done, at)| *done == kept && name <= *at) {
+                let place = Place { kept, name };
+                if after.is_some_and(|done| place <= *done) {
                     continue;
                 }
-                if self.examine(kept, &name, &opening).is_err() {
-                    return Some(last);
+                if self.examine(&place, &opening).is_err() {
+                    return Left::After(last);
                 }
-                last = Some((kept, name));
+                last = Some(place);
             }
         }
-        None
+        Left::Nothing
     }
 
-    /// The names in one directory, sorted: a name that is not text is none this crate
-    /// writes, and could not be resumed after.
+    /// The names in one directory, sorted: one that could not be resumed after is none this
+    /// crate writes, and is left alone.
     fn names(&mut self, kept: Kept) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.root.join(kept.directory()))
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| crate::ids::is_safe_name(name))
             .collect();
         names.sort_unstable();
         self.listed += names.len();
         names
     }
 
-    fn examine(&mut self, kept: Kept, name: &str, opening: &str) -> Result<(), Spent> {
+    fn examine(&mut self, place: &Place, opening: &str) -> Result<(), Spent> {
+        let Place { kept, name } = place;
         let path = self.root.join(kept.directory()).join(name);
         let Some(age) = std::fs::symlink_metadata(&path)
             .ok()
@@ -265,11 +315,11 @@ impl<'a> Pass<'a> {
             return self.remove(&path);
         }
         // Nothing a file this young holds can remove it, unless it is a uses record.
-        if staged || (kept != Kept::Uses && age <= SETTLING) {
+        if staged || (*kept != Kept::Uses && age <= SETTLING) {
             return Ok(());
         }
         self.spend()?;
-        if kept != Kept::Uses {
+        if *kept != Kept::Uses {
             if !opens_with(&path, opening) {
                 self.remove_examined(&path);
             }
@@ -296,11 +346,11 @@ impl<'a> Pass<'a> {
             .checkouts
             .entry(record.checkout.clone())
             .or_insert_with(|| Checkout::read(&record.checkout));
-        if checkout.still_holds(&record.about) {
+        if checkout.still_holds(record.about.as_str()) {
             return Ok(());
         }
         for entry in &record.entries {
-            let entry = self.root.join("git").join(entry);
+            let entry = entry.within(self.root);
             if entry.exists() {
                 self.remove(&entry)?;
             }

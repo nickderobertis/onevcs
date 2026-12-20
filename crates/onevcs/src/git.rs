@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{self, Error, Result};
 use crate::host::Sha;
-use crate::recovery_cache::Found;
+use crate::recovery_cache::{EntryName, Found};
 use crate::{ids, lock};
 
 mod kept;
@@ -391,7 +391,7 @@ fn run_fed(
         .as_ref()
         .and_then(crate::recovery_cache::Query::read)
     {
-        reads::remember_proved(args, cwd, env, &output, proof.as_deref());
+        reads::remember_proved(args, cwd, env, &output, proof.as_ref());
         return Ok(output);
     }
     // The one-name reads answered from a repository opened for this call alone,
@@ -475,7 +475,7 @@ fn run_fed(
         reusable.write(&output);
     }
     if input.is_none() {
-        reads::remember_proved(args, cwd, env, &output, proof.as_deref());
+        reads::remember_proved(args, cwd, env, &output, proof.as_ref());
     }
     if let Some(stamped) = stamped {
         kept::keep(args, cwd, env, stamped, &output);
@@ -601,7 +601,7 @@ mod reads {
     #[derive(Clone)]
     struct Remembered {
         output: Output,
-        proof: Option<String>,
+        proof: Option<EntryName>,
     }
 
     impl Remembered {
@@ -794,12 +794,12 @@ mod reads {
         cwd: Option<&Path>,
         env: &[(String, String)],
         output: &Output,
-        proof: Option<&str>,
+        proof: Option<&EntryName>,
     ) {
         if active() && remembered(args) {
             let answer = Remembered {
                 output: output.clone(),
-                proof: proof.map(str::to_owned),
+                proof: proof.cloned(),
             };
             if settled(args, output) {
                 SETTLED.with(|settled| {
@@ -4117,31 +4117,12 @@ pub struct Lines {
 /// The lines two commits differ by, as git counts them.
 ///
 /// `--shortstat` rather than `--numstat`, whose line a path was a megabyte of the
-/// recovery cache for a branch of many, kept for two numbers. Each number is found by the
-/// sign git writes after it, whatever it calls it. A file git compares as binary has no
-/// line count and is in neither. Renames are not detected, for the reason every other
+/// recovery cache for a branch of many, kept for two numbers. A file git compares as
+/// binary has no line count and is in neither. Renames are not detected, for the reason every other
 /// comparison in this module declines them: a rename reported under its destination alone
 /// hides the lines the source took with it.
 pub fn line_change<'a>(cwd: impl Into<Asked<'a>>, from: &str, to: &str) -> Result<Lines> {
-    let summary = shortstat(cwd.into(), from, to)?;
-    let counted = |sign: &str| -> Result<u64> {
-        let Some(part) = summary.split(',').find(|part| part.ends_with(sign)) else {
-            return Ok(0);
-        };
-        part.split_whitespace()
-            .next()
-            .and_then(|count| count.parse().ok())
-            .ok_or_else(|| Error::Invalid {
-                reason: format!(
-                    "git diff --shortstat {from} {to} printed {part:?}, which is not a count of \
-                     lines"
-                ),
-            })
-    };
-    Ok(Lines {
-        added: counted("(+)")?,
-        removed: counted("(-)")?,
-    })
+    Ok(shortstat(cwd.into(), from, to)?.lines)
 }
 
 /// What one commit records, in the facts two copies of a branch are told apart by.
@@ -4368,39 +4349,69 @@ fn oldest_of_one_line(
 /// The most commits [`oldest_of_one_line`] compares two by two before leaving them to git.
 const ONE_LINE_LIMIT: usize = 16;
 
-/// Git's one-line summary of a comparison, which is nothing where no file differs.
-fn shortstat(cwd: Asked<'_>, from: &str, to: &str) -> Result<String> {
-    Ok(checked_in(
-        cwd,
-        &["diff", "--shortstat", "--no-renames", from, to, "--"],
-    )?
-    .trimmed())
+/// Git's one-line summary of a comparison, read.
+#[derive(Default)]
+struct Summary {
+    files: usize,
+    lines: Lines,
 }
 
-/// How many files git says two commits differ in.
+/// How many files git says two commits differ in, and by how many lines.
 ///
 /// `--shortstat` is a count and a summary, in ASCII whatever a repository names its
 /// files, which is what makes it the check on a listing of those names rather than a
 /// second copy of it. It counts what the listing lists, so it declines rename
 /// detection for the same reason the listing does.
-fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
-    let summary = shortstat(cwd, from, to)?;
+fn shortstat(cwd: Asked<'_>, from: &str, to: &str) -> Result<Summary> {
+    let printed = checked_in(
+        cwd,
+        &["diff", "--shortstat", "--no-renames", from, to, "--"],
+    )?
+    .trimmed();
     // Nothing at all is what git prints when no file changed, and it is the only
-    // summary that means zero: anything else this cannot read a count out of is an
-    // answer to refuse rather than to round down, since rounding it down would say
-    // that a listing of some paths is a listing of all of them.
-    if summary.is_empty() {
-        return Ok(0);
+    // summary that means zero: anything else this cannot read whole is an answer to
+    // refuse rather than to round down, since rounding it down would say that a listing
+    // of some paths is a listing of all of them, or that a branch removes nothing.
+    if printed.is_empty() {
+        return Ok(Summary::default());
     }
-    summary
-        .split_once(" file")
-        .map(|(count, _)| count.trim())
-        .and_then(|count| count.parse().ok())
-        .ok_or_else(|| Error::Invalid {
-            reason: format!(
-                "git diff --shortstat {from} {to} did not begin with a count of files: {summary}"
-            ),
-        })
+    // llmlint: ignore[changed_behavior_has_e2e] no repository makes git print another
+    // summary, so a journey would substitute a git of its own for one branch; every shape
+    // git does print is held to its own count path by path in
+    // `recovery_cleanup::a_branchs_line_counts_are_what_git_counts_path_by_path`.
+    read_summary(&printed).ok_or_else(|| Error::Invalid {
+        reason: format!(
+            "git diff --shortstat {from} {to} did not print a count of files and of lines: {printed}"
+        ),
+    })
+}
+
+/// `N files changed`, and then the lines added and removed, each where there are any and
+/// each told by the sign git writes after it.
+fn read_summary(printed: &str) -> Option<Summary> {
+    fn counted<T: std::str::FromStr>(part: &str) -> Option<T> {
+        part.split_whitespace().next()?.parse().ok()
+    }
+    let mut parts = printed.split(',');
+    let files = parts.next()?;
+    let mut summary = Summary {
+        files: files.contains(" file").then(|| counted(files))??,
+        lines: Lines::default(),
+    };
+    for part in parts {
+        if part.ends_with("(+)") {
+            summary.lines.added = counted(part)?;
+        } else if part.ends_with("(-)") {
+            summary.lines.removed = counted(part)?;
+        } else {
+            return None;
+        }
+    }
+    Some(summary)
+}
+
+fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
+    Ok(shortstat(cwd, from, to)?.files)
 }
 
 /// Whether `base` is *known* to carry everything `commit` changed since `fork`.
@@ -5902,8 +5913,25 @@ fn refused_refs(porcelain: &str) -> Vec<String> {
 /// hexadecimal object id and nothing else: what a remote advertises is external
 /// input, and a line of it that is not an id must not go on to be compared against
 /// a lease as though it were one.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(try_from = "String", into = "String")]
 pub struct ObjectId(String);
+
+impl TryFrom<String> for ObjectId {
+    type Error = String;
+
+    fn try_from(value: String) -> std::result::Result<Self, Self::Error> {
+        ObjectId::parse(&value).ok_or_else(|| format!("{value:?} is not a complete object id"))
+    }
+}
+
+impl From<ObjectId> for String {
+    fn from(id: ObjectId) -> Self {
+        id.0
+    }
+}
 
 impl ObjectId {
     /// The id, if this is one at all.

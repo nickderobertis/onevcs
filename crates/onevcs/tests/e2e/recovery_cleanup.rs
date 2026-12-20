@@ -909,12 +909,53 @@ fn a_cache_past_one_pass_is_cleaned_over_the_next_closes_and_then_left_for_an_ho
             json!({"version": 1, "finished_at": "2020-01-01T00:00:00Z", "more": true, "after": "no such place"}),
             "from the beginning",
         ),
+        (
+            json!({"version": 1, "finished_at": "2020-01-01T00:00:00Z", "more": true, "after": "stores/a/b"}),
+            "from the beginning too",
+        ),
     ] {
         std::fs::write(cache.root.join("cleanup.json"), cleanup.to_string()).unwrap();
         cache.close_one("work/later");
         assert_finished(&cache.cleanup().unwrap(), true);
         let passes = cache.passes();
         assert_eq!(passes.last().unwrap()["examined"], LIMIT, "{context}");
+    }
+}
+
+#[test]
+fn a_record_naming_more_files_than_one_pass_may_remove_goes_with_the_last_of_them() {
+    let host = Host::new();
+    let tip = wide_branch(&host, "wide/a");
+    let cache = Cache::of(&host);
+    rows_at(&host, "full");
+    let mut record = cache.records_about(&tip)[0].clone();
+    let kept = cache.entries();
+    // A position no checkout has, whose work used more than one pass may delete.
+    let entries: Vec<String> = (0..LIMIT + 10)
+        .map(|at| format!("{at:064x}.json"))
+        .collect();
+    let contents = r#"{"version":6,"rest":0}"#;
+    cache.plant("git", &entries[0], contents, Duration::ZERO);
+    let directory = cache.root.join("git");
+    for name in &entries[1..] {
+        std::fs::hard_link(directory.join(&entries[0]), directory.join(name)).unwrap();
+    }
+    record["about"] = json!("refs/heads/gone");
+    record["entries"] = json!(entries);
+    let name = &entries[0];
+    cache.plant("uses", name, &record.to_string(), Duration::ZERO);
+
+    cache.close_one("work/first");
+    let first = cache.cleanup().unwrap();
+    assert_eq!(first["more"], true, "{first}");
+    assert!(cache.holds("uses", name), "it still names what is left");
+    cache.close_one("work/second");
+    assert_finished(&cache.cleanup().unwrap(), false);
+    assert!(!cache.holds("uses", name));
+    assert_eq!(cache.entries(), kept, "and what is in use stays");
+    for pass in cache.passes() {
+        let examined = pass["examined"].as_u64().unwrap();
+        assert!(examined <= LIMIT as u64, "{pass}");
     }
 }
 
@@ -1006,12 +1047,26 @@ fn damaged_records_and_a_cache_that_cannot_be_written_change_no_answer_and_fail_
 
     // A record that names a file outside the cache is a damaged one, and takes nothing.
     let outside = host.home.join("registry.json");
-    let mut record = cache.records()[0].clone();
+    let whole = cache.records()[0].clone();
+    let mut record = whole.clone();
     record["entries"] = json!(["../../../../registry.json"]);
     record["about"] = json!("refs/heads/gone");
     for name in cache.names("uses") {
         let path = cache.root.join("uses").join(&name);
-        for contents in ["", "{", "[]", &record.to_string()] {
+        let of = |field: &str, value: &str| {
+            let mut record = whole.clone();
+            record[field] = json!(value);
+            record.to_string()
+        };
+        for contents in [
+            "",
+            "{",
+            "[]",
+            &record.to_string(),
+            &of("reader", "another"),
+            &of("about", "refs/heads/a..b"),
+            &of("against", "main"),
+        ] {
             std::fs::write(&path, contents).unwrap();
             holds("a damaged uses record", "work/record");
         }
@@ -1023,14 +1078,20 @@ fn damaged_records_and_a_cache_that_cannot_be_written_change_no_answer_and_fail_
         assert!(named_by(&record).iter().all(|name| stored.contains(name)));
     }
 
+    let now = cache.cleanup().unwrap()["finished_at"].clone();
     for contents in [
-        "",
-        "{",
-        "[]",
-        r#"{"version":9,"finished_at":"x","more":false}"#,
+        String::new(),
+        "{".to_owned(),
+        "[]".to_owned(),
+        json!({"version": 9, "finished_at": now, "more": false}).to_string(),
+        json!({"version": 1, "finished_at": "yesterday", "more": false}).to_string(),
+        // A clock that was wrong once must not stop every pass until it comes round.
+        json!({"version": 1, "finished_at": "2099-01-01T00:00:00Z", "more": false}).to_string(),
     ] {
-        std::fs::write(cache.root.join("cleanup.json"), contents).unwrap();
+        std::fs::write(cache.root.join("cleanup.json"), &contents).unwrap();
+        let passes = cache.passes().len();
         cache.close_one("work/cleanup");
+        assert_eq!(cache.passes().len(), passes + 1, "{contents}");
         assert_finished(&cache.cleanup().unwrap(), false);
         assert_eq!(rows_at(&host, "full"), expected, "a damaged cleanup.json");
     }

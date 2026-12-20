@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::native_answers::Answered;
-use crate::git;
+use crate::git::{self, ObjectId};
 
 /// The shape of a uses record.
 pub(super) const VERSION: u32 = 1;
 
 /// The public read a piece of work is done for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub(crate) enum Reader {
     Recovery,
     Landing,
@@ -27,6 +28,14 @@ pub(crate) enum Reader {
 }
 
 impl Reader {
+    const ALL: [Reader; 5] = [
+        Reader::Recovery,
+        Reader::Landing,
+        Reader::Session,
+        Reader::Holders,
+        Reader::Sweep,
+    ];
+
     fn word(self) -> &'static str {
         match self {
             Reader::Recovery => "recovery",
@@ -35,6 +44,101 @@ impl Reader {
             Reader::Holders => "holders",
             Reader::Sweep => "sweep",
         }
+    }
+}
+
+impl TryFrom<String> for Reader {
+    type Error = String;
+
+    fn try_from(word: String) -> Result<Self, Self::Error> {
+        Reader::ALL
+            .into_iter()
+            .find(|reader| reader.word() == word)
+            .ok_or_else(|| format!("{word:?} is no read this build makes"))
+    }
+}
+
+impl From<Reader> for String {
+    fn from(reader: Reader) -> Self {
+        reader.word().to_owned()
+    }
+}
+
+/// What a piece of work is about.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(super) enum About {
+    /// A branch, by the commit its tip is at.
+    Tip(ObjectId),
+    /// A base, by its full ref name.
+    Base(String),
+}
+
+impl TryFrom<String> for About {
+    type Error = String;
+
+    fn try_from(about: String) -> Result<Self, Self::Error> {
+        if let Some(tip) = ObjectId::parse(&about) {
+            return Ok(About::Tip(tip));
+        }
+        if about.starts_with("refs/") && git::plainly_a_ref_name(&about) {
+            return Ok(About::Base(about));
+        }
+        Err(format!("{about:?} is neither a commit nor a full ref name"))
+    }
+}
+
+impl From<About> for String {
+    fn from(about: About) -> Self {
+        about.as_str().to_owned()
+    }
+}
+
+impl About {
+    pub(super) fn as_str(&self) -> &str {
+        match self {
+            About::Tip(tip) => tip.as_str(),
+            About::Base(name) => name,
+        }
+    }
+}
+
+/// The name of a file in `git/`: an entry's key, which is a digest, and its suffix. What a
+/// record names is deleted, so a damaged one must not be able to name anything else.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct EntryName(String);
+
+impl TryFrom<String> for EntryName {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        let is_one = name.strip_suffix(".json").is_some_and(|key| {
+            key.len() == 64
+                && key
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        });
+        is_one
+            .then_some(EntryName(name))
+            .ok_or_else(|| "an entry is named by its key".to_owned())
+    }
+}
+
+impl From<EntryName> for String {
+    fn from(name: EntryName) -> Self {
+        name.0
+    }
+}
+
+impl EntryName {
+    /// The name of the entry stored under `key`, one of this crate's digests.
+    pub(super) fn of(key: &str) -> Self {
+        EntryName(format!("{key}.json"))
+    }
+
+    pub(super) fn within(&self, root: &Path) -> PathBuf {
+        root.join("git").join(&self.0)
     }
 }
 
@@ -59,55 +163,33 @@ impl Found {
     }
 }
 
-// llmlint: ignore-block[invalid_states_unrepresentable] a stored document's fields, which
-// the contract fixes as strings: `read` holds each to its shape before anything uses it.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Record {
     pub(super) version: u32,
-    pub(super) reader: String,
+    pub(super) reader: Reader,
     pub(super) checkout: PathBuf,
-    pub(super) about: String,
-    pub(super) against: String,
-    pub(super) entries: BTreeSet<String>,
+    pub(super) about: About,
+    pub(super) against: ObjectId,
+    pub(super) entries: BTreeSet<EntryName>,
 }
-// llmlint: ignore-end[invalid_states_unrepresentable]
 
 impl Record {
-    /// A record's bytes, where they are this build's shape and name only files an entry
-    /// could be: what they name is deleted, so a damaged record must not reach further.
+    /// A record's bytes, where they are this build's shape.
     pub(super) fn read(bytes: &[u8]) -> Option<Self> {
         let record: Record = serde_json::from_slice(bytes).ok()?;
-        (record.version == VERSION
-            && record.checkout.is_absolute()
-            && names_a_position(&record.about)
-            && git::ObjectId::parse(&record.against).is_some()
-            && record.entries.iter().all(|name| is_entry_name(name)))
-        .then_some(record)
+        (record.version == VERSION && record.checkout.is_absolute()).then_some(record)
     }
-}
-
-fn names_a_position(about: &str) -> bool {
-    about.starts_with("refs/") || git::ObjectId::parse(about).is_some()
-}
-
-fn is_entry_name(name: &str) -> bool {
-    name.strip_suffix(".json").is_some_and(|key| {
-        key.len() == 64
-            && key
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    })
 }
 
 struct Work {
     reader: Reader,
     checkout: PathBuf,
-    about: Option<String>,
-    against: Option<String>,
-    used: BTreeSet<String>,
+    about: Option<About>,
+    against: Option<ObjectId>,
+    used: BTreeSet<EntryName>,
     /// The entries of `used` this work wrote, each with its answer where it is short.
-    stored: BTreeMap<String, Option<Answered>>,
+    stored: BTreeMap<EntryName, Option<Answered>>,
     /// Whether the record is left alone where this work used no entry.
     only_if_used: bool,
     /// `None` until the work ends, and for work an error ended.
@@ -172,7 +254,7 @@ pub(crate) struct Working {
 /// Begin the work a read does about the branch tip `about`, a commit or a ref at one, in
 /// `checkout`, compared with the base commit `against`.
 pub(crate) fn begin(checkout: &Path, about: &str, against: &str) -> Working {
-    begin_about(checkout, commit(checkout, about), against)
+    begin_about(checkout, commit(checkout, about).map(About::Tip), against)
 }
 
 /// Begin the work a read does about a base of `checkout` itself: what it gained, and
@@ -182,10 +264,10 @@ pub(crate) fn begin_base(checkout: &Path, base: &str, against: &str) -> Working 
         Some(Some(_)) => format!("refs/remotes/origin/{base}"),
         _ => format!("refs/heads/{base}"),
     };
-    begin_about(checkout, Some(name), against)
+    begin_about(checkout, About::try_from(name).ok(), against)
 }
 
-fn begin_about(checkout: &Path, about: Option<String>, against: &str) -> Working {
+fn begin_about(checkout: &Path, about: Option<About>, against: &str) -> Working {
     let recorded = READING.with(|reading| {
         let mut reading = reading.borrow_mut();
         let (None, Some(reader)) = (&reading.open, reading.reader) else {
@@ -209,11 +291,9 @@ fn begin_about(checkout: &Path, about: Option<String>, against: &str) -> Working
 }
 
 /// The commit a checkout has under `name`, which is one already or is a ref.
-fn commit(checkout: &Path, name: &str) -> Option<String> {
-    match git::ObjectId::parse(name) {
-        Some(id) => Some(id.as_str().to_owned()),
-        None => crate::native_refs::tip(checkout, name).flatten(),
-    }
+fn commit(checkout: &Path, name: &str) -> Option<ObjectId> {
+    ObjectId::parse(name)
+        .or_else(|| ObjectId::parse(&crate::native_refs::tip(checkout, name).flatten()?))
 }
 
 impl Working {
@@ -260,9 +340,9 @@ impl Drop for Working {
 }
 
 /// Note that the work under way was answered from the entry `name`.
-pub(super) fn reused(name: &str) {
+pub(super) fn reused(name: &EntryName) {
     with_open(|work| {
-        work.used.insert(name.to_owned());
+        work.used.insert(name.clone());
     });
 }
 
@@ -276,10 +356,10 @@ pub(super) fn would_be_named() -> bool {
 }
 
 /// Note that the work under way stored the entry `name`.
-pub(super) fn stored(name: &str, answered: Option<Answered>) {
+pub(super) fn stored(name: &EntryName, answered: Option<Answered>) {
     with_open(|work| {
-        work.used.insert(name.to_owned());
-        work.stored.insert(name.to_owned(), answered);
+        work.used.insert(name.clone());
+        work.stored.insert(name.clone(), answered);
     });
 }
 
@@ -299,8 +379,8 @@ fn settle(ended: &[Work]) {
     let Some(root) = super::directory() else {
         return;
     };
-    let mut positions: BTreeMap<(Reader, &Path, &str), Vec<&Work>> = BTreeMap::new();
-    let mut unnamed: BTreeSet<&String> = BTreeSet::new();
+    let mut positions: BTreeMap<(Reader, &Path, &About), Vec<&Work>> = BTreeMap::new();
+    let mut unnamed: BTreeSet<&EntryName> = BTreeSet::new();
     for work in ended {
         match (work.found, work.position()) {
             (Some(_), Some((about, _))) => positions
@@ -315,7 +395,7 @@ fn settle(ended: &[Work]) {
         let found = |one| works.iter().any(|work| work.found == Some(one));
         found(Found::Finished) && !found(Found::Unfinished)
     });
-    let spared: BTreeSet<&String> = going
+    let spared: BTreeSet<&EntryName> = going
         .iter()
         .flat_map(|(_, works)| works.iter().flat_map(|work| &work.used))
         .collect();
@@ -331,8 +411,8 @@ fn settle(ended: &[Work]) {
 }
 
 impl Work {
-    fn position(&self) -> Option<(&str, &str)> {
-        Some((self.about.as_deref()?, self.against.as_deref()?))
+    fn position(&self) -> Option<(&About, &ObjectId)> {
+        Some((self.about.as_ref()?, self.against.as_ref()?))
     }
 }
 
@@ -341,7 +421,7 @@ impl Work {
 /// The record goes last, so one stopped part way still names what is left. This process
 /// keeps the short answers it worked out here in memory: one that asks about the branch again
 /// and again, as a view re-rendering a review round does, works them out once.
-fn drop_finished(root: &Path, path: &Path, works: &[&Work], spared: &BTreeSet<&String>) {
+fn drop_finished(root: &Path, path: &Path, works: &[&Work], spared: &BTreeSet<&EntryName>) {
     let before = read_record(path);
     let used = works.iter().flat_map(|work| &work.used);
     let named = before.iter().flat_map(|(record, _)| &record.entries);
@@ -361,9 +441,9 @@ fn drop_finished(root: &Path, path: &Path, works: &[&Work], spared: &BTreeSet<&S
 fn record(
     root: &Path,
     path: &Path,
-    (reader, checkout, about): (Reader, &Path, &str),
+    (reader, checkout, about): (Reader, &Path, &About),
     works: &[&Work],
-    spared: &BTreeSet<&String>,
+    spared: &BTreeSet<&EntryName>,
 ) {
     if works
         .iter()
@@ -379,10 +459,10 @@ fn record(
     let before = read_record(path);
     let mut now = Record {
         version: VERSION,
-        reader: reader.word().to_owned(),
+        reader,
         checkout: checkout.to_owned(),
-        about: about.to_owned(),
-        against: against.to_owned(),
+        about: about.clone(),
+        against: against.clone(),
         entries: works.iter().flat_map(|work| work.used.clone()).collect(),
     };
     let mut superseded = BTreeSet::new();
@@ -416,12 +496,12 @@ fn read_record(path: &Path) -> Option<(Record, Option<std::time::SystemTime>)> {
 
 fn delete_entries<'a>(
     root: &Path,
-    names: impl IntoIterator<Item = &'a String>,
-    spared: &BTreeSet<&String>,
+    names: impl IntoIterator<Item = &'a EntryName>,
+    spared: &BTreeSet<&EntryName>,
 ) {
     for name in names {
         if !spared.contains(name) {
-            let _ = std::fs::remove_file(root.join("git").join(name));
+            let _ = std::fs::remove_file(name.within(root));
         }
     }
 }
@@ -433,11 +513,12 @@ fn write(path: &Path, record: &Record) {
     }
 }
 
-fn path_of(root: &Path, reader: Reader, checkout: &Path, about: &str) -> PathBuf {
+fn path_of(root: &Path, reader: Reader, checkout: &Path, about: &About) -> PathBuf {
     let name = crate::ids::digest(&format!(
-        "{}\0{}\0{about}",
+        "{}\0{}\0{}",
         reader.word(),
-        checkout.to_string_lossy()
+        checkout.to_string_lossy(),
+        about.as_str()
     ));
     root.join("uses").join(format!("{name}.json"))
 }

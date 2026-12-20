@@ -18,7 +18,7 @@ use crate::git;
 pub(crate) mod cleanup;
 mod uses;
 
-pub(crate) use uses::{begin, begin_base, Found, Reader};
+pub(crate) use uses::{begin, begin_base, EntryName, Found, Reader};
 
 #[derive(PartialEq, Eq, Hash)]
 struct ContextKey {
@@ -287,8 +287,8 @@ impl Query {
     }
 
     /// The file this query's answer is stored in, as a uses record names it.
-    pub(crate) fn name(&self) -> String {
-        format!("{}.json", self.key)
+    pub(crate) fn name(&self) -> EntryName {
+        EntryName::of(&self.key)
     }
 
     fn valid_tree(&self, stdout: &str) -> bool {
@@ -444,7 +444,7 @@ impl Query {
 }
 
 /// Note that the work under way was answered, from memory, by the stored file `name`.
-pub(crate) fn reused(name: &str) {
+pub(crate) fn reused(name: &EntryName) {
     uses::reused(name);
 }
 
