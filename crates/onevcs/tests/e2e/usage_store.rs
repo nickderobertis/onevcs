@@ -4669,33 +4669,47 @@ fn compaction_leaves_alone_what_a_link_in_the_store_leads_to() {
     elsewhere.lets_go_of(7);
     let before = files(elsewhere.path());
 
-    let desk = Desk::new();
-    let (there, here) = (elsewhere.store(), desk.store());
-    let day = tree(&there.join("records"))[0].parent().map(|day| {
-        let name = day.file_name().expect("a day");
-        std::path::Path::new("records").join(name)
-    });
-    for (link, to) in [
-        (day.clone().expect("a day"), day.expect("a day")),
-        ("ci-cache/linked".into(), "ci-cache/acme".into()),
-        ("ci-cache/acme/linked".into(), "ci-cache/acme/alpha".into()),
-        (
-            "ci-cache/acme/beta/7".into(),
-            "ci-cache/acme/alpha/7".into(),
-        ),
-        (
-            "ci-cache/acme/beta/.unpacking-x".into(),
-            "ci-cache/acme/alpha/7".into(),
-        ),
-    ] {
-        let link = here.join(link);
-        std::fs::create_dir_all(link.parent().expect("its place")).expect("a directory");
-        std::os::unix::fs::symlink(there.join(to), link).expect("a link");
-    }
+    let there = elsewhere.store();
+    let hour = tree(&there.join("records")).remove(0);
+    let hour = hour.strip_prefix(&there).expect("an hour of it").to_owned();
+    let day = hour.parent().expect("its day").to_owned();
     let nothing = "hours compressed: 0; days deleted: 0; CI artifacts deleted: 0\n";
-    assert_eq!(desk.compacts(), nothing);
+    for links in [
+        vec![("records", "records"), ("ci-cache", "ci-cache")],
+        vec![
+            (day.to_str().expect("a day"), day.to_str().expect("a day")),
+            ("ci-cache/linked", "ci-cache/acme"),
+            ("ci-cache/acme/linked", "ci-cache/acme/alpha"),
+            ("ci-cache/acme/beta/7", "ci-cache/acme/alpha/7"),
+            ("ci-cache/acme/beta/.unpacking-x", "ci-cache/acme/alpha/7"),
+        ],
+        vec![(
+            hour.to_str().expect("an hour"),
+            hour.to_str().expect("an hour"),
+        )],
+    ] {
+        let here = Desk::new();
+        for (link, to) in links {
+            let link = here.store().join(link);
+            std::fs::create_dir_all(link.parent().expect("its place")).expect("a directory");
+            std::os::unix::fs::symlink(there.join(to), link).expect("a link");
+        }
+        assert_eq!(here.compacts(), nothing);
+        assert_eq!(files(elsewhere.path()), before);
+    }
+
+    // An hour of its own is compressed beside links by the names it is to take.
+    let desk = Desk::new();
+    desk.keep_aged(3, &an_hour_of(mine, 4, 1, 40));
+    let own = tree(&desk.store().join("records")).remove(0);
+    let named = own.file_name().expect("a name").to_string_lossy();
+    for name in [format!(".{named}.gz.tmp"), format!("{named}.gz")] {
+        std::os::unix::fs::symlink(there.join(&hour), own.with_file_name(name)).expect("a link");
+    }
+    let one = "hours compressed: 1; days deleted: 0; CI artifacts deleted: 0\n";
+    assert_eq!(desk.compacts(), one);
     assert_eq!(files(elsewhere.path()), before);
-    assert!(here.join("ci-cache/acme/beta/7").exists());
+    assert_eq!(desk.records().len(), 4);
 }
 
 #[test]

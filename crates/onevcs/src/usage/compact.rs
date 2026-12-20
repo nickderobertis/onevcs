@@ -210,24 +210,31 @@ fn is_spent(begins: OffsetDateTime, now: OffsetDateTime) -> bool {
     now - begins >= KEPT_FOR + Duration::DAY
 }
 
+/// Whether `path` is a file of the store's own: nothing there is none, nor is a link to one.
+fn is_file(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(found) => Ok(found.is_file()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error::at("read", path)(error)),
+    }
+}
+
 /// Replaces an hour's plain file with the same lines compressed, and answers whether it had to
 /// be compressed: where it was already, the plain file is what an ended compaction left.
 fn compress(day: &Path, hour: u8) -> Result<bool> {
     let plain = day.join(format!("{hour:02}.jsonl"));
     let compressed = day.join(format!("{hour:02}.jsonl.gz"));
-    let mut lines = match File::open(&plain) {
-        Ok(lines) => lines,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error::at("read", &plain)(error)),
-    };
-    let is_new = !compressed
-        .try_exists()
-        .map_err(error::at("read", &compressed))?;
+    if !is_file(&plain)? {
+        return Ok(false);
+    }
+    let mut lines = File::open(&plain).map_err(error::at("read", &plain))?;
+    let is_new = !is_file(&compressed)?;
     if is_new {
         // One name, so that a compaction ended here leaves nothing the next does not replace.
         let temporary = day.join(format!(".{hour:02}.jsonl.gz.tmp"));
+        remove(&temporary)?;
         let mut pack = || -> io::Result<()> {
-            let mut packed = GzEncoder::new(File::create(&temporary)?, Compression::default());
+            let mut packed = GzEncoder::new(File::create_new(&temporary)?, Compression::default());
             io::copy(&mut lines, &mut packed)?;
             // On the disk before the only other copy goes.
             packed.finish()?.sync_all()?;
@@ -317,8 +324,11 @@ fn entries(directory: &Path) -> Result<Vec<Entry>> {
     }
 }
 
-/// The directories in `directory`, by name.
+/// The directories in `directory`, by name: none where it is a link to one.
 fn directories(directory: &Path) -> Result<Vec<Entry>> {
+    if directory.is_symlink() {
+        return Ok(Vec::new());
+    }
     let mut entries = entries(directory)?;
     entries.retain(|entry| entry.is_directory);
     Ok(entries)
