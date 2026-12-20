@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 21] = [
+const GATE_PROJECTS: [&str; 22] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -44,6 +44,7 @@ const GATE_PROJECTS: [&str; 21] = [
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
     "onevcs-usage-ci-fetch",
+    "onevcs-usage-compaction",
     "onevcs-usage-operations",
     "onevcs-usage-recording",
     "onevcs-usage-report",
@@ -336,6 +337,7 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
                 "onevcs-scripts-e2e",
                 "onevcs-sessionless-e2e",
                 "onevcs-usage-ci-fetch",
+                "onevcs-usage-compaction",
                 "onevcs-usage-operations",
                 "onevcs-usage-recording",
                 "onevcs-usage-report",
@@ -522,6 +524,34 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
         );
         assert_eq!(
             projects_running(&tasks, "test").contains("onevcs-usage-report"),
+            expected,
+            "a change to {path} selected {tasks:?}"
+        );
+    }
+}
+
+#[test]
+fn the_compaction_journeys_follow_the_store_and_what_writes_it_and_no_other_command() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("crates/onevcs/src/usage/compact.rs", true),
+        ("crates/onevcs/src/lock.rs", true),
+        ("crates/onevcs-usage/src/store.rs", true),
+        ("crates/onevcs-usage-report/src/select.rs", true),
+        ("crates/onevcs/tests/e2e/usage_store/held.rs", true),
+        ("crates/onevcs-usage-report/src/render.rs", false),
+        ("crates/onevcs/src/workspace.rs", false),
+        ("crates/onevcs/tests/e2e/cli.rs", false),
+        ("crates/onevcs/tests/usage-workload/budgets.yaml", false),
+    ] {
+        assert!(checkout.root.join(path).is_file(), "{path} is there");
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-usage-compaction"),
             expected,
             "a change to {path} selected {tasks:?}"
         );
@@ -756,6 +786,7 @@ fn a_change_under_crates_reaches_the_crate_and_every_tier_that_reads_it() {
                     "onevcs-graph",
                     "onevcs-pool-workload",
                     "onevcs-usage-ci-fetch",
+                    "onevcs-usage-compaction",
                     "onevcs-usage-workload",
                 ]
                 .contains(&project.as_str())
@@ -838,6 +869,7 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
             "onevcs-scripts-e2e",
             "onevcs-sessionless-e2e",
             "onevcs-usage-ci-fetch",
+            "onevcs-usage-compaction",
             "onevcs-usage-operations",
             "onevcs-usage-recording",
             "onevcs-usage-report"

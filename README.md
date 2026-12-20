@@ -354,8 +354,8 @@ has named one account for both, and until then each remainder is a range.
 It is made to cost almost nothing: without `--ci` it asks GitHub only whose a token it has
 not seen before is. With it, the report fetches the jobs' usage artifacts that window needs,
 each once, and names what it did not read; run it again to read on. A CI job is answered for
-only while GitHub keeps its artifact. `onevcs usage report --help` gives every window,
-grouping and limit.
+only while GitHub keeps its artifact, and this machine's own calls for 30 days.
+`onevcs usage report --help` gives every window, grouping and limit.
 
 Every request of a `gh` that `onevcs` starts is recorded. To record everybody else's, put a
 `gh` in front of the real one, in a directory that comes before it on `PATH`:
@@ -367,6 +367,10 @@ onevcs usage shim remove --dir ~/.local/share/onevcs/shim
 
 It hands each call to the real `gh` untouched and sends GitHub nothing of its own.
 `ONEVCS_USAGE_DISABLE=1` on a call, or the real `gh`'s own path, goes past it.
+
+The records are kept for 30 days, compressed once they are 48 hours old. There is nothing to
+schedule: an `onevcs` that records a request once the last compaction is 24 hours old starts
+`onevcs usage compact` by itself, and it can be run by hand at any time.
 
 ## Install
 

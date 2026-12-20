@@ -24,6 +24,7 @@ use crate::support::onevcs;
 use crate::usage::desk::Answer;
 
 pub const HOUR: i64 = 3600;
+pub const DAY: i64 = 24 * HOUR;
 /// What this machine is called in every record and report.
 pub const MACHINE: &str = "workbench";
 
@@ -228,6 +229,41 @@ pub fn keep(root: &Path, env: &[(&str, &str)], records: &[Record]) {
     }
 }
 
+/// Lays the store at `from` down at `to` as if it had been written `days` earlier: its hour
+/// files under that day, and every time their records hold that much before.
+///
+/// `record()` puts a record this old in a file of its own, so a store that was written to at
+/// the time can only be laid out, in the files the contract names.
+fn age(from: &Path, to: &Path, days: i64) {
+    let by = time::Duration::days(days);
+    for file in tree(&from.join("records")) {
+        let name = file.file_name().expect("a file's name");
+        let written = file.parent().and_then(Path::file_name).expect("its day");
+        let format = time::macros::format_description!("[year]-[month]-[day]");
+        let written = time::Date::parse(&written.to_string_lossy(), format).expect("a day");
+        // llmlint: ignore-block[tests_mirror_real_usage] the thresholds are days long and the binary has no clock to hand it, so what `record()` itself wrote is laid down under its earlier day with only its times changed.
+        let day = to
+            .join("records")
+            .join((written - by).format(format).expect("a day"));
+        std::fs::create_dir_all(&day).expect("an earlier day");
+        let mut aged = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(day.join(name))
+            .expect("an earlier hour");
+        for line in std::fs::read_to_string(&file).expect("records").lines() {
+            let mut record: Record = serde_json::from_str(line).expect("a record");
+            record.at -= by;
+            if let Some(reading) = &mut record.rate_limit {
+                reading.reset -= u32::try_from(days * DAY).expect("a time before this one");
+            }
+            let line = serde_json::to_string(&record).expect("a record") + "\n";
+            aged.write_all(line.as_bytes()).expect("a record");
+        }
+        // llmlint: ignore-end[tests_mirror_real_usage]
+    }
+}
+
 /// One CI job instance of `repository`.
 pub fn job(repository: &str, name: &str, run_id: &str) -> Ci {
     Ci {
@@ -319,6 +355,30 @@ impl Artifact {
     pub fn compressed(self) -> Self {
         let (name, lines) = self.hour();
         self.holding(&archive(&format!("{name}.gz"), &gzip(&lines)))
+    }
+
+    /// The artifact a job of `days` earlier left, its records as long before.
+    fn aged(&self, days: i64) -> Self {
+        let mut name = self.name.splitn(5, '-');
+        let mut part = || name.next().expect("a part of an artifact's name");
+        let (github, usage) = (part(), part());
+        let mut earlier = || part().parse::<i64>().expect("a time") - days * DAY;
+        let (first, last) = (earlier(), earlier());
+        let rest = part();
+        let store = tempfile::tempdir().expect("a job's store");
+        let archive = std::io::Cursor::new(self.archive.as_deref().expect("a job's records"));
+        zip::ZipArchive::new(archive)
+            .expect("an archive")
+            .extract(store.path())
+            .expect("its files");
+        let aged = tempfile::tempdir().expect("the store of an earlier job");
+        age(store.path(), aged.path(), days);
+        Self {
+            name: format!("{github}-{usage}-{first}-{last}-{rest}"),
+            created: self.created - days * DAY,
+            archive: Some(zipped(aged.path())),
+            ..self.clone()
+        }
     }
 
     pub fn expired(mut self) -> Self {
@@ -503,6 +563,8 @@ pub struct Desk {
     printed: RefCell<String>,
     /// The variables each report runs with.
     env: RefCell<BTreeMap<String, String>>,
+    /// What GitHub lists for each repository.
+    listed: RefCell<BTreeMap<String, Vec<Vec<Artifact>>>>,
 }
 
 impl Desk {
@@ -518,6 +580,7 @@ impl Desk {
             dir,
             printed: RefCell::default(),
             env: RefCell::default(),
+            listed: RefCell::default(),
         }
     }
 
@@ -531,6 +594,35 @@ impl Desk {
 
     pub fn keep(&self, records: &[Record]) {
         keep(&self.store(), &[], records);
+    }
+
+    /// The same, as they were written `days` ago: `records` hold times that much later.
+    pub fn keep_aged(&self, days: i64, records: &[Record]) {
+        let recent = tempfile::tempdir().expect("a store of this moment");
+        keep(recent.path(), &[], records);
+        age(recent.path(), &self.store(), days);
+    }
+
+    /// This machine and the GitHub it reaches, had all of it happened `days` earlier.
+    pub fn aged(&self, days: i64) -> Self {
+        let aged = Self::new();
+        aged.env.replace(self.env.borrow().clone());
+        age(&self.store(), &aged.store(), days);
+        // llmlint: ignore-block[tests_mirror_real_usage] the same machine, so what it looked up is still known: the lookup journeys hold the binary to writing these files, and looking up again would change the request counts being compared.
+        for owner in tree(&self.store().join("owners")) {
+            let to = aged.store().join("owners");
+            std::fs::create_dir_all(&to).expect("an owners directory");
+            std::fs::copy(&owner, to.join(owner.file_name().expect("a name"))).expect("an owner");
+        }
+        // llmlint: ignore-end[tests_mirror_real_usage]
+        for (repository, pages) in &*self.listed.borrow() {
+            let pages: Vec<Vec<Artifact>> = pages
+                .iter()
+                .map(|page| page.iter().map(|artifact| artifact.aged(days)).collect())
+                .collect();
+            aged.lists(repository, &pages);
+        }
+        aged
     }
 
     /// Sets a variable every later report runs with.
@@ -633,6 +725,9 @@ impl Desk {
 
     /// Serves `repository`'s artifacts as these pages, and each one's archive.
     pub fn lists(&self, repository: &str, pages: &[Vec<Artifact>]) {
+        self.listed
+            .borrow_mut()
+            .insert(repository.to_owned(), pages.to_vec());
         let total: usize = pages.iter().map(Vec::len).sum();
         let listing = format!("repos/{repository}/actions/artifacts");
         for (at, page) in pages.iter().enumerate() {

@@ -3970,6 +3970,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ("host schema", operation!(onevcs::host_query::host_schema)),
         ("gh", operation!(onevcs::usage::pass_through)),
         ("usage report", operation!(onevcs::usage::report)),
+        ("usage compact", operation!(onevcs::usage::compact)),
         (
             "usage shim install",
             operation!(onevcs::usage::install_shim),
@@ -7766,11 +7767,9 @@ fn the_usage_report_amendment_s_surface_is_the_one_a_consumer_builds_a_question_
             .collect()
     };
     let facade = items(&repo_file("crates/onevcs/src/usage.rs"));
-    let of_recording = amendment_declaring("pub fn pass_through(");
-    let spelled: BTreeSet<String> = items(&declared)
-        .union(&items(&of_recording))
-        .cloned()
-        .collect();
+    let of_the_others = ["pub fn pass_through(", "pub fn compact("].map(amendment_declaring);
+    let mut spelled = items(&declared);
+    spelled.extend(of_the_others.iter().flat_map(|text| items(text)));
     assert_eq!(spelled, facade);
 
     let of_the_crate = amendment_declaring("pub trait Host {");
@@ -7816,14 +7815,38 @@ fn the_recording_amendment_s_surface_and_verbs_are_the_crate_s() {
             })
             .collect()
     };
-    let declared = ["pub struct ReportRequest {", "pub fn pass_through("]
-        .map(|marker| functions(&format!("\n{}", amendment_declaring(marker))));
+    let declared = [
+        "pub struct ReportRequest {",
+        "pub fn pass_through(",
+        "pub fn compact(",
+    ]
+    .map(|marker| functions(&format!("\n{}", amendment_declaring(marker))));
     let declared: BTreeSet<String> = declared.into_iter().flatten().collect();
-    assert_eq!(declared.len(), 4, "{declared:?}");
+    assert_eq!(declared.len(), 5, "{declared:?}");
     assert_eq!(
         declared,
         functions(&repo_file("crates/onevcs/src/usage.rs"))
     );
+
+    // What a compaction answers with, variant for variant and field for field.
+    let spaceless = |text: &str| -> String {
+        text.lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .map(|line| line.split(" //").next().unwrap_or(line))
+            .collect::<String>()
+            .replace(char::is_whitespace, "")
+            .replace(",}", "}")
+    };
+    let compact = spaceless(&repo_file("crates/onevcs/src/usage/compact.rs"));
+    let amendment = amendment_declaring("pub fn compact(");
+    let types: Vec<&str> = amendment
+        .lines()
+        .filter(|line| line.starts_with("pub enum ") || line.starts_with("pub struct "))
+        .collect();
+    assert_eq!(types.len(), 2, "{types:?}");
+    for declared in types {
+        assert!(compact.contains(&spaceless(declared)), "{declared}");
+    }
 
     let capture = repo_file("crates/onevcs/src/usage/capture.rs");
     let (_, drain) = capture
@@ -7916,7 +7939,7 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
     // And what says nothing asks GitHub nothing: it reads or writes this host's own records,
     // a file or a package registry. `reclaim` is `retire` in another mode, and says that;
     // what `gh` asks behind the shim is its own caller's.
-    const SILENT: [&str; 22] = [
+    const SILENT: [&str; 23] = [
         "session adopt",
         "session holders",
         "recoverable",
@@ -7937,6 +7960,7 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
         "rules apply",
         "host schema",
         "gh",
+        "usage compact",
         "usage shim install",
         "usage shim remove",
     ];
@@ -12485,5 +12509,178 @@ fn sealed_session_contract_matches_types_cli_and_serialized_fields() {
         "resume_bundle",
     ] {
         assert!(amendment.contains(reason), "contract names {reason}");
+    }
+}
+
+#[test]
+fn a_store_s_retention_and_the_workload_it_is_budgeted_at_are_stated_once() {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let between = |text: &str, before: &str, after: &str| -> i64 {
+        let found: BTreeSet<i64> = text
+            .split(before)
+            .skip(1)
+            .filter_map(|rest| {
+                rest.split_once(after)?
+                    .0
+                    .replace([',', '_'], "")
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{before:?} .. {after:?}: {found:?}");
+        found.into_iter().next().expect("one figure")
+    };
+
+    // The durations, as the amendment says them and as the code keeps them.
+    let amended = words(&regions().0);
+    let plain_hours = between(
+        &amended,
+        "the same lines, from ",
+        " hours after that hour ended",
+    );
+    let kept_days = between(
+        &amended,
+        "<YYYY-MM-DD>/` from ",
+        " days after that day ended",
+    );
+    let due_hours = between(&amended, "finds the last compaction ", " or more hours old");
+    assert!(amended.contains("no other is started for an hour after it"));
+    let compact = repo_file("crates/onevcs/src/usage/compact.rs");
+    for (constant, unit, stated) in [
+        ("PLAIN_FOR", "hours", plain_hours),
+        ("KEPT_FOR", "days", kept_days),
+        ("DUE_AFTER", "hours", due_hours),
+        ("STARTED_FOR", "hours", 1),
+    ] {
+        let declared = format!("const {constant}: Duration = Duration::{unit}({stated});");
+        assert!(compact.contains(&declared), "{declared}");
+    }
+    let report = repo_file("crates/onevcs-usage-report/src/select.rs");
+    let declared = format!("const RETENTION_DAYS: i64 = {kept_days};");
+    assert!(report.contains(&declared), "{declared}");
+    // A recorder leaves an hour's file alone an hour before a compaction may replace it.
+    let late_hours = plain_hours - 1;
+    let store = repo_file("crates/onevcs-usage/src/store.rs");
+    let declared = format!("const LATE_AFTER_HOURS: i128 = {late_hours};");
+    assert!(store.contains(&declared), "{declared}");
+
+    // Each place a person reads them.
+    let documented = |file: &str| words(&repo_file(file).replace("///", "").replace("//!", ""));
+    let mut cli = Cli::command();
+    let help = cli
+        .find_subcommand_mut("usage")
+        .and_then(|usage| usage.find_subcommand_mut("compact"))
+        .expect("the parser takes `usage compact`")
+        .render_long_help()
+        .to_string();
+    for (place, text, stated) in [
+        (
+            "the amendments",
+            amended.clone(),
+            vec![
+                format!("keeps a machine's store to {kept_days} days"),
+                format!("within their {kept_days} days"),
+                format!("Nothing older than those {kept_days} days"),
+                format!("A record is late from {late_hours} hours after its hour **ended**"),
+                format!("may be replaced from {plain_hours} hours after it ended"),
+            ],
+        ),
+        (
+            "README.md",
+            documented("README.md"),
+            vec![
+                format!("this machine's own calls for {kept_days} days"),
+                format!(
+                    "kept for {kept_days} days, compressed once they are {plain_hours} hours old"
+                ),
+                format!("once the last compaction is {due_hours} hours old"),
+            ],
+        ),
+        (
+            "`onevcs usage compact --help`",
+            words(&help),
+            vec![
+                format!("records that are {plain_hours} hours old"),
+                format!("delete those that are {kept_days} days old"),
+                format!("once the last is {due_hours} hours old"),
+            ],
+        ),
+        (
+            "`onevcs::usage::compact`",
+            documented("crates/onevcs/src/usage.rs"),
+            vec![
+                format!("each hour that ended {plain_hours} or more hours ago"),
+                format!("each day that ended {kept_days} or more days ago"),
+                format!("once the last is {due_hours} hours old"),
+            ],
+        ),
+        (
+            "`onevcs_usage`",
+            documented("crates/onevcs-usage/src/lib.rs"),
+            vec![
+                format!("from {plain_hours} hours after the hour ended"),
+                format!("written {late_hours} or more hours after the hour ended"),
+            ],
+        ),
+    ] {
+        for stated in stated {
+            assert!(text.contains(&stated), "{place} does not say {stated:?}");
+        }
+    }
+
+    // The days the store's size is projected from are that retention's.
+    let workload = |file: &str| repo_file(&format!("crates/onevcs/tests/usage-workload/{file}"));
+    let (plain_days, compressed_days) = (plain_hours / 24, kept_days - plain_hours / 24);
+    let projected = format!("(plain * {plain_days} + compressed * {compressed_days})");
+    assert!(
+        workload("usage-budget.mjs").contains(&projected),
+        "{projected}"
+    );
+    // So are the days the latency is measured beside, each from the first old enough to compress.
+    let copied = format!(
+        "const OLDER_DAYS: std::ops::RangeInclusive<i64> = {plain_days}..={};",
+        kept_days - 1
+    );
+    assert!(workload("main.rs").contains(&copied), "{copied}");
+    let budgets = words(&workload("budgets.yaml"));
+    for stated in [
+        format!("{plain_days} days of plain raw hours and {compressed_days} days of compressed raw hours"),
+        format!("plain bytes times {plain_days} plus"),
+        format!("compresses it to times {compressed_days}."),
+        format!("beside {compressed_days} days of compressed raw hours"),
+        format!("kept raw for {kept_days} days with hours {plain_hours} or more hours old compressed"),
+    ] {
+        assert!(budgets.contains(&stated), "{stated}");
+    }
+
+    // And the day they are measured over is the one the journey writes.
+    let day = workload("day.rs");
+    for (constant, stated) in [
+        (
+            "RECORDS",
+            [
+                ("synthesized day of ", " records"),
+                ("Workload: ", " records a day"),
+            ],
+        ),
+        (
+            "PEAK",
+            [
+                ("its peak hour ", " records"),
+                ("5,000 an hour on average, ", " in the peak hour"),
+            ],
+        ),
+        (
+            "REFUSED",
+            [
+                ("records of which ", " were made after"),
+                ("in the peak hour, ", " of them refused"),
+            ],
+        ),
+    ] {
+        let written = between(&day, &format!("pub const {constant}: usize = "), ";");
+        for (before, after) in stated {
+            assert_eq!(between(&budgets, before, after), written, "{constant}");
+        }
     }
 }

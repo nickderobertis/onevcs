@@ -235,6 +235,7 @@ impl Command {
             Command::Gh(_) => "gh",
             Command::Usage { command } => match command {
                 UsageCommand::Report(_) => "usage report",
+                UsageCommand::Compact => "usage compact",
                 UsageCommand::Shim { command } => match command {
                     ShimCommand::Install(_) => "usage shim install",
                     ShimCommand::Remove(_) => "usage shim remove",
@@ -254,6 +255,13 @@ pub enum UsageCommand {
     /// personal token belongs to, at most three times ever per token, and with `--ci` for
     /// the CI jobs' records that window needs: 60 requests at most.
     Report(UsageReportArgs),
+    /// Compress this machine's records that are 48 hours old, and delete those that are 30
+    /// days old.
+    ///
+    /// Deletes the kept records of the CI jobs whose artifacts GitHub has let go, too. An
+    /// `onevcs` that records a request starts this by itself once the last is 24 hours old, so
+    /// nobody has to schedule it. GitHub is asked nothing.
+    Compact,
     /// Put a `gh` in front of the real one that records each request it makes.
     Shim {
         /// Whether to put it there or take it away.

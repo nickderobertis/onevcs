@@ -176,6 +176,7 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
         Command::Gh(args) => gh_pass_through(args),
         Command::Usage { command } => match command {
             UsageCommand::Report(args) => usage_report(args),
+            UsageCommand::Compact => usage_compact(),
             UsageCommand::Shim { command } => match command {
                 ShimCommand::Install(args) => usage_shim_install(args),
                 ShimCommand::Remove(args) => usage_shim_remove(args),
@@ -3274,14 +3275,19 @@ fn usage_report(args: &UsageReportArgs) -> Result<u8> {
     } else {
         report.to_string()
     };
+    usage_answer("the usage report", &answer)
+}
+
+fn usage_compact() -> Result<u8> {
+    let done = crate::usage::compact()?;
+    usage_answer("what the compaction did", &format!("{done}\n"))
+}
+
+fn usage_answer(what: &str, answer: &str) -> Result<u8> {
     let mut out = std::io::stdout().lock();
     out.write_all(answer.as_bytes())
         .and_then(|()| out.flush())
-        .map_err(|e| {
-            error::invalid(format!(
-                "cannot write the usage report to standard output: {e}"
-            ))
-        })?;
+        .map_err(|e| error::invalid(format!("cannot write {what} to standard output: {e}")))?;
     Ok(0)
 }
 

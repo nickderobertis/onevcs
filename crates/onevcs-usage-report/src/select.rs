@@ -17,11 +17,40 @@ use super::requests::{Requests, Sent};
 use super::window::{Ledger, Window};
 use super::{records, Host, ReportRequest, Unreadable, WindowChoice, HOUR, SAME_RESET};
 
-/// How far back this machine keeps its records.
+/// How far back this machine keeps its records: `onevcs usage compact` deletes a day once it
+/// ended this long ago, which `tests/e2e/usage_store.rs` holds the two to agreeing on.
 const RETENTION_DAYS: i64 = 30;
 
 /// The clock hours those days touch, the one being written to included.
 const SEARCHED_HOURS: i64 = RETENTION_DAYS * 24 + 1;
+
+/// This machine's records, as far back as it keeps them.
+///
+/// What is older is answered as gone whether or not a compaction has deleted it yet, so that
+/// no figure depends on when one last ran.
+#[derive(Debug, Clone, Copy)]
+struct Store<'r> {
+    root: &'r Path,
+    kept_from: i64,
+}
+
+impl<'r> Store<'r> {
+    fn new(root: &'r Path, now: i64) -> Self {
+        Self {
+            root,
+            kept_from: now - RETENTION_DAYS * 24 * HOUR,
+        }
+    }
+
+    fn records(self, from: i64, to: i64) -> (Vec<Record>, Unreadable) {
+        let from = from.max(self.kept_from);
+        if from < to {
+            records(self.root, from, to)
+        } else {
+            (Vec::new(), Unreadable::default())
+        }
+    }
+}
 
 /// A window choice with nothing left to find out: what to answer, at what moment.
 #[derive(Debug, Clone, Copy)]
@@ -39,6 +68,16 @@ impl Chosen {
             Self::Live { now } => (now - 2 * HOUR, now + HOUR),
             Self::Reset(reset) => (reset - 2 * HOUR, reset + HOUR + SAME_RESET),
             Self::Overlapping { from, to } => (from - 2 * HOUR, to + 2 * HOUR),
+        }
+    }
+
+    /// What the question itself covers, which is what retention is judged by: `read_span` is
+    /// wider, and its margin being gone is nothing a person asked about.
+    fn asked(self) -> (i64, i64) {
+        match self {
+            Self::Live { now } => (now - HOUR, now),
+            Self::Reset(reset) => (reset - HOUR, reset),
+            Self::Overlapping { from, to } => (from, to),
         }
     }
 
@@ -69,6 +108,7 @@ pub(super) fn answer<H: Host>(
     now: OffsetDateTime,
 ) -> Result<Report, H::Error> {
     let seconds = now.unix_timestamp();
+    let store = Store::new(root, seconds);
     let mut resource = request
         .resource
         .as_ref()
@@ -84,12 +124,12 @@ pub(super) fn answer<H: Host>(
             to: i64::from(range.to),
         },
         WindowChoice::LastExhausted => {
-            let search = last_exhausted(root, resource.as_deref(), seconds);
+            let search = last_exhausted(store, resource.as_deref(), seconds);
             let Some((exhausted, reset)) = search.latest else {
                 let unreadable = search
                     .damaged_to
                     .map_or_else(Unreadable::default, |newest| {
-                        records(root, newest - SEARCHED_HOURS * HOUR, newest).1
+                        store.records(newest - SEARCHED_HOURS * HOUR, newest).1
                     });
                 return Ok(no_exhausted_window(&request.window, &unreadable));
             };
@@ -101,10 +141,10 @@ pub(super) fn answer<H: Host>(
     let resource = resource.as_deref();
 
     let (from, to) = chosen.read_span();
-    let (local, mut unreadable) = records(root, from, to);
+    let (local, mut unreadable) = store.records(from, to);
     if let Some(newest) = searched_to.filter(|newest| *newest > to) {
         // Read as one span, so that nothing both reads met is counted twice.
-        unreadable = records(root, from, newest).1;
+        unreadable = store.records(from, newest).1;
     }
     let mut requests = Requests::new(host);
     {
@@ -147,12 +187,30 @@ pub(super) fn answer<H: Host>(
         Chosen::Reset(reset) => vec![resetting(&sections, resource, reset)],
         Chosen::Overlapping { from, to } => overlapping(&sections, resource, from, to),
     };
+    let (begins, ends) = chosen.asked();
+    // A range answers each window it overlaps whole, and the first may begin before it does.
+    let begins = windows
+        .iter()
+        .filter_map(|window| Some(window.reset? - HOUR))
+        .fold(begins, i64::min);
+    let is_partly_gone = begins < store.kept_from;
+    if is_partly_gone {
+        let of = if ends <= store.kept_from {
+            "what was asked about"
+        } else {
+            "the part of what was asked about that is older"
+        };
+        statements.push(format!(
+            "this machine's store keeps {RETENTION_DAYS} days of records and holds none of {of}, \
+             so no figure of this machine's is given for it"
+        ));
+    }
     for window in &mut windows {
         if window.sections.is_empty() && window.other_windows.is_empty() {
             window.nothing_recorded = Some(NothingRecorded {
                 total: (),
                 remainder: (),
-                because: nothing_recorded(ci.is_some()),
+                because: nothing_recorded(is_partly_gone, ci.is_some()),
             });
         }
     }
@@ -172,13 +230,21 @@ pub(super) fn answer<H: Host>(
     })
 }
 
-fn nothing_recorded(with_ci: bool) -> String {
-    let who = if with_ci {
-        "this machine recorded no GitHub call in this window, and no CI job read holds one"
+fn nothing_recorded(is_partly_gone: bool, with_ci: bool) -> String {
+    let here = if is_partly_gone {
+        format!(
+            "this machine's store holds no records of this window, as it keeps {RETENTION_DAYS} \
+             days of them"
+        )
     } else {
-        "this machine recorded no GitHub call in this window"
+        "this machine recorded no GitHub call in this window".to_owned()
     };
-    format!("{who}, so its total and remainder are unknown")
+    let in_ci = if with_ci {
+        ", and no CI job read holds one: no unexpired artifact that was fetched has a call in it"
+    } else {
+        ""
+    };
+    format!("{here}{in_ci}, so its total and remainder are unknown")
 }
 
 fn unread_lines(unreadable: &Unreadable) -> Option<String> {
@@ -223,7 +289,7 @@ struct Search {
 ///
 /// Read backwards an hour at a time, so the usual answer costs a few hours' files rather
 /// than the whole store.
-fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Search {
+fn last_exhausted(store: Store<'_>, resource: Option<&str>, now: i64) -> Search {
     let ran_out = |record: &Record| {
         record.rate_limit_kind == Some(RateLimitKind::Primary)
             || (record.outcome != Outcome::Cached
@@ -235,15 +301,15 @@ fn last_exhausted(root: &Path, resource: Option<&str>, now: i64) -> Search {
     let mut damaged_to = None;
     for hour in 0..SEARCHED_HOURS {
         let end = newest - hour * HOUR;
-        let (recorded, unreadable) = records(root, end - HOUR, end);
+        let (recorded, unreadable) = store.records(end - HOUR, end);
         damaged_to = damaged_to.or((unreadable.count > 0).then_some(newest));
         if !recorded.iter().any(ran_out) {
             continue;
         }
         // Two hours further back holds every window the evidence could belong to, and any
         // that an hour earlier shows running out with a later reset.
-        let (around, _) = records(root, end - 3 * HOUR, end + HOUR);
-        let accounts = Accounts::known(root, around.iter());
+        let (around, _) = store.records(end - 3 * HOUR, end + HOUR);
+        let accounts = Accounts::known(store.root, around.iter());
         let latest = Ledger::new(&around, &accounts)
             .windows
             .into_iter()

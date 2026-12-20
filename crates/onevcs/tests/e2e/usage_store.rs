@@ -16,9 +16,13 @@ use serde_json::{json, Value};
 
 use crate::support::documented_usage;
 
+mod compaction;
 mod host;
 mod reading;
 
+use compaction::{clear_of_the_hour_s_end, files, gunzip, hour_of, until, Files};
+#[cfg(target_os = "linux")]
+use compaction::{contents, waits_for_a_lock, working_in, Held};
 use host::{
     archive, archive_of, by, call, calls, climbing, core, graphql, gzip, job, keep, now, pat,
     permit, rate_limited, read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk,
@@ -53,6 +57,13 @@ fn of_the_documented_version(printed: &Value, name: &str) {
 /// Total, spend and remainder, where the remainder is one figure.
 fn exact(total: u64, spend: u64, remainder: u64) -> (u64, u64, u64, u64) {
     (total, spend, remainder, remainder)
+}
+
+/// What `desk` reports, held to what it says once every hour it read has been compressed.
+fn reported(desk: &Desk, args: &[&str]) -> Value {
+    let report = desk.report(args);
+    desk.says_the_same_once_compacted(args, &report);
+    report
 }
 
 #[test]
@@ -124,7 +135,7 @@ fn an_exhausted_window_is_divided_into_recorded_spend_by_caller_and_one_remainde
     keep(&desk.store(), &env, &labelled);
 
     let args = ["--window", "last-exhausted", "--by", "tool,caller"];
-    let report = desk.report(&args);
+    let report = reported(&desk, &args);
     let window = window(&report);
     assert_eq!(window["reset"], reset);
     assert!(window["exhausted_at"].is_string());
@@ -242,6 +253,10 @@ fn a_live_window_keeps_its_figures_however_its_calls_are_grouped() {
         assert_eq!(figures(&section), exact(1200, 1000, 200), "--by {by}");
         assert_eq!(section["answered"]["calls"], 1000);
         assert_eq!(section["rate_limited"]["calls"], 0);
+        // Its hours are compressed only once it is no longer the live one.
+        let named = section["reset"].to_string();
+        let asked = ["--window", &named, "--by", by];
+        reported(&desk, &asked);
         section["answered"].clone()
     };
     let pair = |tool: &str, caller: &str| vec![tool.to_owned(), caller.to_owned()];
@@ -308,7 +323,10 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
     });
     queried[1].rate_limit = Some(limit("graphql", 5000, 300, points));
     desk.keep(&queried);
-    let report = desk.report(&["--window", &points.to_string(), "--resource", "graphql"]);
+    let report = reported(
+        &desk,
+        &["--window", &points.to_string(), "--resource", "graphql"],
+    );
     let section = &window(&report)["sections"][0];
     assert_eq!(section["resource"], "graphql");
     assert_eq!(figures(section), exact(300, 52, 248));
@@ -330,7 +348,7 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
             &core(1300, reset + apart),
             |_, _| {},
         ));
-        let report = desk.report(&["--window", &reset.to_string()]);
+        let report = reported(&desk, &["--window", &reset.to_string()]);
         let section = account(window(&report), "dana");
         assert_eq!(figures(section), exact(1300, 10, 1290));
         assert_eq!(fingerprints(section), sorted(&[mine, other]));
@@ -365,7 +383,7 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
         said.source = RateLimitSource::RateLimitEndpoint;
         record.rate_limit = Some(said);
     }));
-    let report = desk.report(&["--window", &reset.to_string()]);
+    let report = reported(&desk, &["--window", &reset.to_string()]);
     let section = account(window(&report), "dana");
     assert_eq!(section["total"], Value::Null);
     assert_eq!(section["remainder"], Value::Null);
@@ -379,7 +397,7 @@ fn a_reading_s_gaps_are_stated_rather_than_filled() {
 
     // And a window nothing was recorded in names nobody.
     let empty = (base + 16 * HOUR).to_string();
-    let report = desk.report(&["--window", &empty]);
+    let report = reported(&desk, &["--window", &empty]);
     let window = window(&report);
     assert_eq!(window["sections"], json!([]));
     let nothing = &window["nothing_recorded"];
@@ -424,7 +442,7 @@ fn a_ci_job_s_calls_join_the_account_both_tokens_were_looked_up_to() {
     };
     let report_of = |desk: &Desk, more: &[&'static str]| {
         let args = asked(more);
-        desk.report(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        reported(desk, &args.iter().map(String::as_str).collect::<Vec<_>>())
     };
 
     let desk = desk_with(&[mine, theirs]);
@@ -955,7 +973,10 @@ fn each_account_s_window_holds_only_its_own_tokens_however_jobs_mix_them() {
         ]],
     );
 
-    let report = desk.report(&["--window", &first.to_string(), "--ci", "acme/alpha"]);
+    let report = reported(
+        &desk,
+        &["--window", &first.to_string(), "--ci", "acme/alpha"],
+    );
     let window_one = window(&report);
     let section = account(window_one, "dana");
     assert_eq!(figures(section), exact(5000, 3000, 2000));
@@ -973,7 +994,10 @@ fn each_account_s_window_holds_only_its_own_tokens_however_jobs_mix_them() {
     assert_eq!(unread["total"], Value::Null);
     assert_eq!(unread["remainder"], Value::Null);
 
-    let report = desk.report(&["--window", &second.to_string(), "--ci", "acme/alpha"]);
+    let report = reported(
+        &desk,
+        &["--window", &second.to_string(), "--ci", "acme/alpha"],
+    );
     let section = account(window(&report), "robin");
     assert_eq!(figures(section), exact(2000, 600, 1400));
     assert_eq!(fingerprints(section), sorted(&[mine[1], fine[1]]));
@@ -1323,43 +1347,46 @@ fn a_lookup_is_not_spent_on_a_token_that_could_not_answer_or_that_nobody_here_us
     desk.holds_no_token();
 }
 
-/// Two consecutive windows of one token, a CI job running across the reset between them.
-fn a_straddling_job(desk: &Desk) -> host::Token {
-    const FIRST: i64 = 1_797_003_613;
-    const SECOND: i64 = 1_797_007_213;
+/// Two consecutive windows of one token, the first ending at `first`, and a CI job running
+/// across the reset between them.
+fn a_straddling_job(desk: &Desk, first: i64) {
+    let second = first + HOUR;
     let mine = pat("mine");
     desk.knows(mine, 1, "dana");
-    let before = (FIRST - 3000, FIRST - 200);
-    let after = (FIRST + 10, FIRST + 1500);
-    desk.keep(&climbing(mine, 2900, before, &core(5000, FIRST), |_, _| {}));
-    desk.keep(&climbing(mine, 600, after, &core(1200, SECOND), |_, _| {}));
-    let its_before = (FIRST - 400, FIRST - 5);
-    let mut its = climbing(mine, 100, its_before, &core(4950, FIRST), |n, record| {
+    let before = (first - 3000, first - 200);
+    let after = (first + 10, first + 1500);
+    desk.keep(&climbing(mine, 2900, before, &core(5000, first), |_, _| {}));
+    desk.keep(&climbing(mine, 600, after, &core(1200, second), |_, _| {}));
+    let its_before = (first - 400, first - 5);
+    let mut its = climbing(mine, 100, its_before, &core(4950, first), |n, record| {
         // Sent in the first window and answered in the second.
         if n == 99 {
-            record.rate_limit = Some(core(220, SECOND));
+            record.rate_limit = Some(core(220, second));
         }
     });
-    let its_after = (FIRST + 5, FIRST + 300);
-    its.extend(climbing(mine, 80, its_after, &core(300, SECOND), |_, _| {}));
+    let its_after = (first + 5, first + 300);
+    its.extend(climbing(mine, 80, its_after, &core(300, second), |_, _| {}));
     let ci = job("acme/alpha", "release", "77");
     desk.lists(
         "acme/alpha",
-        &[vec![Artifact::of(1, &ci, its, FIRST + 320)]],
+        &[vec![Artifact::of(1, &ci, its, first + 320)]],
     );
-    mine
 }
 
 #[test]
 fn a_job_running_across_a_reset_counts_in_each_window_for_the_calls_it_made_there() {
     let desk = Desk::new();
-    a_straddling_job(&desk);
+    let first = now() - 20 * HOUR;
+    a_straddling_job(&desk, first);
     let mut named = Vec::new();
     for (reset, in_window, expected) in [
-        ("1797003613", 100, exact(5000, 3000, 2000)),
-        ("1797007213", 80, exact(1200, 680, 520)),
+        (first, 100, exact(5000, 3000, 2000)),
+        (first + HOUR, 80, exact(1200, 680, 520)),
     ] {
-        let report = desk.report(&["--window", reset, "--ci", "acme/alpha"]);
+        let report = reported(
+            &desk,
+            &["--window", &reset.to_string(), "--ci", "acme/alpha"],
+        );
         let section = account(window(&report), "dana");
         assert_eq!(figures(section), expected);
         let (job, calls) = rows(&section["answered"], "ci")[1].clone();
@@ -1367,13 +1394,14 @@ fn a_job_running_across_a_reset_counts_in_each_window_for_the_calls_it_made_ther
         named.push(window(&report).clone());
     }
 
-    let report = desk.report(&["--window", "1797001000..1797005000", "--ci", "acme/alpha"]);
+    let across = format!("{}..{}", first - 2600, first + 1400);
+    let report = reported(&desk, &["--window", &across, "--ci", "acme/alpha"]);
     assert_eq!(
         list(&report["windows"]),
         named,
         "each as naming it answers it"
     );
-    let human = desk.human(&["--window", "1797001000..1797005000", "--ci", "acme/alpha"]);
+    let human = desk.human(&["--window", &across, "--ci", "acme/alpha"]);
     assert_eq!(human.matches("  owner  ").count(), 2);
     assert!(!human.contains("6,200"), "nothing is summed across windows");
 }
@@ -3691,4 +3719,1372 @@ fn calls_are_grouped_by_exactly_the_label_keys_a_record_keeps() {
     assert_eq!(refused.status.code(), Some(2));
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("is not a label key"), "{said}");
+}
+
+/// Calls of `n` routes, so that each record is one of a kind, over the hour that was under
+/// way `hours` ago, the last of them reading `top` of a window that reset as it ended.
+fn an_hour_of(token: host::Token, n: usize, hours: i64, top: u32) -> Vec<Record> {
+    let begins = now().div_euclid(HOUR) * HOUR - hours * HOUR;
+    let reset = core(top, begins + HOUR);
+    climbing(
+        token,
+        n,
+        (begins + 60, begins + 3000),
+        &reset,
+        |at, record| {
+            record.route = format!("/made/{hours}/{at}");
+        },
+    )
+}
+
+/// Each route `desk`'s store reads back, one for every record, sorted.
+fn routes(desk: &Desk) -> Vec<String> {
+    let mut routes: Vec<String> = desk
+        .records()
+        .into_iter()
+        .map(|record| record.route)
+        .collect();
+    routes.sort();
+    routes
+}
+
+fn routes_of(records: &[Record]) -> Vec<String> {
+    let mut routes: Vec<String> = records.iter().map(|record| record.route.clone()).collect();
+    routes.sort();
+    routes
+}
+
+/// The artifact `id` of a job of `acme/alpha`, its five calls in the window ending at `reset`.
+fn a_job_s(token: host::Token, id: u64, reset: i64) -> Artifact {
+    let span = (reset - 3000, reset - 60);
+    let its = climbing(token, 5, span, &core(400, reset), |_, _| {});
+    let ci = job("acme/alpha", "build", &id.to_string());
+    Artifact::of(id, &ci, its, reset - 30)
+}
+
+/// A `gh` in every place this desk's `onevcs` could find one, which writes down that it ran.
+fn any_gh_is_written_down(desk: &Desk) -> impl Fn() -> bool {
+    let ran = desk.path().join("a-gh-ran");
+    let trap = format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display());
+    std::fs::write(desk.path().join("bin/gh"), trap).expect("a gh");
+    let path = std::env::var("PATH").expect("a PATH");
+    let bin = desk.path().join("bin");
+    desk.set("PATH", &format!("{}:{path}", bin.display()));
+    move || ran.exists()
+}
+
+#[test]
+fn compaction_keeps_thirty_days_of_records_and_nothing_made_of_them() {
+    clear_of_the_hour_s_end();
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let remote = std::net::TcpListener::bind("127.0.0.1:0").expect("a git remote");
+    remote
+        .set_nonblocking(true)
+        .expect("a remote that is asked");
+    let address = remote.local_addr().expect("its address").to_string();
+    desk.registers_from(&address, "acme/alpha");
+
+    // A request recorded now leaves the credential `gh` answered with, and no compaction.
+    desk.shows_its_requests();
+    desk.answers("repos/acme/alpha/pulls", "[]");
+    desk.signed_in("dana", mine);
+    desk.set(
+        "ONEVCS_USAGE_REAL_GH",
+        &desk.path().join("bin/gh").display().to_string(),
+    );
+    let asked = desk
+        .running(&["gh", "api", "repos/acme/alpha/pulls"])
+        .output();
+    assert!(asked.expect("the binary runs").status.success());
+    assert!(!desk.store().join("compaction.json").exists());
+    desk.knows(mine, 1, "dana");
+
+    // Two jobs' records, one of which GitHub then lets go.
+    let reset = now() - 2 * HOUR;
+    let its = |id: u64| {
+        let records = climbing(
+            mine,
+            3,
+            (reset - 900, reset - 60),
+            &core(9, reset),
+            |_, _| {},
+        );
+        let ci = job("acme/alpha", "build", &id.to_string());
+        Artifact::of(id, &ci, records, reset - 30)
+    };
+    desk.lists("acme/alpha", &[vec![its(2), its(1)]]);
+    desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    desk.lets_go_of(1);
+
+    // Records of more than a year: the hour still plain and the one just past it, the last
+    // day kept and the first that is not.
+    desk.keep(&an_hour_of(mine, 4, 1, 40));
+    desk.keep_aged(1, &an_hour_of(mine, 4, 23, 40));
+    for hours in [25, 30] {
+        desk.keep_aged(1, &an_hour_of(mine, 4, hours - 1, 40));
+    }
+    for days in [3, 10, 30, 31, 32, 60, 200, 400] {
+        desk.keep_aged(days, &an_hour_of(mine, 4, 0, 40));
+        // Written days late, in a file of its own.
+        desk.keep(&an_hour_of(mine, 1, days * 24, 7));
+    }
+    let today = now().div_euclid(host::DAY);
+    let hour = now().div_euclid(HOUR);
+
+    let gh_ran = any_gh_is_written_down(&desk);
+    desk.served();
+    while remote.accept().is_ok() {}
+    let everything = files(desk.path());
+    let before = files(&desk.store());
+    let said = desk.compacts();
+    let after = files(&desk.store());
+    assert_eq!(now().div_euclid(host::DAY), today, "the days counted from");
+
+    let mut expected = std::collections::BTreeMap::new();
+    let (mut compressed, mut days_deleted) = (0, std::collections::BTreeSet::new());
+    for (name, (holds, _)) in &before {
+        let path = name.to_str().expect("a name");
+        let Some(of_an_hour) = path.strip_prefix("records/") else {
+            if !path.starts_with("ci-cache/acme/alpha/1/") {
+                expected.insert(path.to_owned(), holds.clone());
+            }
+            continue;
+        };
+        let (day, file) = of_an_hour.split_once('/').expect("a day and its file");
+        let begins = format!("{day}T{}:00:00Z", &file[..2]);
+        let begins =
+            time::OffsetDateTime::parse(&begins, &time::format_description::well_known::Rfc3339)
+                .expect("an hour")
+                .unix_timestamp();
+        if today - begins.div_euclid(host::DAY) > 30 {
+            days_deleted.insert(day.to_owned());
+        } else if hour - begins.div_euclid(HOUR) > 48 && !file.contains("late") {
+            compressed += 1;
+            expected.insert(format!("{path}.gz"), holds.clone());
+        } else {
+            expected.insert(path.to_owned(), holds.clone());
+        }
+    }
+    assert_eq!(days_deleted.len(), 5, "{days_deleted:?}");
+    assert!(compressed >= 4, "{compressed}");
+    let plain: Vec<&String> = expected
+        .keys()
+        .filter(|path| path.starts_with("records/") && path.ends_with(".jsonl"))
+        .collect();
+    let late = plain.iter().filter(|path| path.contains(".late-")).count();
+    assert_eq!(late, 3, "one written late in each day kept: {plain:?}");
+    assert!(
+        plain.len() - late >= 2,
+        "an hour is plain for 48: {plain:?}"
+    );
+    assert_eq!(
+        said,
+        format!("hours compressed: {compressed}; days deleted: 5; CI artifacts deleted: 1\n")
+    );
+    let operational = ["compaction.json", "compaction.json.lock", "compaction.lock"];
+    let left: std::collections::BTreeMap<String, Vec<u8>> = after
+        .iter()
+        .map(|(name, (holds, _))| (name.to_str().expect("a name").to_owned(), holds))
+        .filter(|(name, _)| !operational.contains(&name.as_str()))
+        .map(|(name, holds)| {
+            let is_new = name.ends_with(".gz");
+            (name, if is_new { gunzip(holds) } else { holds.clone() })
+        })
+        .collect();
+    assert_eq!(
+        left.keys().collect::<Vec<_>>(),
+        expected.keys().collect::<Vec<_>>(),
+        "what the store holds, and nothing made of its records"
+    );
+    // A lock's file says who held it last.
+    let written = left.iter().filter(|(name, _)| !name.ends_with(".lock"));
+    for (name, holds) in written {
+        let [left, expected] = [holds, &expected[name]].map(|it| String::from_utf8_lossy(it));
+        assert_eq!(left, expected, "{name} is as it was written");
+    }
+    for kept in ["owners/", "credential/", "ci-cache/acme/alpha/listing.json"] {
+        let of = |files: &Files| {
+            let named = |name: &&std::path::PathBuf| name.to_string_lossy().starts_with(kept);
+            let found: Vec<_> = files.keys().filter(named).cloned().collect();
+            found
+                .into_iter()
+                .map(|name| (files[&name].clone(), name))
+                .collect::<Vec<_>>()
+        };
+        assert!(!of(&before).is_empty(), "{kept} was there to keep");
+        assert_eq!(of(&after), of(&before), "{kept} is not written again");
+    }
+    assert!(cache.join("2/records").is_dir());
+    assert!(!cache.join("1").exists());
+
+    let state = desk.state();
+    of_the_documented_version(&state, "compaction");
+    let mut documented = documented_usage("compaction");
+    let spelled = documented.as_object_mut().expect("an object");
+    spelled.remove("started_at").expect("what finishing clears");
+    assert_eq!(keys(&state), keys(&documented));
+
+    assert!(!gh_ran(), "a compaction starts no gh");
+    assert_eq!(desk.served(), [""; 0]);
+    assert!(remote.accept().is_err(), "and asks no git remote");
+    let mut outside = everything;
+    let store = desk.store();
+    let store = store.strip_prefix(desk.path()).expect("the desk's store");
+    outside.retain(|name, _| !name.starts_with(store));
+    let mut outside_after = files(desk.path());
+    outside_after.retain(|name, _| !name.starts_with(store));
+    assert_eq!(
+        outside_after, outside,
+        "nothing is written outside the store"
+    );
+
+    // Run again, there is nothing left to do.
+    let nothing = "hours compressed: 0; days deleted: 0; CI artifacts deleted: 0\n";
+    assert_eq!(desk.compacts(), nothing);
+    let mut again = files(&desk.store());
+    let mut after = after;
+    for files in [&mut again, &mut after] {
+        files.retain(|name, _| !operational.contains(&name.to_str().expect("a name")));
+    }
+    assert_eq!(again, after);
+}
+
+/// A desk whose `gh` shows its requests, holding an hour's records three days old.
+fn a_recording_desk() -> (Desk, std::path::PathBuf) {
+    let desk = Desk::new();
+    desk.shows_its_requests();
+    desk.answers("repos/acme/alpha/pulls", "[]");
+    desk.set(
+        "ONEVCS_USAGE_REAL_GH",
+        &desk.path().join("bin/gh").display().to_string(),
+    );
+    desk.keep_aged(3, &an_hour_of(pat("mine"), 4, 1, 40));
+    let hours = tree(&desk.store().join("records"));
+    assert_eq!(hours.len(), 1);
+    (desk, hours[0].clone())
+}
+
+/// Has an `onevcs` record one request, with whatever `desk` has set.
+fn records_a_request(desk: &Desk) {
+    let before = desk.records().len();
+    let recorded = desk
+        .running(&["gh", "api", "repos/acme/alpha/pulls"])
+        .output()
+        .expect("the binary runs");
+    assert!(recorded.status.success(), "{recorded:?}");
+    assert_eq!(desk.records().len(), before + 1);
+}
+
+#[test]
+fn compaction_is_started_by_whoever_records_once_the_last_is_a_day_old() {
+    let ago = |seconds: i64| stamp(now() - seconds);
+    let minute = 60;
+    let versioned = |mut state: Value| {
+        if state["schema_version"].is_null() {
+            state["schema_version"] = 1.into();
+        }
+        state.to_string()
+    };
+    for (said, is_due) in [
+        (versioned(json!({"compacted_at": ago(24 * HOUR)})), true),
+        (
+            versioned(json!({"compacted_at": ago(24 * HOUR - 5 * minute)})),
+            false,
+        ),
+        // One started earlier has had its hour, or has not.
+        (
+            versioned(json!({"compacted_at": ago(70 * HOUR), "started_at": ago(HOUR)})),
+            true,
+        ),
+        (
+            versioned(json!({"compacted_at": ago(70 * HOUR), "started_at": ago(50 * minute)})),
+            false,
+        ),
+        // Never compacted, and what a wrong clock wrote.
+        (versioned(json!({})), true),
+        (versioned(json!({"compacted_at": ago(-HOUR)})), true),
+        // What says nothing this build can read.
+        ("{\"schema_ver".to_owned(), true),
+        (versioned(json!({"compacted_at": "yesterday"})), true),
+        (
+            versioned(json!({"compacted_at": ago(70 * HOUR), "started_at": "just now"})),
+            true,
+        ),
+        // Another build's, which this one does not read.
+        (
+            versioned(json!({"schema_version": 2, "compacted_at": ago(minute)})),
+            true,
+        ),
+    ] {
+        let (desk, hour) = a_recording_desk();
+        desk.says_of_compaction(&said);
+        records_a_request(&desk);
+        if is_due {
+            // It is not waited for, so it may still be at it.
+            until("the store is compacted", || {
+                desk.state()["started_at"].is_null()
+            });
+            assert!(!hour.exists(), "{said}");
+            assert!(hour.with_extension("jsonl.gz").exists(), "{said}");
+        } else {
+            // Starting one is written down before whoever records goes on.
+            let state = desk.state().to_string();
+            assert_eq!(state, said, "none is started");
+            assert!(hour.exists());
+        }
+    }
+}
+
+#[test]
+fn compaction_is_started_in_the_store_a_relative_path_names() {
+    let (desk, hour) = a_recording_desk();
+    let store = desk.store();
+    let relative = store.strip_prefix(desk.path()).expect("under the desk");
+    desk.set(onevcs_usage::DIR_ENV, &relative.display().to_string());
+    records_a_request(&desk);
+    until("the store is compacted", || {
+        desk.state()["compacted_at"].is_string()
+    });
+    assert!(hour.with_extension("jsonl.gz").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_found_due_by_two_recorders_at_once_is_started_by_one() {
+    let (desk, hour) = a_recording_desk();
+    desk.was_compacted(now() - 25 * HOUR);
+    let due = desk.state();
+    let ask = ["gh", "api", "repos/acme/alpha/pulls"];
+    let mut first = desk.running(&ask);
+    let held = Held::at(&mut first, "rename", "/compaction.json");
+    let mut second = desk.running(&ask);
+    for (name, value) in first.get_envs() {
+        if let Some(value) = value {
+            second.env(name, value);
+        }
+    }
+    let mut first = first.spawn().expect("the binary runs");
+    assert_eq!(held.reached(), first.id(), "about to say it starts one");
+    let second = second.output().expect("the binary runs");
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(desk.state(), due, "the second starts none");
+    assert!(hour.exists());
+    held.let_go();
+    assert!(first.wait().expect("it ends").success());
+    until("the store is compacted", || {
+        desk.state()["started_at"].is_null() && working_in(&desk.store()).is_empty()
+    });
+    assert!(!hour.exists());
+    // Said once by the one that started it and once by the one compaction, finished.
+    assert_eq!(held.renames_begun("/compaction.json").len(), 2);
+    assert_eq!(desk.records().len(), 6);
+}
+
+#[test]
+fn compaction_is_started_in_no_store_with_nothing_to_do_and_by_nothing_but_onevcs() {
+    // A store this young has no hour to compress.
+    let desk = a_recording_desk().0;
+    std::fs::remove_dir_all(desk.store()).expect("a store that is new");
+    records_a_request(&desk);
+    assert!(!desk.store().join("compaction.json").exists());
+
+    // Nor has one whose only old record was written late: that file is left as it is.
+    desk.keep(&an_hour_of(pat("mine"), 1, 72, 7));
+    records_a_request(&desk);
+    assert!(!desk.store().join("compaction.json").exists());
+    // A day to delete is something to do, whatever it holds.
+    desk.keep(&an_hour_of(pat("mine"), 1, 40 * 24, 7));
+    let recorded = desk
+        .running(&["gh", "api", "repos/acme/alpha/pulls"])
+        .output();
+    assert!(recorded.expect("the binary runs").status.success());
+    until("the store is compacted", || {
+        desk.store().join("compaction.json").exists() && desk.state()["started_at"].is_null()
+    });
+    assert_eq!(desk.records().len(), 4);
+
+    // An hour that is a link is none of the store's, and nothing a compaction would do.
+    let (desk, hour) = a_recording_desk();
+    let elsewhere = desk.path().join("elsewhere");
+    std::fs::rename(&hour, &elsewhere).expect("an hour kept elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, &hour).expect("a link");
+    records_a_request(&desk);
+    assert!(!desk.store().join("compaction.json").exists());
+
+    // A program of another name has no such command, as one that links the library has not.
+    let (desk, hour) = a_recording_desk();
+    let other = desk.path().join("bin/links-the-library");
+    std::fs::copy(desk.onevcs().get_program(), &other).expect("another program");
+    let named = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+    let mut command = std::process::Command::new(&other);
+    command.env_clear().args(named.get_args());
+    command.envs(
+        named
+            .get_envs()
+            .filter_map(|(name, value)| Some((name, value?))),
+    );
+    let ended = command.output().expect("it runs");
+    assert!(ended.status.success(), "{ended:?}");
+    assert_eq!(desk.records().len(), 5);
+    assert!(!desk.store().join("compaction.json").exists());
+    assert!(hour.exists());
+
+    // Nor is there anything to compact where nothing was ever recorded, or no store to name.
+    let desk = Desk::new();
+    let nothing = "hours compressed: 0; days deleted: 0; CI artifacts deleted: 0\n";
+    assert_eq!(desk.compacts(), nothing);
+    assert!(!desk.store().exists(), "and it makes no store");
+    desk.set(onevcs_usage::DIR_ENV, "");
+    let refused = desk.compaction().output().expect("the binary runs");
+    assert_eq!(refused.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("no usage store to compact: ONEVCS_USAGE_DIR"),
+        "{said}"
+    );
+}
+
+#[test]
+fn compaction_that_cannot_be_started_costs_a_request_nothing_and_is_not_tried_at_each() {
+    // Nowhere to write down that one was started, so none is.
+    let (desk, hour) = a_recording_desk();
+    permit(&desk.store(), 0o555);
+    records_a_request(&desk);
+    permit(&desk.store(), 0o755);
+    assert!(!desk.store().join("compaction.json").exists());
+    assert!(hour.exists());
+
+    // An `onevcs` that can no longer be run by the time its `gh` has ended.
+    let (desk, hour) = a_recording_desk();
+    desk.was_compacted(now() - 25 * HOUR);
+    let before = desk.state();
+    let onevcs = desk.path().join("bin/onevcs");
+    std::fs::copy(desk.onevcs().get_program(), &onevcs).expect("an onevcs");
+    desk.before_each_answer(&format!("chmod 644 '{}'", onevcs.display()));
+    let wrapped = desk.path().join("bin/wrapped");
+    desk.set("ONEVCS_USAGE_REAL_GH", &wrapped.display().to_string());
+    let mut stamped = Vec::new();
+    for _ in 0..2 {
+        permit(&onevcs, 0o755);
+        let recording = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+        let mut command = std::process::Command::new(&onevcs);
+        command.env_clear().args(recording.get_args());
+        command.envs(
+            recording
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        );
+        let ended = command.output().expect("it runs");
+        assert!(ended.status.success(), "{ended:?}");
+        assert_eq!(ended.stderr, b"", "nobody is told");
+        stamped.push(desk.state());
+    }
+    assert_eq!(desk.records().len(), 6);
+    assert!(hour.exists());
+    of_the_documented_version(&stamped[0], "compaction");
+    assert_eq!(keys(&stamped[0]), keys(&documented_usage("compaction")));
+    assert!(stamped[0]["started_at"].is_string());
+    assert_eq!(stamped[0]["compacted_at"], before["compacted_at"]);
+    assert_eq!(stamped[1], stamped[0], "not tried again within the hour");
+}
+
+#[test]
+fn compaction_does_all_it_can_and_says_what_it_could_not() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    let mut all = Vec::new();
+    for (days, hours) in [(3, 1), (4, 2), (40, 3)] {
+        let records = an_hour_of(mine, 4, hours, 40);
+        desk.keep_aged(days, &records);
+        if days < 30 {
+            all.extend(records);
+        }
+    }
+    // Two artifacts GitHub has let go, and one whose file no longer says.
+    let reset = now() - 2 * HOUR;
+    let jobs = [8, 7, 6].map(|id| a_job_s(mine, id, reset));
+    desk.lists("acme/alpha", &[jobs.to_vec()]);
+    desk.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    desk.lets_go_of(6);
+    desk.lets_go_of(7);
+    let unsaid = desk.kept(8);
+    // llmlint: ignore[tests_mirror_real_usage] no interface damages a file the binary wrote, as a failing disk does.
+    std::fs::write(unsaid.join("artifact.json"), "{}").expect("one that says nothing");
+    desk.was_compacted(now() - 100 * HOUR);
+    let state = desk.state();
+
+    let hours: Vec<_> = tree(&desk.store().join("records"));
+    let [gone, refusing, other] = &hours[..] else {
+        panic!("three hours: {hours:?}");
+    };
+    let shut = [refusing.parent().expect("its day"), &desk.kept(6)];
+    shut.iter().for_each(|directory| permit(directory, 0o555));
+    let ended = desk.compaction().output().expect("the binary runs");
+    shut.iter().for_each(|directory| permit(directory, 0o755));
+    assert_eq!(ended.status.code(), Some(2));
+    assert_eq!(ended.stdout, b"");
+    let said = String::from_utf8_lossy(&ended.stderr);
+    let named = format!("cannot compress {}", refusing.display());
+    assert!(said.contains(&named), "{said}");
+    assert!(!gone.exists() && !other.exists(), "the rest is done");
+    assert!(refusing.exists());
+    // One was emptied and could not be deleted, as if the compaction had ended there.
+    assert!(!desk.kept(7).exists() && desk.kept(6).join("artifact.json").exists());
+    assert!(tree(&desk.kept(6).join("records")).is_empty());
+    assert_eq!(desk.state(), state, "and is not taken for a whole one");
+
+    assert_eq!(
+        desk.compacts(),
+        "hours compressed: 1; days deleted: 0; CI artifacts deleted: 1\n"
+    );
+    assert!(!desk.kept(6).exists());
+    assert_eq!(routes(&desk), routes_of(&all), "each record of a day kept");
+    assert!(unsaid.exists(), "no artifact says it was let go");
+
+    let (reader, closed) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let unheard = desk.compaction().stdout(closed).output();
+    let unheard = unheard.expect("the binary runs");
+    assert_eq!(unheard.status.code(), Some(2));
+    let said = String::from_utf8_lossy(&unheard.stderr);
+    assert!(
+        said.contains("cannot write what the compaction did to standard output: "),
+        "{said}"
+    );
+}
+
+#[test]
+fn compaction_s_retention_is_the_report_s_and_older_windows_are_answered_by_ci_alone() {
+    let desk = Desk::new();
+    let mine = pat("mine");
+    desk.knows(mine, 1, "dana");
+    let ended = |days: i64| now() - days * host::DAY;
+    let window_of = |days: i64, n: usize, used: u32| {
+        let reset = ended(days);
+        climbing(
+            mine,
+            n,
+            (reset - 3000, reset - 60),
+            &core(used, reset),
+            |_, _| {},
+        )
+    };
+    // A window this machine ran out of, longer ago than it keeps, and a recent one.
+    let mut spanned = std::collections::BTreeSet::new();
+    for (days, used) in [(40, 5000), (20, 900)] {
+        let recent = climbing(
+            mine,
+            10,
+            (now() - HOUR - 3000, now() - HOUR - 60),
+            &core(used, now() - HOUR),
+            |_, _| {},
+        );
+        // Two days where its hour spans midnight, and whole days earlier as many.
+        spanned.extend(
+            recent
+                .iter()
+                .map(|call| hour_of(call.at.unix_timestamp()).0),
+        );
+        // As long before as puts its reset where `ended` says, an hour on.
+        desk.keep_aged(days, &recent);
+    }
+    let (old, kept) = (ended(40) - HOUR, ended(20) - HOUR);
+    let old_one = old.to_string();
+    let of_ci = |days: i64| {
+        let ci = job("acme/alpha", "build", "501");
+        let mut records = window_of(days, 5, 300);
+        for record in &mut records {
+            record.at -= time::Duration::hours(1);
+            let reading = record.rate_limit.as_mut().expect("a reading");
+            reading.reset -= u32::try_from(HOUR).expect("an hour");
+        }
+        Artifact::of(7, &ci, records, ended(days) - HOUR)
+    };
+
+    let holds_none = "this machine's store keeps 30 days of records and holds none of";
+    let said_of = |report: &Value| strings(&report["statements"]).join("\n");
+    let says_nothing_of_it = |report: &Value| {
+        let window = window(report);
+        assert_eq!(
+            window["sections"],
+            json!([]),
+            "no total, spend or remainder"
+        );
+        assert_eq!(window["other_windows"], json!([]));
+        assert_eq!(window["nothing_recorded"]["total"], Value::Null);
+        assert_eq!(window["nothing_recorded"]["remainder"], Value::Null);
+        let because = window["nothing_recorded"]["because"].as_str().expect("why");
+        assert!(
+            because.contains("this machine's store holds no records of this window"),
+            "{because}"
+        );
+        let said = said_of(report);
+        assert!(
+            said.contains(&format!("{holds_none} what was asked")),
+            "{said}"
+        );
+        because.to_owned()
+    };
+    // The same before a compaction has deleted them and after.
+    for is_compacted in [false, true] {
+        if is_compacted {
+            let deleted = format!("days deleted: {};", spanned.len());
+            assert!(desk.compacts().contains(&deleted), "{deleted}");
+            assert_eq!(desk.records().len(), 10);
+        }
+        says_nothing_of_it(&desk.report(&["--window", &old_one]));
+        let report = desk.report(&["--window", "last-exhausted"]);
+        assert_eq!(report["windows"], json!([]));
+
+        // A range reaching back past them gives what is kept, and says what is not.
+        let across = format!("{}..{}", old - HOUR, kept);
+        let report = desk.report(&["--window", &across]);
+        let section = account(window(&report), "dana");
+        assert_eq!(figures(section), exact(900, 10, 890));
+        let said = said_of(&report);
+        assert!(said.contains(&format!("{holds_none} the part")), "{said}");
+        // And one it keeps all of says nothing of it.
+        let report = desk.report(&["--window", &kept.to_string()]);
+        assert_eq!(
+            figures(account(window(&report), "dana")),
+            exact(900, 10, 890)
+        );
+        assert!(!said_of(&report).contains(holds_none));
+    }
+
+    desk.lists("acme/alpha", &[vec![of_ci(40)]]);
+    let asked = [
+        "--window",
+        old_one.as_str(),
+        "--ci",
+        "acme/alpha",
+        "--by",
+        "ci",
+    ];
+    let report = desk.report(&asked);
+    assert_eq!(list(&window(&report)["sections"]).len(), 1);
+    let section = account(window(&report), "dana");
+    assert_eq!(figures(section), exact(300, 5, 295), "the job's alone");
+    let jobs = rows(&section["answered"], "ci");
+    assert_eq!(jobs.len(), 1);
+    assert_eq!((jobs[0].0["run_id"].as_str(), jobs[0].1), (Some("501"), 5));
+    let said = said_of(&report);
+    assert!(
+        said.contains(&format!("{holds_none} what was asked")),
+        "{said}"
+    );
+
+    desk.lists("acme/alpha", &[vec![of_ci(40).expired()]]);
+    let listed_again: Vec<&str> = asked.iter().copied().chain(["--refresh"]).collect();
+    let report = desk.report(&listed_again);
+    let because = says_nothing_of_it(&report);
+    assert!(
+        because.contains("no unexpired artifact that was fetched has a call in it"),
+        "{because}"
+    );
+    let said = said_of(&report);
+    assert!(said.contains("no unexpired CI artifact found"), "{said}");
+}
+
+#[test]
+fn compaction_s_cutoff_is_stated_where_a_window_spans_it_and_not_where_one_begins_after_it() {
+    const MINUTE: i64 = 60;
+    let mine = pat("mine");
+    let warns = |report: &Value| {
+        let said = strings(&report["statements"]).join("\n");
+        said.contains(
+            "holds none of the part of what was asked about that is older, so no figure of this \
+             machine's is given for it",
+        )
+    };
+    // As long after the cutoff as their days are kept short of it.
+    let cutoff = now() - host::DAY;
+    let desk_of = |reset: i64, spans: &[(i64, i64, usize, u32)]| {
+        let desk = Desk::new();
+        desk.knows(mine, 1, "dana");
+        for (from, to, n, top) in spans {
+            let span = (cutoff + from * MINUTE, cutoff + to * MINUTE);
+            let its = climbing(mine, *n, span, &core(*top, cutoff + reset), |_, _| {});
+            desk.keep_aged(29, &its);
+        }
+        desk
+    };
+    let cutoff_then = cutoff - 29 * host::DAY;
+    let asks = |from: i64, to: i64| format!("{}..{}", cutoff_then + from, cutoff_then + to);
+
+    // The range begins after the cutoff, and the window it overlaps half an hour before it.
+    let desk = desk_of(30 * MINUTE, &[(-20, -5, 4, 394), (5, 25, 6, 400)]);
+    let report = desk.report(&["--window", &asks(10 * MINUTE, 3 * HOUR)]);
+    assert_eq!(
+        figures(account(window(&report), "dana")),
+        exact(400, 6, 394),
+        "the calls kept alone"
+    );
+    assert!(warns(&report), "{report}");
+
+    // Read from before the cutoff, for its neighbours' sake, with all it answers after it.
+    let desk = desk_of(2 * HOUR, &[(65, 115, 6, 400)]);
+    let report = desk.report(&["--window", &asks(70 * MINUTE, 3 * HOUR)]);
+    assert_eq!(
+        figures(account(window(&report), "dana")),
+        exact(400, 6, 394)
+    );
+    assert!(!warns(&report), "{report}");
+    assert_eq!(report["statements"], json!([]));
+}
+
+/// What a store of `records`, the oldest hours of it three days old, comes to where one thing
+/// is done to it at a time: what each question reports, and the records it is left with.
+#[cfg(target_os = "linux")]
+struct Sequential {
+    asked: [String; 2],
+    reports: Vec<Value>,
+    records: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+/// The records every overlap below is arranged over: three hours, three days old.
+#[cfg(target_os = "linux")]
+fn three_old_hours() -> Vec<Record> {
+    [2, 3, 4]
+        .iter()
+        .flat_map(|hours| an_hour_of(pat("mine"), 6, *hours, 60))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn record_files(desk: &Desk) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let files = files(&desk.store().join("records"));
+    let named = contents(&files).into_iter();
+    named
+        .map(|(name, holds)| (name.display().to_string(), holds.to_vec()))
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+impl Sequential {
+    /// A desk holding `records` three days on, and what it comes to with nothing beside it,
+    /// `late` having been written to it first.
+    fn of(records: &[Record], late: &[Record]) -> (Desk, Self) {
+        let laid_out = || {
+            let desk = Desk::new();
+            desk.keep_aged(3, records);
+            desk
+        };
+        let alone = laid_out();
+        alone.keep(late);
+        let middle = records[records.len() / 2].at.unix_timestamp() - 3 * host::DAY;
+        let reset = (middle.div_euclid(HOUR) + 1) * HOUR;
+        let asked = ["--window".to_owned(), reset.to_string()];
+        let mut this = Self {
+            asked,
+            reports: Vec::new(),
+            records: std::collections::BTreeMap::new(),
+        };
+        alone.compacts();
+        this.reports.push(alone.report(&this.args()));
+        this.records = record_files(&alone);
+        (laid_out(), this)
+    }
+
+    fn args(&self) -> [&str; 2] {
+        [&self.asked[0], &self.asked[1]]
+    }
+
+    /// Holds what `desk` reports and reads back to every record once.
+    fn is_what(&self, desk: &Desk, records: &[Record]) {
+        assert_eq!(routes(desk), routes_of(records), "each record once");
+        assert_eq!(
+            desk.report(&self.args()),
+            self.reports[0],
+            "every total as one thing after another gives it"
+        );
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_held_as_it_replaces_an_hour_loses_no_record_written_to_it_meanwhile() {
+    let mine = pat("mine");
+    let records = three_old_hours();
+    // One more of the hour the compaction is at, as a call answered days late is recorded.
+    let mut late = call(
+        mine,
+        records[8].at - time::Duration::days(3) + time::Duration::seconds(1),
+    );
+    late.route = "/made/late".to_owned();
+    let (desk, alone) = Sequential::of(&records, std::slice::from_ref(&late));
+    let (_, hour) = hour_of(late.at.unix_timestamp());
+
+    let mut compaction = desk.compaction();
+    let held = Held::at(&mut compaction, "rename", &format!("/{hour}.jsonl.gz"));
+    let mut compaction = compaction.spawn().expect("the binary runs");
+    held.reached();
+    desk.keep(std::slice::from_ref(&late));
+    let all: Vec<Record> = records.iter().cloned().chain([late]).collect();
+    alone.is_what(&desk, &all);
+    assert!(
+        compaction.try_wait().expect("its state").is_none(),
+        "held yet"
+    );
+    held.let_go();
+    assert!(compaction.wait().expect("it ends").success());
+    alone.is_what(&desk, &all);
+    desk.compacts();
+    alone.is_what(&desk, &all);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_ended_part_way_leaves_a_store_that_reads_right_and_the_next_finishes_it() {
+    let records = three_old_hours();
+    let (_, hour) = hour_of(records[8].at.unix_timestamp());
+    for (call, at, leaves) in [
+        (
+            "rename",
+            format!("/{hour}.jsonl.gz"),
+            format!(".{hour}.jsonl.gz.tmp"),
+        ),
+        (
+            "unlink",
+            format!("/{hour}.jsonl"),
+            format!("{hour}.jsonl.gz"),
+        ),
+    ] {
+        let (desk, alone) = Sequential::of(&records, &[]);
+        let mut compaction = desk.compaction();
+        let held = Held::at(&mut compaction, call, &at);
+        let mut compaction = compaction.spawn().expect("the binary runs");
+        held.reached();
+        compaction.kill().expect("it is ended");
+        compaction.wait().expect("it ends");
+        let there = record_files(&desk);
+        let has = |name: &str| there.keys().any(|path| path.ends_with(&format!("/{name}")));
+        assert!(has(&leaves) && has(&format!("{hour}.jsonl")), "{there:?}");
+        assert!(!desk.store().join("compaction.json").exists());
+
+        alone.is_what(&desk, &records);
+        desk.compacts();
+        assert_eq!(
+            record_files(&desk),
+            alone.records,
+            "as one compaction left it"
+        );
+        alone.is_what(&desk, &records);
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_refused_part_way_through_an_hour_says_so_and_the_next_finishes_it() {
+    let records = three_old_hours();
+    let (day, hour) = hour_of(records[8].at.unix_timestamp() - 3 * host::DAY);
+    let (plain, compressed) = (
+        format!("{day}/{hour}.jsonl"),
+        format!("{day}/{hour}.jsonl.gz"),
+    );
+    let refuses = |desk: &Desk, refused: &std::process::Output, refusal: &str| {
+        assert_eq!(refused.status.code(), Some(2));
+        let said = String::from_utf8_lossy(&refused.stderr);
+        let file = desk.store().join("records").join(&plain);
+        let named = format!("cannot {refusal} {}", file.display());
+        assert!(said.contains(&named), "{named}: {said}");
+        assert!(!desk.store().join("compaction.json").exists());
+    };
+    let finishes = |desk: &Desk, alone: &Sequential| {
+        alone.is_what(desk, &records);
+        let there = record_files(desk);
+        let is_left =
+            |name: &&String| name.ends_with(".jsonl") && !there.contains_key(&format!("{name}.gz"));
+        let left = there.keys().filter(is_left).count();
+        assert_eq!(
+            desk.compacts(),
+            format!("hours compressed: {left}; days deleted: 0; CI artifacts deleted: 0\n")
+        );
+        assert_eq!(
+            record_files(desk),
+            alone.records,
+            "as one compaction left it"
+        );
+        alone.is_what(desk, &records);
+    };
+
+    // The lines are packed, and cannot be put where they go: a directory is there.
+    let (desk, alone) = Sequential::of(&records, &[]);
+    let before = record_files(&desk);
+    let taken = desk.store().join("records").join(&compressed);
+    std::fs::create_dir(&taken).expect("something in its place");
+    let refused = desk.compaction().output().expect("the binary runs");
+    std::fs::remove_dir(&taken).expect("its place free again");
+    refuses(&desk, &refused, "compress");
+    let there = record_files(&desk);
+    assert_eq!(there.len(), before.len(), "nothing half made: {there:?}");
+    assert_eq!(there[&plain], before[&plain], "its records are whole");
+    let others = there.keys().filter(|name| name.ends_with(".gz"));
+    assert_eq!(others.count(), 2, "and the rest is done");
+    finishes(&desk, &alone);
+
+    // They are there, and the plain file they replace may no longer be deleted.
+    let (desk, alone) = Sequential::of(&records, &[]);
+    let mut compaction = desk.compaction();
+    compaction.stderr(std::process::Stdio::piped());
+    let held = Held::at(&mut compaction, "unlink", &format!("/{hour}.jsonl"));
+    let compaction = compaction.spawn().expect("the binary runs");
+    held.reached();
+    let directory = desk.store().join("records").join(&day);
+    permit(&directory, 0o555);
+    held.let_go();
+    let refused = compaction.wait_with_output().expect("it ends");
+    permit(&directory, 0o755);
+    refuses(&desk, &refused, "delete");
+    let there = record_files(&desk);
+    assert_eq!(there[&plain], before[&plain], "its records are whole");
+    assert_eq!(gunzip(&there[&compressed]), before[&plain], "in both");
+    finishes(&desk, &alone);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_started_by_hand_and_by_a_recording_process_compresses_each_hour_once() {
+    for hand_first in [false, true] {
+        let (desk, hour) = a_recording_desk();
+        let name = hour.file_name().expect("a name").to_string_lossy();
+        let at = format!("/{name}.gz");
+        let recorded = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+        let (mut first, mut second) = if hand_first {
+            (desk.compaction(), recorded)
+        } else {
+            (recorded, desk.compaction())
+        };
+        let held = Held::at(&mut first, "rename", &at);
+        // The second goes past the same point, and is written down there too.
+        for (name, value) in first.get_envs() {
+            if let Some(value) = value {
+                second.env(name, value);
+            }
+        }
+        let mut first = first.spawn().expect("the binary runs");
+        let compacting = held.reached();
+        assert_eq!(compacting == first.id(), hand_first);
+        if !hand_first {
+            let of = |pid: u32| {
+                let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("a process");
+                let (_, after_name) = stat.rsplit_once(") ").expect("its name");
+                after_name.split(' ').nth(2).expect("its group").to_owned()
+            };
+            let group = of(compacting);
+            assert_eq!(
+                group,
+                compacting.to_string(),
+                "what ends its starter's group spares it"
+            );
+        }
+        let second = second.output().expect("the binary runs");
+        assert!(second.status.success(), "{second:?}");
+        if hand_first {
+            // Whoever recorded has started one, and it finds the other at work.
+            until("the one started beside it ends", || {
+                working_in(&desk.store()).is_empty()
+            });
+        } else {
+            until("whoever recorded ends, the one it started held yet", || {
+                first.try_wait().expect("its state").is_some()
+            });
+            assert_eq!(
+                String::from_utf8_lossy(&second.stdout),
+                "another compaction of this store is running; nothing done\n"
+            );
+            // Another request meanwhile starts no second one.
+            records_a_request(&desk);
+            assert_eq!(working_in(&desk.store()), [compacting]);
+        }
+        assert!(hour.exists(), "held yet");
+        held.let_go();
+        assert!(first.wait().expect("it ends").success());
+        until("the store is compacted", || {
+            desk.state()["compacted_at"].is_string() && working_in(&desk.store()).is_empty()
+        });
+        assert!(!hour.exists());
+        let compressed = held.renames_begun(".jsonl.gz");
+        assert_eq!(compressed.len(), 1, "{compressed:?}");
+        let made = routes(&desk);
+        let old = made.iter().filter(|route| route.starts_with("/made/"));
+        assert_eq!(old.count(), 4, "{made:?}");
+        assert_eq!(made.len(), if hand_first { 5 } else { 6 });
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_held_between_an_hour_s_two_files_is_read_past_by_a_report() {
+    let records = three_old_hours();
+    let (_, hour) = hour_of(records[8].at.unix_timestamp());
+    let (desk, alone) = Sequential::of(&records, &[]);
+    let mut compaction = desk.compaction();
+    let held = Held::at(&mut compaction, "unlink", &format!("/{hour}.jsonl"));
+    let mut compaction = compaction.spawn().expect("the binary runs");
+    held.reached();
+    let there = record_files(&desk);
+    for name in [format!("/{hour}.jsonl"), format!("/{hour}.jsonl.gz")] {
+        assert!(there.keys().any(|path| path.ends_with(&name)), "{there:?}");
+    }
+    alone.is_what(&desk, &records);
+    assert!(
+        compaction.try_wait().expect("its state").is_none(),
+        "held yet"
+    );
+    held.let_go();
+    assert!(compaction.wait().expect("it ends").success());
+    alone.is_what(&desk, &records);
+    assert_eq!(record_files(&desk), alone.records);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_waits_for_a_report_filling_or_reading_the_ci_cache_and_so_does_a_second_one() {
+    let (mine, theirs) = (pat("mine"), pat("theirs"));
+    let reset = now() - 6 * HOUR;
+    let span = (reset - 3000, reset - 60);
+    let window_arg = reset.to_string();
+    let asked = [
+        "usage",
+        "report",
+        "--json",
+        "--window",
+        &window_arg,
+        "--ci",
+        "acme/alpha",
+    ];
+    let expected = exact(500, 15, 485);
+
+    let desk = Desk::new();
+    desk.keep(&climbing(mine, 10, span, &core(500, reset), |_, _| {}));
+    desk.knows(mine, 1, "dana");
+    desk.knows(theirs, 1, "dana");
+    // An earlier job's artifact, kept for another window and let go since.
+    let earlier = reset - 10 * HOUR;
+    let jobs = [a_job_s(theirs, 7, reset), a_job_s(theirs, 6, earlier)];
+    desk.lists("acme/alpha", &[jobs.to_vec()]);
+    desk.json(&["--window", &earlier.to_string(), "--ci", "acme/alpha"]);
+    desk.lets_go_of(6);
+    desk.served();
+
+    let start = |mut command: std::process::Command| {
+        command
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("the binary runs")
+    };
+    let mut first = desk.running(&asked);
+    let held = Held::at(&mut first, "rename", "/7");
+    let first = start(first);
+    held.reached();
+    assert!(!desk.kept(7).exists(), "it is filling the cache yet");
+    let second = start(desk.running(&asked));
+    waits_for_a_lock(second.id());
+    let compaction = start(desk.compaction());
+    waits_for_a_lock(compaction.id());
+    assert!(desk.kept(6).exists());
+    held.let_go();
+
+    let mut downloads = 0;
+    for report in [first, second] {
+        let ended = report.wait_with_output().expect("it ends");
+        assert!(ended.status.success(), "{ended:?}");
+        let report: Value = serde_json::from_slice(&ended.stdout).expect("a report");
+        assert_eq!(figures(account(window(&report), "dana")), expected);
+        let jobs = rows(&account(window(&report), "dana")["answered"], "ci");
+        assert_eq!(jobs.iter().map(|(_, calls)| calls).sum::<u64>(), 15);
+        assert_eq!(report["sources"]["unreadable"], 0);
+        downloads += report["sources"]["requests"]["downloads"]
+            .as_u64()
+            .expect("a count");
+    }
+    assert_eq!(downloads, 1);
+    assert_eq!(desk.served(), [zip_of("acme/alpha", 7)]);
+    let said = compaction.wait_with_output().expect("it ends");
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
+    assert!(said.ends_with("CI artifacts deleted: 1\n"), "{said}");
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    let mut there: Vec<String> = std::fs::read_dir(&cache)
+        .expect("the cache")
+        .map(|entry| entry.expect("an entry").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .collect();
+    there.sort();
+    assert_eq!(there, ["7", "listing.json", "listing.lock"]);
+    let listing = read_json(&cache.join("listing.json"));
+    assert_eq!(list(&listing["artifacts"]).len(), 2);
+    of_the_documented_version(&listing, "listing");
+
+    // Let go as a report is about to read what it kept, whose listing it still stands in.
+    desk.lets_go_of(7);
+    let hour = tree(&desk.kept(7).join("records")).pop().expect("an hour");
+    let mut reading = desk.running(&asked);
+    let held = Held::at(&mut reading, "open", &hour.display().to_string());
+    let reading = start(reading);
+    held.reached();
+    let compaction = start(desk.compaction());
+    waits_for_a_lock(compaction.id());
+    assert!(hour.exists());
+    held.let_go();
+    let read = reading.wait_with_output().expect("it ends");
+    let report: Value = serde_json::from_slice(&read.stdout).expect("a report");
+    assert_eq!(figures(account(window(&report), "dana")), expected);
+    assert!(compaction
+        .wait_with_output()
+        .expect("it ends")
+        .status
+        .success());
+    assert!(!desk.kept(7).exists());
+}
+
+#[test]
+fn compaction_leaves_alone_what_a_link_in_the_store_leads_to() {
+    let mine = pat("mine");
+    let elsewhere = Desk::new();
+    let reset = now() - 2 * HOUR;
+    elsewhere.keep_aged(3, &an_hour_of(mine, 2, 1, 40));
+    elsewhere.lists("acme/alpha", &[vec![a_job_s(mine, 7, reset)]]);
+    elsewhere.json(&["--window", &reset.to_string(), "--ci", "acme/alpha"]);
+    elsewhere.lets_go_of(7);
+    let before = files(elsewhere.path());
+
+    let there = elsewhere.store();
+    let hour = tree(&there.join("records")).remove(0);
+    let hour = hour.strip_prefix(&there).expect("an hour of it").to_owned();
+    let day = hour.parent().expect("its day").to_owned();
+    let nothing = "hours compressed: 0; days deleted: 0; CI artifacts deleted: 0\n";
+    for links in [
+        vec![("records", "records"), ("ci-cache", "ci-cache")],
+        vec![
+            (day.to_str().expect("a day"), day.to_str().expect("a day")),
+            ("ci-cache/linked", "ci-cache/acme"),
+            ("ci-cache/acme/linked", "ci-cache/acme/alpha"),
+            ("ci-cache/acme/beta/7", "ci-cache/acme/alpha/7"),
+            ("ci-cache/acme/beta/.unpacking-x", "ci-cache/acme/alpha/7"),
+        ],
+        vec![(
+            hour.to_str().expect("an hour"),
+            hour.to_str().expect("an hour"),
+        )],
+    ] {
+        let here = Desk::new();
+        for (link, to) in links {
+            let link = here.store().join(link);
+            std::fs::create_dir_all(link.parent().expect("its place")).expect("a directory");
+            std::os::unix::fs::symlink(there.join(to), link).expect("a link");
+        }
+        assert_eq!(here.compacts(), nothing);
+        assert_eq!(files(elsewhere.path()), before);
+    }
+
+    // A lock that is a link is refused by whoever would take it, and creates and writes nothing.
+    let file = elsewhere.path().join("somebody-s-file");
+    std::fs::write(&file, "theirs").expect("a file");
+    let missing = elsewhere.path().join("nothing-there");
+    let before = files(elsewhere.path());
+    for to in [&file, &missing] {
+        for lock in [
+            "compaction.lock",
+            "compaction.json.lock",
+            "ci-cache/acme/alpha/listing.lock",
+        ] {
+            let (desk, hour) = a_recording_desk();
+            desk.lists("acme/alpha", &[vec![a_job_s(mine, 7, reset)]]);
+            let asked = ["--window", &reset.to_string(), "--ci", "acme/alpha"];
+            desk.set(onevcs_usage::DISABLE_ENV, "1");
+            desk.json(&asked);
+            desk.unset(onevcs_usage::DISABLE_ENV);
+            desk.lets_go_of(7);
+            let link = desk.store().join(lock);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(to, &link).expect("a link");
+            if lock == "compaction.json.lock" {
+                records_a_request(&desk);
+                assert!(!desk.store().join("compaction.json").exists());
+                assert!(hour.exists(), "none is started");
+            }
+            let refused = desk.compaction().output().expect("the binary runs");
+            assert_eq!(refused.status.code(), Some(2), "{lock}");
+            let named = format!("cannot open the lock at {}: it is a link", link.display());
+            let said = String::from_utf8_lossy(&refused.stderr);
+            assert!(said.contains(&named), "{said}");
+            if lock.starts_with("ci-cache") {
+                desk.set(onevcs_usage::DISABLE_ENV, "1");
+                let refreshed: Vec<&str> = asked.iter().copied().chain(["--refresh"]).collect();
+                let report = desk.json(&refreshed);
+                let not_listed = report["sources"]["ci"]["not_listed"].to_string();
+                assert!(not_listed.contains(&named), "{report}");
+            }
+            assert_eq!(files(elsewhere.path()), before, "{lock}");
+        }
+    }
+
+    // An hour of its own is compressed beside links by the names it is to take.
+    let desk = Desk::new();
+    desk.keep_aged(3, &an_hour_of(mine, 4, 1, 40));
+    let own = tree(&desk.store().join("records")).remove(0);
+    let named = own.file_name().expect("a name").to_string_lossy();
+    for name in [format!(".{named}.gz.tmp"), format!("{named}.gz")] {
+        std::os::unix::fs::symlink(there.join(&hour), own.with_file_name(name)).expect("a link");
+    }
+    let one = "hours compressed: 1; days deleted: 0; CI artifacts deleted: 0\n";
+    assert_eq!(desk.compacts(), one);
+    assert_eq!(files(elsewhere.path()), before);
+    assert_eq!(desk.records().len(), 4);
+}
+
+#[test]
+fn compaction_names_each_thing_it_may_not_touch_and_is_whole_once_it_may() {
+    clear_of_the_hour_s_end();
+    let mine = pat("mine");
+    let reset = now() - 2 * HOUR;
+    let day = |days: i64| format!("records/{}", hour_of(now() - HOUR - days * host::DAY).0);
+    let hour = hour_of(now() - HOUR).1;
+    let first = format!("{}/{hour}.jsonl", day(3));
+    // What is shut, the refusal, and whether the hour after and the other repository's
+    // artifact were still seen to.
+    for (shut, mode, refusal, goes_on) in [
+        ("compaction.lock".to_owned(), 0, "open the lock at", false),
+        (
+            "compaction.json.lock".to_owned(),
+            0,
+            "open the lock at",
+            true,
+        ),
+        (String::new(), 0o555, "write", true),
+        (day(40), 0o555, "delete", true),
+        (first.clone(), 0, "read", true),
+        (day(3), 0, "read", true),
+        ("records".to_owned(), 0, "list", false),
+        ("ci-cache/acme/alpha".to_owned(), 0, "list", true),
+        (
+            "ci-cache/acme/alpha/listing.lock".to_owned(),
+            0,
+            "open the lock at",
+            true,
+        ),
+    ] {
+        let desk = Desk::new();
+        // Run once while there is nothing to do, so that its lock is there to be shut.
+        desk.keep(&[call(mine, at(now() - HOUR))]);
+        desk.compacts();
+        desk.was_compacted(now() - 25 * HOUR);
+        let state = desk.state();
+        for days in [40, 3, 5] {
+            desk.keep_aged(days, &an_hour_of(mine, 2, 1, 40));
+        }
+        for repository in ["acme/alpha", "acme/beta"] {
+            desk.lists(repository, &[vec![a_job_s(mine, 7, reset)]]);
+        }
+        desk.json(&[
+            "--window",
+            &reset.to_string(),
+            "--ci",
+            "acme/alpha,acme/beta",
+        ]);
+        for repository in ["acme/alpha", "acme/beta"] {
+            desk.lets_go_of_its(repository, 7);
+        }
+
+        let path = desk.store().join(&shut);
+        let open = if path.is_dir() { 0o755 } else { 0o644 };
+        permit(&path, mode);
+        let refused = desk.compaction().output().expect("the binary runs");
+        permit(&path, open);
+        assert_eq!(refused.status.code(), Some(2), "{shut:?}");
+        assert_eq!(refused.stdout, b"", "{shut:?}");
+        let said = String::from_utf8_lossy(&refused.stderr);
+        let named = format!("cannot {refusal} {}", path.display());
+        assert!(said.contains(&named), "{named}: {said}");
+        assert_eq!(desk.state(), state, "{shut:?} is not taken for a whole one");
+        let store = desk.store();
+        let other_hour = store.join(format!("{}/{hour}.jsonl", day(5)));
+        assert_eq!(!other_hour.exists(), goes_on, "{shut:?}");
+        if shut != "compaction.lock" {
+            assert!(!store.join("ci-cache/acme/beta/7").exists(), "{shut:?}");
+        }
+        assert_eq!(
+            store.join(&first).exists(),
+            !goes_on || shut.starts_with(&day(3)),
+            "{shut:?}"
+        );
+
+        desk.compacts();
+        assert!(!store.join(&first).exists() && !other_hour.exists());
+        assert!(!store.join(day(40)).exists());
+        assert!(!desk.kept(7).exists());
+        assert_eq!(desk.records().len(), 5, "{shut:?}: no record is lost");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
+    let (desk, hour) = a_recording_desk();
+    let reset = now() - 2 * HOUR;
+    desk.lists("acme/alpha", &[vec![a_job_s(pat("mine"), 7, reset)]]);
+    let window = reset.to_string();
+    let fetching = desk.running(&["usage", "report", "--window", &window, "--ci", "acme/alpha"]);
+    let recording = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+    let cache = desk.store().join("ci-cache/acme/alpha");
+    let listing = desk.running(&["usage", "report", "--window", &window, "--ci", "acme/alpha"]);
+    // Somebody's own, hidden as a file half written is, or holding what an artifact does.
+    for own in [".keep", ".kept/artifact.json", "notes/artifact.json"] {
+        let own = cache.join(own);
+        std::fs::create_dir_all(own.parent().expect("its place")).expect("a directory");
+        let says = json!({"schema_version": 1, "expires_at": stamp(now() - HOUR)});
+        std::fs::write(own, says.to_string()).expect("a file of somebody's");
+    }
+    for (mut command, at, directory) in [
+        (listing, "/listing.json", &cache),
+        (fetching, "/7", &cache),
+        (recording, "/compaction.json", &desk.store()),
+    ] {
+        let unnamed = || -> Vec<String> {
+            let entries = std::fs::read_dir(directory).expect("a directory");
+            entries
+                .map(|entry| entry.expect("an entry").file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .filter(|name| {
+                    name.starts_with('.') && ![".keep", ".kept"].contains(&name.as_str())
+                })
+                .collect()
+        };
+        // A report records what it asks too, and would have a compaction started of its own.
+        if directory == &cache {
+            desk.was_compacted(now());
+            command.env(onevcs_usage::DISABLE_ENV, "1");
+        } else {
+            desk.was_compacted(now() - 25 * HOUR);
+        }
+        let held = Held::at(&mut command, "rename", at);
+        let mut ended = command.spawn().expect("the binary runs");
+        held.reached();
+        ended.kill().expect("it is ended");
+        ended.wait().expect("it ends");
+        let left = unnamed();
+        assert_eq!(left.len(), 1, "what it had not named yet");
+        // Its lock is there by the second, and what is beside that cannot be deleted.
+        if directory != &cache {
+            let state = desk.state();
+            permit(directory, 0o555);
+            let refused = desk.compaction().output().expect("the binary runs");
+            permit(directory, 0o755);
+            assert_eq!(refused.status.code(), Some(2));
+            let said = String::from_utf8_lossy(&refused.stderr);
+            let named = format!("cannot delete {}", directory.join(&left[0]).display());
+            assert!(said.contains(&named), "{said}");
+            assert_eq!(desk.state(), state);
+        }
+        desk.compacts();
+        assert_eq!(unnamed(), [""; 0]);
+    }
+    for own in [".keep", ".kept/artifact.json", "notes/artifact.json"] {
+        assert!(cache.join(own).exists(), "{own} is nobody's leftover");
+    }
+    assert!(!hour.exists());
+    assert_eq!(routes(&desk).len(), 5);
 }

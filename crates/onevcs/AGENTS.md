@@ -1893,6 +1893,31 @@ Six things are easy to undo.
   that is handed only a commit (`base_merge`). A new one of either says its own, or its calls
   are recorded under nothing; `tests/e2e/request_labels.rs` holds each to its records.
 
+## The usage store is compacted by whoever records next
+
+`src/usage/compact.rs` is `onevcs usage compact`; the amendment in `docs/contract.md` is its
+retention and its file. Five things are easy to undo.
+
+- **Recorders and readers take no lock, so the order of the steps is what is safe**: the
+  compressed hour appears in one rename, and only then does the plain one go. `read()` prefers
+  the compressed one, and `record()` left the file alone an hour earlier.
+- **A started compaction is stamped before it is spawned.** A store that cannot be written, or
+  a compaction that fails each time, would otherwise start one at every request. The stamp is
+  read and written under `compaction.json.lock`, only ever tried for by a recorder, so that of two
+  that find one due at once one starts it.
+- **It is started in the store's directory, in a process group of its own.** In its caller's it
+  would hold a worktree a session is about to close, and end with its caller's group.
+- **Only a program named `onevcs` starts one.** A program linking this library would be run with
+  a command it does not have.
+- **Nothing is summarised.** The report answers from raw records, and what is past retention is
+  answered as gone even before it is deleted (`select::Store` in `crates/onevcs-usage-report`).
+
+Its journeys are the `compaction_` ones of `tests/e2e/usage_store.rs`, a tier of their own. The
+Linux ones stop the real binary at one system call with a preloaded library
+(`usage_store/held.rs`), so an overlap is arranged and never timed. And
+`says_the_same_once_compacted` holds a report case to its answer over compressed hours: a new
+past-window case calls `reported`, which asks both.
+
 ## Everything durable lives under one state root
 
 `ONEVCS_HOME` (otherwise `~/.onevcs`) holds the registry document, the advisory
