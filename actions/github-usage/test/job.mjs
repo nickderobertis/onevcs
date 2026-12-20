@@ -26,13 +26,16 @@ const OTHERS = /^(GITHUB_|RUNNER_|ACTIONS_|INPUT_|STATE_|ONEVCS_|GH_|CLAUDE_|COD
 
 /** What GitHub's own expression evaluator makes of `source` in a job that ended as `status`. */
 function evaluated(source, contexts, status = "success") {
-  const states = { always: true, failure: status === "failure", success: status === "success" };
+  const states = { always: true, cancelled: status === "cancelled", failure: status === "failure", success: status === "success" };
   const functions = Object.keys(states).map((name) => ({ name, minArgs: 0, maxArgs: 0 }));
   const body = source.replace(/^\$\{\{|\}\}$/g, "");
   const tree = new Parser(new Lexer(body).lex().tokens, Object.keys(contexts), functions).parse();
   const called = functions.map((one) => [one.name, { ...one, call: () => new data.BooleanData(states[one.name]) }]);
   return new Evaluator(tree, JSON.parse(JSON.stringify(contexts), data.reviver), new Map(called)).evaluate();
 }
+
+/** Whether the runner runs the entry point of `condition` in a job that stands at `status`. */
+const runs = (condition, contexts, status) => evaluated(condition, contexts, status).value;
 
 /** This branch's onevcs, packed as the release packs and publishes it. */
 export function released() {
@@ -77,9 +80,11 @@ export class Job {
   /** Everything any entry point or step printed. */
   printed = "";
   /** The requests GitHub's API and gh were sent, by the phase that sent them. */
-  requests = { pre: [], steps: [], post: [], checks: [] };
+  requests = { pre: [], main: [], steps: [], post: [], checks: [] };
+  /** Where the action is, which the runner unpacks the whole repository around. */
+  action = ACTION;
 
-  static async begin(release, { contexts, job = "build", breaks = () => undefined, hasArtifacts = true, published = release, registry = (origin) => ({ NPM_CONFIG_REGISTRY: `${origin}/npm/` }), unwritable = false }) {
+  static async begin(release, { contexts, job = "build", breaks = () => undefined, hasArtifacts = true, published = release, registry = (origin) => ({ NPM_CONFIG_REGISTRY: `${origin}/npm/` }), unwritable = false, without = [] }) {
     const made = new Job();
     const root = mkdtempSync(join(tmpdir(), "usage-action-job-"));
     made.root = root;
@@ -135,6 +140,8 @@ export class Job {
       made.runtimeToken = ["{}", JSON.stringify(claims), "signed"].map((part) => Buffer.from(part).toString("base64url")).join(".");
       made.resultsUrl = `${origin}/`;
     }
+    // Any of them may be absent: a runner states what it has.
+    for (const name of without) delete made.#env[name];
     // A checkout like any job's, whose remote is GitHub's, ssh included.
     writeFileSync(join(root, "gitconfig"), '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = ssh://git@github.com/\n');
     execFileSync("git", ["init", "--quiet", join(root, "work")]);
@@ -148,21 +155,29 @@ export class Job {
       `INPUT_${name.toUpperCase()}`,
       evaluated(source, this.contexts).coerceString(),
     ]);
-    const { code, output } = await this.#run(phase, process.execPath, [join(ACTION, script)], {
+    const { code, output } = await this.#run(phase, process.execPath, [join(this.action, script)], {
       ...Object.fromEntries(defaults),
       ...Object.fromEntries(Object.entries(this.#state).map(([name, value]) => [`STATE_${name}`, value])),
-      ...(this.runtimeToken && { ACTIONS_RUNTIME_TOKEN: this.runtimeToken, ACTIONS_RESULTS_URL: this.resultsUrl }),
+      ...(this.runtimeToken && { ACTIONS_RUNTIME_TOKEN: this.runtimeToken }),
+      ...(this.resultsUrl && { ACTIONS_RESULTS_URL: this.resultsUrl }),
     });
     return { code, output, warnings: output.split("\n").filter((line) => line.startsWith("::warning::")) };
   }
 
-  pre() {
+  /** Runs `pre` where its own condition has the runner run it. */
+  async pre(status = "success") {
+    if (!runs(action.runs["pre-if"], this.contexts, status)) return undefined;
     return this.#enter("pre", action.runs.pre);
+  }
+
+  /** Runs `main`, which has no condition but the step's. */
+  main() {
+    return this.#enter("main", action.runs.main);
   }
 
   /** Runs `post` where its own condition has the runner run it. */
   async post(status) {
-    if (!evaluated(action.runs["post-if"], this.contexts, status).value) return undefined;
+    if (!runs(action.runs["post-if"], this.contexts, status)) return undefined;
     return this.#enter("post", action.runs.post);
   }
 
@@ -217,7 +232,7 @@ export class Job {
       if (at < 0) throw new Error(`the steps made ${own} requests, and gh was sent ${this.requests.steps}`);
       steps.splice(at, 1);
     }
-    return { pre: this.requests.pre, steps, post: this.requests.post };
+    return { pre: this.requests.pre, main: this.requests.main, steps, post: this.requests.post };
   }
 
   /** The store's files under `records/`, by the name an archive of the store gives each. */

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -17,9 +17,15 @@ const CALLS = 10;
 // Fixtures of the two types, of no account.
 const PERSONAL = { value: `github_pat_${"1".repeat(22)}_${"a".repeat(59)}`, type: "fine-grained-pat" };
 const INSTALLATION = { value: `ghs_${"b".repeat(36)}`, type: "installation" };
-const CHECK_RUN = { job: { check_run_id: 48211733052 }, strategy: { "job-index": 1, "job-total": 2 }, matrix: { os: "linux", shard: 2 } };
-const NO_CHECK_RUN = { ...CHECK_RUN, job: {} };
-const NO_MATRIX = { job: {}, strategy: { "job-index": 0, "job-total": 1 }, matrix: null };
+// The jobs and names the contract gives, which its own tests hold this copy of them to.
+const CONTRACT = JSON.parse(readFileSync(new URL("../../../crates/onevcs/tests/fixtures/usage-ci-job.json", import.meta.url), "utf8"));
+const documented = (wanted) => {
+  const { instance, ...contexts } = CONTRACT.instances.find(wanted);
+  return { contexts, instance };
+};
+const { contexts: CHECK_RUN, instance: BY_CHECK_RUN } = documented(({ job, matrix }) => job.check_run_id && matrix);
+const { contexts: NO_CHECK_RUN, instance: BY_PLACE } = documented(({ job, matrix }) => !job.check_run_id && matrix);
+const { contexts: NO_MATRIX } = documented(({ instance }) => instance === "");
 
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const credential = ({ value, type }) => ({ fingerprint: sha256(value).slice(0, 8), type });
@@ -43,6 +49,9 @@ async function whole(name, { calls = CALLS, status = "success", apart = 0, befor
   const job = await Job.begin(release, options);
   try {
     const pre = await job.pre();
+    assert.ok(pre, "the runner runs pre as the job begins");
+    const main = await job.main();
+    assert.deepEqual([main.code, main.output], [0, ""]);
     const added = job.added;
     const began = Date.now();
     if (calls > 0) {
@@ -103,12 +112,12 @@ async function holdsTheReport({ job, post }, records, [began, ended]) {
 }
 
 /** Holds the one uploaded artifact to the store's files, under the name the contract gives. */
-function holdsTheArtifact({ job, kept, records }, of) {
+function holdsTheArtifact({ job, kept, records }, instance) {
   const [artifact, ...others] = job.services.artifacts;
   assert.deepEqual(others, []);
   const seconds = records.map(({ at }) => Math.floor(Date.parse(at) / 1000));
   const span = [Math.min(...seconds), Math.max(...seconds)];
-  assert.equal(artifact.created.name, `github-usage-${span.join("-")}-77-2-${of}`);
+  assert.equal(artifact.created.name, artifactName(span, instance));
   assert.equal(artifact.authorization, `Bearer ${job.runtimeToken}`);
   assert.equal(artifact.created.workflow_run_backend_id, "workflow-run-backend");
   assert.equal(artifact.created.expires_at, undefined, "the repository's own retention holds");
@@ -118,6 +127,14 @@ function holdsTheArtifact({ job, kept, records }, of) {
   assert.ok(files.length > 0);
   assert.deepEqual(Object.fromEntries(files), kept);
   return span;
+}
+
+/** The contract's name for the artifact of `instance` of the job `build`. */
+function artifactName([first, last], instance) {
+  const values = { first, last, run_id: "77", run_attempt: "2", job: "build", instance };
+  return CONTRACT.artifact_name
+    .replace(/\[(.*)\]$/, instance ? "$1" : "")
+    .replace(/<(\w+)>/g, (_, name) => String(values[name]));
 }
 
 const second = () => Math.floor(Date.now() / 1000);
@@ -130,10 +147,10 @@ test("a job's calls are recorded, summarised and kept as its own artifact", asyn
     async check(ran) {
       const { job, pre, post, added, records } = ran;
       assert.deepEqual([...pre.warnings, ...post.warnings], []);
-      assert.deepEqual(added.env, { ONEVCS_USAGE_DIR: job.store, ONEVCS_USAGE_CI_INSTANCE: "c48211733052" });
+      assert.deepEqual(added.env, { ONEVCS_USAGE_DIR: job.store, ONEVCS_USAGE_CI_INSTANCE: BY_CHECK_RUN });
       assert.deepEqual(added.path, [join(job.temp, "github-usage-tools", "shim")]);
-      holdsBothSteps(records, "c48211733052");
-      const [first, last] = holdsTheArtifact(ran, "build-c48211733052");
+      holdsBothSteps(records, BY_CHECK_RUN);
+      const [first, last] = holdsTheArtifact(ran, BY_CHECK_RUN);
       assert.ok(first < last);
       assert.deepEqual(job.kept(), ran.kept, "the upload changes no record");
       await holdsTheReport(ran, records, [[began[0], first], [last, second()]]);
@@ -143,14 +160,13 @@ test("a job's calls are recorded, summarised and kept as its own artifact", asyn
 
 test("a job that failed keeps its records as one that succeeded does", async () => {
   const began = second();
-  const instance = `m1-${sha256(JSON.stringify(NO_CHECK_RUN.matrix)).slice(0, 8)}`;
   await whole("the job fails", {
     contexts: NO_CHECK_RUN,
     status: "failure",
     async check(ran) {
       assert.deepEqual([...ran.pre.warnings, ...ran.post.warnings], []);
-      holdsBothSteps(ran.records, instance);
-      const [first, last] = holdsTheArtifact(ran, `build-${instance}`);
+      holdsBothSteps(ran.records, BY_PLACE);
+      const [first, last] = holdsTheArtifact(ran, BY_PLACE);
       await holdsTheReport(ran, ran.records, [[began, first], [last, second()]]);
     },
   });
@@ -234,20 +250,26 @@ test("records that cannot be read are named and not uploaded", async () => {
   });
 });
 
-test("an artifact service that does not answer leaves the records where they are", async () => {
+/** An address of this machine that nothing answers at. */
+async function unanswered() {
   const closed = createServer();
   await new Promise((listening) => closed.listen(0, "127.0.0.1", listening));
   const { port } = closed.address();
   await new Promise((stopped) => closed.close(stopped));
+  return `http://127.0.0.1:${port}/`;
+}
+
+test("an artifact service that does not answer leaves the records where they are", async () => {
+  const nowhere = await unanswered();
   await whole("the artifact service is unreachable", {
     contexts: CHECK_RUN,
     beforePost(job) {
-      job.resultsUrl = `http://127.0.0.1:${port}/`;
+      job.resultsUrl = nowhere;
     },
     check({ job, post, kept, records }) {
       assert.equal(post.warnings.length, 1);
       names(post.warnings, "upload the job's records");
-      holdsBothSteps(records, "c48211733052");
+      holdsBothSteps(records, BY_CHECK_RUN);
       assert.deepEqual(job.kept(), kept);
     },
   });
@@ -263,13 +285,96 @@ async function partly(options, look) {
   }
 }
 
-/** Runs `entry`, which has to succeed with the one warning that names `operation`. */
-async function warns(entry, operation) {
+/** Runs `entry`, which has to succeed with the one warning that names `operation`, and `why`. */
+async function warns(entry, operation, why = "") {
   const { code, warnings } = await entry;
   assert.equal(code, 0);
   assert.equal(warnings.length, 1, `${warnings}`);
   names(warnings, operation);
+  assert.ok(warnings[0].includes(why), warnings[0]);
 }
+
+test("pre and post run whatever the job has come to", async () => {
+  for (const status of ["success", "failure", "cancelled"])
+    await partly({}, async (job) => {
+      assert.deepEqual((await job.pre(status))?.warnings, [], `pre, ${status}`);
+      assert.deepEqual((await job.post(status))?.warnings, [], `post, ${status}`);
+    });
+});
+
+for (const { instance, ...contexts } of CONTRACT.instances)
+  test(`the instance key of ${JSON.stringify(contexts)} is the contract's`, () =>
+    partly({ contexts }, async (job) => {
+      assert.deepEqual((await job.pre()).warnings, []);
+      assert.equal(job.added.env.ONEVCS_USAGE_CI_INSTANCE, instance);
+    }));
+
+// What each entry point cannot do without a variable, in the order it says so.
+for (const [name, before, after] of [
+  ["RUNNER_TEMP", ["name the job's store", "make the install's directory"], ["finish"]],
+  ["GITHUB_STATE", ["keep when the job began", "keep where onevcs is"], ["report the job's GitHub usage"]],
+  ["GITHUB_ENV", ["name the job's store", "tell which instance of the job this is"], []],
+  ["GITHUB_PATH", ["install the gh shim"], []],
+  ["GITHUB_STEP_SUMMARY", [], ["write the job's step summary"]],
+  ["GITHUB_RUN_ID", [], ["upload the job's records"]],
+  ["GITHUB_RUN_ATTEMPT", [], ["upload the job's records"]],
+  ["GITHUB_JOB", [], ["upload the job's records"]],
+])
+  test(`a runner that sets no ${name} is told what that cost and goes on`, () =>
+    partly({ without: [name] }, async (job) => {
+      const missing = (operations) => operations.map((operation) => `::warning::github-usage: could not ${operation}: ${name} is not set`);
+      const pre = await job.pre();
+      assert.deepEqual([pre.code, pre.warnings], [0, missing(before)]);
+      const day = join(job.store, "records", "2026-12-18");
+      mkdirSync(day, { recursive: true });
+      writeFileSync(join(day, "20.jsonl"), line("2026-12-18T20:00:00.100Z"));
+      const post = await job.post("success");
+      assert.equal(post.code, 0);
+      // Without the state there is no onevcs to report with, which is what it says.
+      if (name === "GITHUB_STATE") names(post.warnings, after[0]);
+      else assert.deepEqual(post.warnings, missing(after));
+      const uploads = !["finish", "upload the job's records"].includes(after[0]);
+      assert.equal(job.services.artifacts.length, Number(uploads));
+    }));
+
+for (const [what, manifest] of [
+  ["states no version", '[package]\nname = "onevcs"\n'],
+  ["is not there", undefined],
+])
+  test(`an action whose manifest ${what} installs nothing, and the job's own store is still named`, () =>
+    partly({}, async (job) => {
+      const repository = join(job.root, "repository");
+      job.action = join(repository, "actions/github-usage");
+      cpSync(new URL("../src", import.meta.url), join(job.action, "src"), { recursive: true });
+      mkdirSync(join(repository, "crates/onevcs"), { recursive: true });
+      if (manifest) writeFileSync(join(repository, "crates/onevcs/Cargo.toml"), manifest);
+      await warns(job.pre(), "download onevcs-cli", manifest ? "crates/onevcs/Cargo.toml states no version" : "ENOENT");
+      assert.deepEqual(job.added, { env: { ONEVCS_USAGE_DIR: job.store, ONEVCS_USAGE_CI_INSTANCE: BY_CHECK_RUN }, path: [] });
+      assert.deepEqual(job.services.asked.registry, []);
+      await warns(job.post("success"), "report the job's GitHub usage", "onevcs was not installed");
+    }));
+
+test("a registry that does not answer is named with why", async () => {
+  const nowhere = await unanswered();
+  await partly({ registry: () => ({ NPM_CONFIG_REGISTRY: nowhere }) }, async (job) => {
+    await warns(job.pre(), "download onevcs-cli", "ECONNREFUSED");
+    assert.equal(job.added.env.ONEVCS_USAGE_DIR, job.store);
+  });
+});
+
+for (const part of ["runtimeToken", "resultsUrl"])
+  test(`an artifact service with no ${part} is not one to upload to`, () =>
+    partly({}, async (job) => {
+      await job.pre();
+      await job.step({ named: "first", token: PERSONAL.value, shell: "bash", times: 1, at: Date.now() });
+      job[part] = undefined;
+      const { code, warnings } = await job.post("success");
+      assert.equal(code, 0);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /skipped the artifact upload: no Actions artifact service is reachable/);
+      assert.deepEqual(job.services.asked.artifacts, []);
+      assert.equal(job.records().length, 1);
+    }));
 
 for (const [what, path, broken] of [
   ["metadata that is not JSON", /onevcs-cli/, { content: "<html>" }],
@@ -352,7 +457,7 @@ test("a summary that cannot be written costs the job no record, compressed or da
     await warns(job.post("success"), "write the job's step summary");
     const [{ created, archive }] = job.services.artifacts;
     const [first, last] = ["2026-12-18T19:00:07Z", "2026-12-18T20:00:00Z"].map((at) => Date.parse(at) / 1000);
-    assert.equal(created.name, `github-usage-${first}-${last}-77-2-build-c48211733052`);
+    assert.equal(created.name, artifactName([first, last], BY_CHECK_RUN));
     assert.deepEqual({ ...unzipped(archive) }, kept);
   }));
 
@@ -390,7 +495,7 @@ test("a job with no matrix names its artifact without an instance", () =>
     assert.deepEqual((await job.post("success")).warnings, []);
     const records = job.records();
     assert.deepEqual(records.map(({ ci }) => ci.instance), [""]);
-    holdsTheArtifact({ job, kept, records }, "build");
+    holdsTheArtifact({ job, kept, records }, "");
   }));
 
 for (const [what, registry, host] of [
@@ -435,11 +540,15 @@ test("a runner directory of two lines sets no variable of its own", () =>
     assert.doesNotMatch(told, /OTHER/);
   }));
 
-test("an error nothing waits for is a warning and an exit of 0", () => {
-  const runner = new URL("../src/runner.mjs", import.meta.url).href;
-  const entry = `import { enter } from ${JSON.stringify(runner)};
-    await enter(() => { Promise.reject(new Error("a stray 100%\\nof it")); return new Promise(() => setTimeout(() => {}, 60_000)); });`;
-  const ended = spawnSync(process.execPath, ["--input-type=module", "--eval", entry], { encoding: "utf8", timeout: 30_000 });
-  assert.equal(ended.stdout, "::warning::github-usage: could not finish: a stray 100%25%0Aof it\n");
-  assert.equal(ended.status, 0);
-});
+for (const [what, stray] of [
+  ["a rejection", (error) => `Promise.reject(${error})`],
+  ["an error", (error) => `setImmediate(() => { throw ${error}; })`],
+])
+  test(`${what} nothing waits for is a warning and an exit of 0`, () => {
+    const runner = new URL("../src/runner.mjs", import.meta.url).href;
+    const entry = `import { enter } from ${JSON.stringify(runner)};
+      await enter(() => { ${stray('new Error("a stray 100%\\nof it")')}; return new Promise(() => setTimeout(() => {}, 60_000)); });`;
+    const ended = spawnSync(process.execPath, ["--input-type=module", "--eval", entry], { encoding: "utf8", timeout: 30_000 });
+    assert.equal(ended.stdout, "::warning::github-usage: could not finish: a stray 100%25%0Aof it\n");
+    assert.equal(ended.status, 0);
+  });

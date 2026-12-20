@@ -43,7 +43,9 @@
       "{workspaceRoot}/crates/onevcs/src/gh.rs",
       "{workspaceRoot}/crates/onevcs/release/npm-build.mjs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
-      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt"
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/rest-query.txt",
+      // What the contract says of a job's names, held to it by the contract's own tests.
+      "{workspaceRoot}/crates/onevcs/tests/fixtures/usage-ci-job.json"
     ]
   },
   "targets": {

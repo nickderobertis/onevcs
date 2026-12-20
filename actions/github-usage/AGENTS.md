@@ -18,3 +18,6 @@ Its surface is the amendment in `docs/contract.md`. These are easy to undo:
   everything outside `crates/onevcs/`: it ships with the next `onevcs` release.
 - **The job's identity comes through `inputs` whose defaults the runner evaluates.** An
   adopting workflow sets none of them.
+- **The contract states the instance key and the artifact's name**, and the journeys read both
+  from `crates/onevcs/tests/fixtures/usage-ci-job.json`, which the contract suite holds to it.
+  Change the contract first, then that copy.
