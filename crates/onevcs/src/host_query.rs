@@ -1213,14 +1213,15 @@ pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<Named
         return Err(failed("the artifact name must not be empty"));
     }
     bounded(request.max_pages)?;
-    if let Some(revision) = &request.if_changed_from {
-        if !gh::sendable_etag(revision) {
-            return Err(failed(format!(
+    let condition = match &request.if_changed_from {
+        Some(revision) => Some(Etag::parse(revision).ok_or_else(|| {
+            failed(format!(
                 "{revision:?} is not a revision an answer gives: expected the `revision` of \
                  an earlier answer to the same question"
-            )));
-        }
-    }
+            ))
+        })?),
+        None => None,
+    };
     Reader::answer(&request.repo, |reader| {
         let first = format!(
             "repos/{}/actions/artifacts?name={}&per_page={PER_PAGE}",
@@ -1243,17 +1244,17 @@ pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<Named
             charged: reader.charged,
             cost: reader.cost(),
         };
-        let page = match reader.send(&first, &what, request.if_changed_from.as_deref())? {
+        let page = match reader.send(&first, &what, condition.as_ref())? {
             // The revision the caller handed back is the answer's: GitHub's 304 names the
             // same `ETag` in another spelling (its strong form of a weak one), and a caller
             // comparing revisions must see no change where there was none.
             Answered::NotModified => {
-                let revision = request.if_changed_from.clone();
+                let revision = condition.map(Etag::into_string);
                 return Ok(answer(reader, Vec::new(), true, revision, true));
             }
             Answered::Page(page) => page,
         };
-        let revision = page.revision.clone();
+        let revision = page.revision.clone().map(Etag::into_string);
         let after = request.after.map(PositiveId::get);
         let mut artifacts = Vec::new();
         let complete = reader.walk_from(page, &first, &what, request.max_pages, |body, path| {
@@ -1613,7 +1614,28 @@ fn encode(text: &str) -> String {
 struct Page {
     body: Value,
     next: Option<String>,
-    revision: Option<String>,
+    revision: Option<Etag>,
+}
+
+/// An `ETag` this build can send back as `If-None-Match`: only ever built by
+/// [`Etag::parse`], so an empty, control-carrying or oversized one cannot be held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Etag(String);
+
+impl Etag {
+    /// `value` as an `ETag`, where it is one `gh` can carry on its argument vector.
+    fn parse(value: &str) -> Option<Self> {
+        gh::sendable_etag(value).then(|| Self(value.to_owned()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The opaque revision an answer hands its caller.
+    fn into_string(self) -> String {
+        self.0
+    }
 }
 
 /// What a request that may have been conditional was answered with.
@@ -1766,11 +1788,11 @@ impl Reader {
         &mut self,
         request: &str,
         what: &str,
-        revision: Option<&str>,
+        revision: Option<&Etag>,
     ) -> HostQueryResult<Answered> {
         let path = path_of(request)?;
         self.requests.push(path.clone());
-        let condition = revision.map(|revision| format!("If-None-Match: {revision}"));
+        let condition = revision.map(|revision| format!("If-None-Match: {}", revision.as_str()));
         let mut args = vec!["api", "--include", "--method", "GET"];
         if let Some(condition) = &condition {
             args.extend(["-H", condition]);
@@ -1792,10 +1814,7 @@ impl Reader {
         if status != gh::NOT_MODIFIED {
             self.charged += 1;
         }
-        let sent_back = headers
-            .get("etag")
-            .filter(|etag| gh::sendable_etag(etag))
-            .cloned();
+        let sent_back = headers.get("etag").and_then(|etag| Etag::parse(etag));
         if status == gh::NOT_MODIFIED && revision.is_some() {
             return Ok(Answered::NotModified);
         }
