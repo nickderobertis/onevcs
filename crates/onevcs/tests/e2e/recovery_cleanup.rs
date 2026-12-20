@@ -838,6 +838,61 @@ fn a_tag_that_cannot_be_read_keeps_a_checkouts_records_and_a_ref_at_no_commit_ke
     assert_eq!(rows_at(&host, "full"), uncached_at(&host, "full"));
 }
 
+#[test]
+fn a_tag_in_a_store_a_checkout_borrows_through_another_is_read_where_it_is() {
+    let host = Host::new();
+    for branch in ["wide/tagged", "wide/deleted"] {
+        wide_branch(&host, branch);
+    }
+    let copy = host.second_checkout();
+    let cache = Cache::of(&host);
+    let [tagged, deleted] = ["wide/tagged", "wide/deleted"].map(|branch| {
+        Host::diverge(&copy, branch);
+        onevcs::landing_status(branch, Some(copy.to_str().unwrap())).unwrap();
+        run(&copy, &["rev-parse", branch])
+    });
+    run(&copy, &["tag", "-a", "-m", "kept", "kept", "wide/tagged"]);
+    let tag = run(&copy, &["rev-parse", "refs/tags/kept"]);
+    run(
+        &copy,
+        &["branch", "-q", "-D", "wide/tagged", "wide/deleted"],
+    );
+
+    // The tag is in a store lent to the one this checkout borrows.
+    let [near, far] = ["near", "far"].map(|name| host.root.join(name));
+    let lend = |to: &Path, line: String| {
+        std::fs::create_dir_all(to.join("info")).unwrap();
+        std::fs::write(to.join("info/alternates"), line).unwrap();
+    };
+    let held = far.join(&tag[..2]).join(&tag[2..]);
+    std::fs::create_dir_all(held.parent().unwrap()).unwrap();
+    std::fs::rename(loose_object(&copy, &tag), &held).unwrap();
+    lend(&copy.join(".git/objects"), format!("{}\n", near.display()));
+    let lent = format!("# lent by far\n\n{}\n", far.display());
+    lend(&near, lent.clone());
+    assert_eq!(run(&copy, &["rev-parse", "kept^{commit}"]), tagged);
+
+    let close = |context: &str, is_read: bool| {
+        cache.make_due();
+        cache.close_one("work/close");
+        assert_finished(&cache.cleanup().unwrap(), false);
+        let is_kept = |tip: &str| !cache.records_about(tip).is_empty();
+        assert!(is_kept(&tagged), "{context}: the commit of a ref");
+        assert_eq!(is_kept(&deleted), !is_read, "{context}");
+    };
+    let whole = std::fs::read(&held).unwrap();
+    damage(&held, &whole[..whole.len() / 2]);
+    close("a tag cut short in the far store", false);
+    damage(&held, &whole);
+    // A quoted path is one this does not read, and bytes that are no text are no path.
+    lend(&near, format!("\"{}\"\n", far.display()));
+    close("alternates this does not read", false);
+    std::fs::write(near.join("info/alternates"), [0xff, b'\n']).unwrap();
+    close("alternates that cannot be read", false);
+    lend(&near, lent);
+    close("whole", true);
+}
+
 /// `cleanup.json` by the fields the contract gives it.
 fn assert_finished(cleanup: &Value, more: bool) {
     assert_eq!(cleanup["version"], 1, "{cleanup}");
@@ -1148,13 +1203,14 @@ fn slow_checkout(host: &Host, name: &str) -> PathBuf {
     slow
 }
 
-/// Close a session whose pass reads `checkout`, which takes it all the time it has.
-fn close_out_of_time(cache: &Cache<'_>, checkout: &Path) {
+/// Close a session whose pass reads `checkout`, one of the `slow`, which takes it all the
+/// time it has.
+fn close_out_of_time(cache: &Cache<'_>, checkout: &Path, slow: &[PathBuf; 2]) {
     let token = cache.open("work/out-of-time");
     std::thread::scope(|scope| {
         let close = scope.spawn(|| cache.close(&token));
         // Opens only while the pass is reading, which waits until this is closed again.
-        let write = || {
+        let write = |checkout: &Path| {
             std::fs::OpenOptions::new()
                 .write(true)
                 .custom_flags(libc::O_NONBLOCK)
@@ -1162,14 +1218,14 @@ fn close_out_of_time(cache: &Cache<'_>, checkout: &Path) {
         };
         let mut has_waited = false;
         while !close.is_finished() {
-            match write() {
-                // Its time goes in the first read; any after that is answered at once.
-                Ok(_writing) if !has_waited => {
+            // Its time goes in the first read; any other is answered at once.
+            for at in slow {
+                if let (Ok(_writing), false, true) = (write(at), has_waited, at == checkout) {
                     std::thread::sleep(WORK);
                     has_waited = true;
                 }
-                Ok(_) | Err(_) => std::thread::sleep(Duration::from_millis(5)),
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
         assert!(has_waited, "the pass read {}", checkout.display());
     });
@@ -1179,23 +1235,20 @@ fn close_out_of_time(cache: &Cache<'_>, checkout: &Path) {
 fn a_pass_whose_time_runs_out_says_where_it_stopped_and_later_closes_finish_the_job() {
     let host = Host::new();
     let cache = Cache::of(&host);
-    let slow = |name: &str| host.root.join(name);
-    for name in ["a", "b"] {
-        slow_checkout(&host, name);
-    }
-    let [first, second] = plant_backlog(&cache, slow);
+    let slow = ["a", "b"].map(|name| slow_checkout(&host, name));
+    let [first, second] = plant_backlog(&cache, |name| host.root.join(name));
     let left = || ["uses", "git", "stores"].map(|directory| cache.names(directory));
 
     // Out of time before it has dealt with anything, it still removes one file, and the
     // record stays to name the other.
-    close_out_of_time(&cache, &slow("a"));
+    close_out_of_time(&cache, &slow[0], &slow);
     let stopped = cache.cleanup().unwrap();
     assert_eq!(stopped["more"], true, "{stopped}");
     assert_eq!(left().map(|names| names.len()), [2, 3, 2], "{:?}", left());
 
     // So each that follows gets further, and says where.
-    for (name, record, files) in [("a", &first, [1, 2, 2]), ("b", &second, [0, 2, 2])] {
-        close_out_of_time(&cache, &slow(name));
+    for (at, record, files) in [(0, &first, [1, 2, 2]), (1, &second, [0, 2, 2])] {
+        close_out_of_time(&cache, &slow[at], &slow);
         let stopped = cache.cleanup().unwrap();
         assert_finished(&stopped, true);
         assert_eq!(stopped["after"], format!("uses/{record}"));
