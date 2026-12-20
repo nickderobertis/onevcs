@@ -416,7 +416,7 @@ fn a_decision_read_drops_the_old_answers_of_a_branch_it_serves_from_its_record()
 }
 
 /// Finished two ways and still present: landed by a record, and carrying nothing the base
-/// does not. The base's history since is long enough that reading it is git's to do.
+/// does not.
 fn finished_branches(host: &Host) -> [String; 2] {
     let landed = wide_branch(host, "wide/landed");
     let carried = wide_branch(host, "wide/carried");
@@ -749,6 +749,85 @@ fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
     assert!(!cache.records_about(&stays).is_empty(), "still at its tip");
 }
 
+/// A loose object's file in a checkout's own store.
+fn loose_object(repo: &Path, id: &str) -> PathBuf {
+    repo.join(".git/objects").join(&id[..2]).join(&id[2..])
+}
+
+/// Replace a loose object's file, which git leaves read-only.
+fn damage(object: &Path, contents: &[u8]) {
+    std::fs::remove_file(object).unwrap();
+    std::fs::write(object, contents).unwrap();
+}
+
+#[test]
+fn a_tag_that_cannot_be_read_keeps_a_checkouts_records_and_a_ref_at_no_commit_keeps_none() {
+    let host = Host::new();
+    for branch in ["wide/deleted", "wide/missing"] {
+        wide_branch(&host, branch);
+    }
+    // A checkout no session is cut from, whose copies stand where no other ref does.
+    let copy = host.second_checkout();
+    let cache = Cache::of(&host);
+    let [deleted, missing] = ["wide/deleted", "wide/missing"].map(|branch| {
+        Host::diverge(&copy, branch);
+        onevcs::landing_status(branch, Some(copy.to_str().unwrap())).unwrap();
+        run(&copy, &["rev-parse", branch])
+    });
+    for tip in [&deleted, &missing] {
+        assert!(!cache.records_about(tip).is_empty(), "the premise: {tip}");
+    }
+    let tag = |name: &str, at: &str| {
+        run(&copy, &["tag", "-a", "-m", name, name, at]);
+        run(&copy, &["rev-parse", &format!("refs/tags/{name}")])
+    };
+    // Two tags deep, so that the one which says what is named is not the ref's own object.
+    let inner = loose_object(&copy, &tag("inner", "wide/deleted"));
+    tag("outer", "inner");
+    run(&copy, &["tag", "-d", "inner"]);
+    run(&copy, &["branch", "-q", "-D", "wide/deleted"]);
+
+    // A tag that is cut short, is not an object, or is gone may be the one thing naming a
+    // commit, so nothing recorded in its checkout is judged.
+    let whole = std::fs::read(&inner).unwrap();
+    for (at, contents) in [&whole[..whole.len() / 2], b"", b"not an object"]
+        .into_iter()
+        .enumerate()
+    {
+        damage(&inner, contents);
+        cache.make_due();
+        cache.close_one(&format!("work/damaged-{at}"));
+        assert_finished(&cache.cleanup().unwrap(), false);
+        assert!(!cache.records_about(&deleted).is_empty(), "damage {at}");
+    }
+    std::fs::remove_file(&inner).unwrap();
+    cache.make_due();
+    cache.close_one("work/tag-gone");
+    assert!(
+        !cache.records_about(&deleted).is_empty(),
+        "a tag that is gone"
+    );
+
+    // Whole again and at a tree, as a ref may be directly: read, and naming no commit.
+    run(&copy, &["update-ref", "-d", "refs/tags/outer"]);
+    tag("of-a-tree", "main^{tree}");
+    run(&copy, &["update-ref", "refs/tags/tree", "main^{tree}"]);
+    // A commit the store has lost is still the one a ref is at.
+    let lost = loose_object(&copy, &missing);
+    let kept = host.root.join("lost-object");
+    std::fs::rename(&lost, &kept).unwrap();
+    cache.make_due();
+    cache.close_one("work/readable");
+    assert_eq!(cache.records_about(&deleted), Vec::<Value>::new());
+    assert!(
+        !cache.records_about(&missing).is_empty(),
+        "still at its tip"
+    );
+
+    std::fs::rename(&kept, &lost).unwrap();
+    assert_eq!(rows_at(&host, "full"), uncached_at(&host, "full"));
+}
+
 /// `cleanup.json` by the fields the contract gives it.
 fn assert_finished(cleanup: &Value, more: bool) {
     assert_eq!(cleanup["version"], 1, "{cleanup}");
@@ -855,6 +934,51 @@ fn a_reuse_says_so_on_a_file_at_most_once_a_day() {
         for name in cache.names(directory) {
             let path = cache.root.join(directory).join(&name);
             assert!(age_of(&path) < HOUR, "{directory}/{name} is used now");
+        }
+    }
+}
+
+#[test]
+fn a_store_document_a_read_turns_down_is_not_marked_as_used() {
+    let host = Host::new();
+    wide_branch(&host, "wide/a");
+    let cache = Cache::of(&host);
+    rows_at(&host, "full");
+    let digested = |name: &String| name.ends_with(".whole.json") || name.ends_with(".sound.json");
+    let documents: Vec<String> = cache.names("stores").into_iter().filter(digested).collect();
+    assert!(
+        documents.len() >= 2,
+        "the premise: both kinds: {documents:?}"
+    );
+    for (field, value) in [("version", json!(5)), ("store", json!("/elsewhere"))] {
+        cache.forget();
+        rows_at(&host, "full");
+        for name in &documents {
+            let path = cache.root.join("stores").join(name);
+            let contents = std::fs::read_to_string(&path).unwrap();
+            let mut document: Value =
+                serde_json::from_str(contents.split_once('\n').unwrap().1).unwrap();
+            document[field] = value.clone();
+            let body = document.to_string();
+            cache.plant(
+                "stores",
+                name,
+                &format!("{}\n{body}", onevcs_digest(&body)),
+                2 * DAY,
+            );
+        }
+        // Nothing may be replaced, so what a read does to a file it turns down stays to see.
+        let stores = cache.root.join("stores");
+        let allow = |mode| {
+            std::fs::set_permissions(&stores, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        allow(0o555);
+        let rows = rows_at(&host, "full");
+        allow(0o755);
+        assert_eq!(rows, uncached_at(&host, "full"), "{field}");
+        for name in &documents {
+            let age = age_of(&stores.join(name));
+            assert!(age > DAY, "{name}, another {field}: used {age:?} ago");
         }
     }
 }
@@ -1125,11 +1249,26 @@ fn damaged_records_and_a_cache_that_cannot_be_written_change_no_answer_and_fail_
             }
         };
         cache.age_everything(20 * DAY);
+        cache.plant("git", "unused.json", r#"{"version":6}"#, 20 * DAY);
+        // Due, so the close makes a pass that can neither delete nor say how it ended.
+        cache.make_due();
+        let passes = cache.passes().len();
         allow(0o555);
         assert_eq!(rows_at(&host, "full"), expected, "read-only, warm: {warm}");
         cache.close_one("work/read-only");
         assert_eq!(rows_at(&host, "full"), expected, "read-only, warm: {warm}");
         allow(0o755);
+        let made = cache.passes().split_off(passes);
+        assert_eq!(made.len(), 1, "the premise: a pass was due: {made:?}");
+        assert_eq!(made[0]["removed"], 0, "{made:?}");
+        assert!(cache.holds("git", "unused.json"), "it could not be deleted");
+        assert_eq!(cache.cleanup(), None, "nor its end be saved");
+
+        // So the next close is still due one, and its pass can.
+        cache.close_one("work/writable");
+        assert!(!cache.holds("git", "unused.json"));
+        assert_finished(&cache.cleanup().unwrap(), false);
+        assert_eq!(rows_at(&host, "full"), expected, "writable, warm: {warm}");
     }
 
     // A file where the cache's directory belongs, which no permission gets round.

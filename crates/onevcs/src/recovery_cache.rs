@@ -131,14 +131,19 @@ fn opened(path: &Path) -> Option<(Vec<u8>, Option<SystemTime>)> {
     Some((bytes, metadata.modified().ok()))
 }
 
-/// A stored document that follows a line digesting it, where the two agree.
+/// A stored document that follows a line digesting it, where the two agree and it
+/// `is_current`: one that is not is of no use, and is not marked as used.
 #[cfg(unix)]
-fn digested<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+fn digested<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    is_current: impl FnOnce(&T) -> bool,
+) -> Option<T> {
     let (bytes, modified) = opened(path)?;
     let (digest, body) = std::str::from_utf8(&bytes).ok()?.split_once('\n')?;
     let document = (crate::ids::digest(body) == digest)
         .then(|| serde_json::from_str(body).ok())
-        .flatten()?;
+        .flatten()
+        .filter(is_current)?;
     used(path, modified);
     Some(document)
 }
@@ -1365,8 +1370,11 @@ fn sound(root: &Path, store: &Store) -> bool {
         .map(|path| path.with_file_name(format!("{named}.sound.json")));
     let proved_generation = settled
         .as_deref()
-        .and_then(digested::<Settled>)
-        .filter(|settled| settled.version == VERSION && settled.store == root)
+        .and_then(|path| {
+            digested(path, |settled: &Settled| {
+                settled.version == VERSION && settled.store == root
+            })
+        })
         .map(|settled| settled.generation);
     if proved_generation.as_deref() == Some(store.generation.as_str()) {
         SOUND.with(|known| known.borrow_mut().insert(asked, true));
@@ -1379,8 +1387,11 @@ fn sound(root: &Path, store: &Store) -> bool {
     }
     let remembered: BTreeSet<String> = record
         .as_deref()
-        .and_then(digested::<Proved>)
-        .filter(|proved| proved.version == VERSION && proved.store == root)
+        .and_then(|path| {
+            digested(path, |proved: &Proved| {
+                proved.version == VERSION && proved.store == root
+            })
+        })
         .map(|proved| proved.whole)
         .unwrap_or_default();
     let loose: BTreeSet<&String> = store
@@ -1549,6 +1560,22 @@ fn loose_header(path: &Path) -> Option<Vec<u8>> {
         true
     })?;
     ended.then_some(header)
+}
+
+/// Whether libgit2 can be asked for the object this file would hold: there is none, or its
+/// header reads and, where it is a tag, whose content is read too, its stream ends whole.
+/// For the few objects a caller names, outside any read that proves a whole store.
+pub(crate) fn is_safe_to_read(object: &Path) -> bool {
+    match object.try_exists() {
+        Ok(false) => true,
+        #[cfg(unix)]
+        Ok(true) => loose_header(object)
+            .is_some_and(|header| !header.starts_with(b"tag ") || inflates_whole(object)),
+        // Nothing here proves one whole on another platform.
+        #[cfg(not(unix))]
+        Ok(true) => false,
+        Err(_) => false,
+    }
 }
 
 /// Inflate the file's stream, handing each piece of output to `more` until it asks
