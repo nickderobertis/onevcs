@@ -13,7 +13,6 @@
 
 use onevcs_usage::{CostBasis, RateLimitKind, RateLimitSource, Record, RUN_ID_LABEL};
 use serde_json::{json, Value};
-use sha2::Digest as _;
 
 use crate::support::documented_usage;
 
@@ -3095,15 +3094,19 @@ fn each_instance_of_a_matrix_job_is_its_own_group_named_by_its_instance() {
 /// The instance keys the contract gives two jobs of one matrix: by their check runs, and where
 /// the runner names none, by their places in the matrix and its values.
 fn instance_keys() -> [[String; 2]; 2] {
-    let placed = |index: usize, values: &str| {
-        let digest = sha2::Sha256::digest(values);
-        let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-        format!("m{index}-{hash}")
+    let documented = crate::support::documented_usage("ci-instances");
+    let of = |by_check_run: bool, shard: u64| {
+        list(&documented)
+            .iter()
+            .find(|job| {
+                job["matrix"] == json!({"shard": shard})
+                    && job["job"]["check_run_id"].is_u64() == by_check_run
+            })
+            .and_then(|job| job["instance"].as_str())
+            .expect("the contract gives the shard's instance key")
+            .to_owned()
     };
-    [
-        ["c48211733052".to_owned(), "c48211733053".to_owned()],
-        [placed(0, r#"{"shard":1}"#), placed(1, r#"{"shard":2}"#)],
-    ]
+    [true, false].map(|by_check_run| [1, 2].map(|shard| of(by_check_run, shard)))
 }
 
 #[test]

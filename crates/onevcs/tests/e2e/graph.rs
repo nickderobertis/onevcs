@@ -541,6 +541,8 @@ fn the_usage_action_follows_what_its_job_runs_and_the_cross_jobs_follow_the_acti
         ("crates/onevcs/src/gh.rs", true),
         ("crates/onevcs/release/npm-build.mjs", true),
         ("crates/onevcs-usage-report/src/render.rs", true),
+        // Its copy of what the contract, below, says of a job's names.
+        ("crates/onevcs/tests/fixtures/usage-ci-job.json", true),
         // A job's summary asks for no other job's records.
         ("crates/onevcs-usage-report/src/ci.rs", false),
         ("crates/onevcs/src/publish.rs", false),

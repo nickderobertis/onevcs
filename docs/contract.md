@@ -8735,13 +8735,27 @@ macOS or Windows. It has no input to set, no output, and is given no token.
   registry, puts the shim of the amendment above first on the job's `PATH`, and sets
   `ONEVCS_USAGE_DIR` to `$RUNNER_TEMP/github-usage` and `ONEVCS_USAGE_CI_INSTANCE` to the job's
   instance key. That is `c<check_run_id>` where the runner gives `job.check_run_id`;
-  `m<job-index>-<hash>` elsewhere, the hash the first 8 hexadecimal digits of the SHA-256 of
-  the matrix values; and empty for a job with no matrix.
+  `m<job-index>-<hash>` elsewhere, the hash the first 8 lowercase hexadecimal digits of the
+  SHA-256 of the matrix values as RFC 8785 canonical JSON; and empty for a job with no matrix.
 - **After them, whether or not the job failed,** it prints `onevcs usage report` over that store,
   from when it began to that moment, to the job's log and step summary, and uploads the store's
   `records/` as the job's artifact, under the name given above and for the repository's own
   retention. A job that recorded no call uploads nothing. Where there is no Actions artifact
   service it says so and leaves the records where they are.
+
+The `instance` of a job by what its contexts hold:
+
+```json usage-ci-instances
+[
+  {"job": {"check_run_id": 48211733052}, "strategy": {"job-index": 0}, "matrix": {"shard": 1}, "instance": "c48211733052"},
+  {"job": {"check_run_id": 48211733053}, "strategy": {"job-index": 1}, "matrix": {"shard": 2}, "instance": "c48211733053"},
+  {"job": {}, "strategy": {"job-index": 0}, "matrix": {"shard": 1}, "instance": "m0-74a59174"},
+  {"job": {}, "strategy": {"job-index": 1}, "matrix": {"shard": 2}, "instance": "m1-bf9b6112"},
+  {"job": {}, "strategy": {"job-index": 2}, "matrix": {"os": "linux", "node": {"version": 22, "10": "x", "9": "y"}, "arch": ["x64", true], "10": null}, "instance": "m2-a085ae93"},
+  {"job": {"check_run_id": 48211733054}, "strategy": {"job-index": 0}, "matrix": null, "instance": "c48211733054"},
+  {"job": {}, "strategy": {"job-index": 0}, "matrix": null, "instance": ""}
+]
+```
 
 It sends GitHub's API no request. Whatever of it fails is a `::warning::` naming what could not
 be done, and never fails the job. What a job's tools send without `gh`, `onevcs` or

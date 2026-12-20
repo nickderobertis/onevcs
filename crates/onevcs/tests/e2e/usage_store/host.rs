@@ -317,10 +317,7 @@ impl Artifact {
         let at = |record: &Record| record.at.unix_timestamp();
         let first = records.iter().map(at).min().expect("a first call");
         let last = records.iter().map(at).max().expect("a last call");
-        let mut name = Self::job_name(&ci.run_id, &ci.job, (first, last));
-        if !ci.instance.is_empty() {
-            name = format!("{name}-{}", ci.instance);
-        }
+        let name = Self::instance_name(&ci.run_id, &ci.job, &ci.instance, (first, last));
         Self {
             archive: Some(zipped(store)),
             ..Self::named(id, &name, created)
@@ -340,14 +337,23 @@ impl Artifact {
     }
 
     /// The name the contract gives the artifact of a job's first attempt.
-    pub fn job_name(run: &str, job: &str, (first, last): (i64, i64)) -> String {
-        crate::support::documented_usage_artifact_name()
+    pub fn job_name(run: &str, job: &str, span: (i64, i64)) -> String {
+        Self::instance_name(run, job, "", span)
+    }
+
+    /// The same of one instance of a matrix job, or of a job with none where it is empty.
+    fn instance_name(run: &str, job: &str, instance: &str, (first, last): (i64, i64)) -> String {
+        let documented = crate::support::documented_usage_artifact_name();
+        let (name, optional) = documented.split_once('[').expect("an optional part");
+        let optional = optional.strip_suffix(']').expect("it ends the name");
+        let named = if instance.is_empty() { "" } else { optional };
+        format!("{name}{named}")
             .replace("<first>", &first.to_string())
             .replace("<last>", &last.to_string())
             .replace("<run_id>", run)
             .replace("<run_attempt>", "1")
             .replace("<job>", job)
-            .replace("[-<instance>]", "")
+            .replace("<instance>", instance)
     }
 
     pub fn holding(mut self, archive: &[u8]) -> Self {
