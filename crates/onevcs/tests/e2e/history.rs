@@ -1538,3 +1538,66 @@ fn commit_facts_name_date_attribute_and_link_each_commit_with_no_address_anywher
     assert!(history::commit_facts(&plain, None, &merge, false).is_err());
     scratch.assert_home_untouched();
 }
+
+/// Write a commit object with exactly these headers, past git's own checks, as a
+/// repository can come to hold one.
+fn crafted(scratch: &Scratch, repo: &Path, headers: &str) -> Sha {
+    let tree = scratch.git(repo, &["write-tree"]);
+    let object = format!("tree {tree}\n{headers}\n\na crafted commit\n");
+    let source = scratch.path("crafted-object");
+    std::fs::write(&source, object).expect("the object's bytes");
+    Sha(scratch.git(
+        repo,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            source.to_str().expect("a UTF-8 scratch path"),
+        ],
+    ))
+}
+
+#[test]
+fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha256_one() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("crafted");
+    scratch.commit(&repo, "root");
+    for (headers, refusal) in [
+        (
+            "committer C <c@example.invalid> 1700000000 +0000",
+            "no author header",
+        ),
+        (
+            "author Nobody 1700000000 +0000\ncommitter C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author A <a@example.invalid> 1700000000 +0000\ncommitter C <c@example.invalid>",
+            "no committer time",
+        ),
+        (
+            "author A <a@example.invalid> 1700000000 +0000\n\
+             committer C <c@example.invalid> 99999999999999 +0000",
+            "no timestamp names",
+        ),
+    ] {
+        let commit = crafted(&scratch, &repo, headers);
+        let error = history::commit_facts(&repo, None, &commit, false)
+            .expect_err("an unreadable commit is refused, never answered");
+        assert!(
+            error.to_string().contains(refusal),
+            "{headers:?} is refused naming {refusal:?}: {error}"
+        );
+    }
+
+    let sha256 = scratch.path("sha256");
+    std::fs::create_dir_all(&sha256).expect("a directory");
+    scratch.git(&sha256, &["init", "--quiet", "--object-format=sha256"]);
+    let head = scratch.commit(&sha256, "a SHA-256 commit");
+    let error = history::commit_facts(&sha256, None, &head, false)
+        .expect_err("a SHA-256 commit has no CommitSha");
+    assert!(error.to_string().contains("SHA-1"), "{error}");
+    scratch.assert_home_untouched();
+}

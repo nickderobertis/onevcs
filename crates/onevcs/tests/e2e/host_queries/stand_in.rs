@@ -10,6 +10,12 @@
 //! answers a matching `If-None-Match` with 304, and keeps two records: every request it
 //! received, and the ones it charged, charging each as GitHub does — all but a 304.
 //! Every journey holds an answer's `cost` and `charged` to those two records.
+//!
+//! Every object it serves is a real GitHub response with the journey's values written
+//! over it: `tests/fixtures/host-queries/recordings/recorded-for-the-stand-in/` holds one
+//! artifact, one commit and one pull request as GitHub listed them, and [`shaped`]
+//! refuses to write a field the recording does not carry, so the stand-in cannot drift
+//! from GitHub's shapes.
 
 // llmlint: ignore-file[e2e_not_mocked] GitHub is the boundary these queries exist to
 // read, and an offline, credential-free gate cannot reach it. The real `gh` is run and
@@ -44,10 +50,28 @@ struct World {
     pulls: BTreeMap<String, Vec<Value>>,
     /// A request whose path and query starts with this is answered 500.
     failing: Option<String>,
+    /// How each page names its `ETag`.
+    etags: Etags,
+    /// Whether the artifact listing ignores its `name` filter, as a host could.
+    unfiltered: bool,
     /// Every request received, as its path and query.
     received: Vec<String>,
     /// The requests charged against the allowance.
     charged: Vec<String>,
+}
+
+/// How the stand-in's pages carry an `ETag`.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Etags {
+    /// Each page's digest, and on its 304 as well, as GitHub sends them.
+    #[default]
+    Digest,
+    /// The digest on a page, and none on its 304.
+    BareNotModified,
+    /// None at all.
+    Absent,
+    /// One longer than any `ETag` this build sends back.
+    Oversized,
 }
 
 struct StandIn {
@@ -90,6 +114,9 @@ impl StandIn {
             .env("GH_HOST", "github.localhost")
             .env("HTTP_PROXY", format!("http://127.0.0.1:{}", self.port))
             .env("GH_NO_UPDATE_NOTIFIER", "1")
+            // `gh` would otherwise ask a desktop keyring over D-Bus, which on a host with a
+            // session bus starts a service of the test's.
+            .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
             .env("GH_TOKEN", TOKEN)
             .current_dir(self.dir.path())
             .arg("host")
@@ -288,7 +315,7 @@ fn answer(world: &World, asked: &str, headers: &BTreeMap<String, String>) -> (u1
             let all: Vec<Value> = world
                 .artifacts
                 .iter()
-                .filter(|artifact| artifact["name"] == name.as_str())
+                .filter(|artifact| world.unfiltered || artifact["name"] == name.as_str())
                 .cloned()
                 .collect();
             let total = all.len();
@@ -297,6 +324,7 @@ fn answer(world: &World, asked: &str, headers: &BTreeMap<String, String>) -> (u1
                 json!({"total_count": total, "artifacts": items}),
                 link,
                 headers,
+                world.etags,
             )
         }
         ["commits"] => {
@@ -318,7 +346,7 @@ fn answer(world: &World, asked: &str, headers: &BTreeMap<String, String>) -> (u1
                 .cloned()
                 .collect();
             let (items, link) = paged(all, page, "commits", &query);
-            listing(Value::Array(items), link, headers)
+            listing(Value::Array(items), link, headers, world.etags)
         }
         ["commits", sha, "pulls"] => {
             if !world.commits.values().flatten().any(|c| c["sha"] == sha) {
@@ -330,7 +358,7 @@ fn answer(world: &World, asked: &str, headers: &BTreeMap<String, String>) -> (u1
             }
             let all = world.pulls.get(sha).cloned().unwrap_or_default();
             let (items, link) = paged(all, page, &format!("commits/{sha}/pulls"), &query);
-            listing(Value::Array(items), link, headers)
+            listing(Value::Array(items), link, headers, world.etags)
         }
         _ => not_found(),
     }
@@ -371,20 +399,65 @@ fn paged(
 }
 
 /// A page with its `ETag`, or 304 where the request names that `ETag`.
-fn listing(body: Value, link: String, headers: &BTreeMap<String, String>) -> (u16, String, String) {
+fn listing(
+    body: Value,
+    link: String,
+    headers: &BTreeMap<String, String>,
+    etags: Etags,
+) -> (u16, String, String) {
     let text = body.to_string();
     let digest = sha2::Sha256::digest(text.as_bytes());
-    let etag = format!(
-        "W/\"{}\"",
-        digest
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    );
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    let etag = match etags {
+        Etags::Oversized => format!("W/\"{}\"", hex.repeat(4)),
+        _ => format!("W/\"{hex}\""),
+    };
+    let sent = |etag: &str| match etags {
+        Etags::Absent => String::new(),
+        _ => format!("Etag: {etag}\r\n"),
+    };
     if headers.get("if-none-match") == Some(&etag) {
-        return (304, format!("Etag: {etag}\r\n"), String::new());
+        let named = if etags == Etags::BareNotModified {
+            String::new()
+        } else {
+            sent(&etag)
+        };
+        return (304, named, String::new());
     }
-    (200, format!("Etag: {etag}\r\n{link}"), text)
+    (200, format!("{}{link}", sent(&etag)), text)
+}
+
+/// The first object of the body `recording` holds under `list` (the whole body where
+/// `list` is empty): one real GitHub response's object, to write a journey's values over.
+fn recorded(recording: &str, list: &str) -> Value {
+    let path = super::fixtures()
+        .join("recordings/recorded-for-the-stand-in")
+        .join(format!("{recording}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("the recording {}: {e}", path.display()));
+    let envelope: Value = serde_json::from_str(&text).expect("a recording is JSON");
+    let body = &envelope["body"];
+    let items = if list.is_empty() { body } else { &body[list] };
+    items[0].clone()
+}
+
+/// `template` with `values` written over it, refusing any field `template` does not
+/// carry: what the stand-in serves is GitHub's own shape.
+fn shaped(mut template: Value, values: &Value) -> Value {
+    fn over(at: &mut Value, values: &Value, path: &str) {
+        for (key, value) in values.as_object().expect("values are an object") {
+            let field = at
+                .get_mut(key)
+                .unwrap_or_else(|| panic!("GitHub's response carries no {path}{key}"));
+            if value.is_object() && field.is_object() {
+                over(field, value, &format!("{path}{key}."));
+            } else {
+                *field = value.clone();
+            }
+        }
+    }
+    over(&mut template, values, "");
+    template
 }
 
 fn decoded(value: &str) -> String {
@@ -424,26 +497,29 @@ fn sha_of(n: u64) -> String {
 
 /// An artifact as GitHub lists it, uploaded by run `run` at `head_sha` on `branch`.
 fn artifact(id: u64, name: &str, run: u64, branch: &str, head: u64, head_repository: u64) -> Value {
-    json!({
-        "id": id,
-        "node_id": format!("MDg6QXJ0aWZhY3Qx{id}"),
-        "name": name,
-        "size_in_bytes": id * 10,
-        "url": format!("https://api.github.com/repos/{REPO}/actions/artifacts/{id}"),
-        "archive_download_url": format!("https://api.github.com/repos/{REPO}/actions/artifacts/{id}/zip"),
-        "expired": false,
-        "digest": "sha256:00",
-        "created_at": format!("2026-12-{:02}T10:00:00Z", 1 + id % 28),
-        "updated_at": format!("2026-12-{:02}T10:00:00Z", 1 + id % 28),
-        "expires_at": format!("2027-03-{:02}T10:00:00Z", 1 + id % 28),
-        "workflow_run": {
-            "id": run,
-            "repository_id": REPOSITORY_ID,
-            "head_repository_id": head_repository,
-            "head_branch": branch,
-            "head_sha": sha_of(head),
-        },
-    })
+    shaped(
+        recorded("artifacts", "artifacts"),
+        &json!({
+            "id": id,
+            "node_id": format!("MDg6QXJ0aWZhY3Qx{id}"),
+            "name": name,
+            "size_in_bytes": id * 10,
+            "url": format!("https://api.github.com/repos/{REPO}/actions/artifacts/{id}"),
+            "archive_download_url": format!("https://api.github.com/repos/{REPO}/actions/artifacts/{id}/zip"),
+            "expired": false,
+            "digest": "sha256:00",
+            "created_at": format!("2026-12-{:02}T10:00:00Z", 1 + id % 28),
+            "updated_at": format!("2026-12-{:02}T10:00:00Z", 1 + id % 28),
+            "expires_at": format!("2027-03-{:02}T10:00:00Z", 1 + id % 28),
+            "workflow_run": {
+                "id": run,
+                "repository_id": REPOSITORY_ID,
+                "head_repository_id": head_repository,
+                "head_branch": branch,
+                "head_sha": sha_of(head),
+            },
+        }),
+    )
 }
 
 /// Five `budget-results` artifacts, newest first, with one of another name among them:
@@ -457,7 +533,7 @@ fn budget_world() -> World {
         artifact(901, "budget-results", 52, "main", 2, REPOSITORY_ID),
         artifact(900, "budget-results", 51, "main", 1, REPOSITORY_ID),
     ];
-    // A listing that says which attempt uploaded an artifact is passed through.
+    // GitHub's listing names no attempt; one that did is passed through.
     artifacts[1]["workflow_run"]["run_attempt"] = json!(2);
     artifacts[5]["expired"] = json!(true);
     artifacts[5]["expires_at"] = Value::Null;
@@ -680,20 +756,24 @@ fn a_page_bound_reached_first_answers_incomplete_and_a_failed_page_is_an_error_w
 
 /// A commit as GitHub's listing carries it, by a named author with an address.
 fn commit(n: u64, parents: &[u64], message: &str, date: &str) -> Value {
-    json!({
-        "sha": sha_of(n),
-        "node_id": "C_0",
-        "commit": {
-            "author": {"name": format!("Author {n}"), "email": format!("author{n}@example.invalid"), "date": date},
-            "committer": {"name": "GitHub", "email": "noreply@github.com", "date": date},
-            "message": message,
-            "tree": {"sha": sha_of(999), "url": ""},
-        },
-        "url": format!("https://api.github.com/repos/{REPO}/commits/{}", sha_of(n)),
-        "html_url": format!("https://github.com/{REPO}/commit/{}", sha_of(n)),
-        "author": {"login": format!("login{n}")},
-        "parents": parents.iter().map(|p| json!({"sha": sha_of(*p), "url": ""})).collect::<Vec<_>>(),
-    })
+    shaped(
+        recorded("commits", ""),
+        &json!({
+            "sha": sha_of(n),
+            "commit": {
+                "author": {"name": format!("Author {n}"), "email": format!("author{n}@example.invalid"), "date": date},
+                "committer": {"date": date},
+                "message": message,
+            },
+            "url": format!("https://api.github.com/repos/{REPO}/commits/{}", sha_of(n)),
+            "html_url": format!("https://github.com/{REPO}/commit/{}", sha_of(n)),
+            "author": {"login": format!("login{n}")},
+            "parents": parents
+                .iter()
+                .map(|p| json!({"sha": sha_of(*p), "url": "", "html_url": ""}))
+                .collect::<Vec<_>>(),
+        }),
+    )
 }
 
 fn commit_world() -> World {
@@ -711,16 +791,19 @@ fn commit_world() -> World {
         commit(1, &[], "root", "2026-12-01T10:00:00Z"),
     ];
     let pull = |number: u64, merged: bool, head: u64, merge: Option<u64>| {
-        json!({
-            "number": number,
-            "title": format!("change {number}"),
-            "state": if merged { "closed" } else { "open" },
-            "base": {"ref": "main"},
-            "head": {"sha": sha_of(head), "ref": "feature"},
-            "created_at": "2026-12-03T09:00:00Z",
-            "merged_at": if merged { json!("2026-12-05T10:00:00Z") } else { Value::Null },
-            "merge_commit_sha": merge.map(sha_of),
-        })
+        shaped(
+            recorded("pulls", ""),
+            &json!({
+                "number": number,
+                "title": format!("change {number}"),
+                "state": if merged { "closed" } else { "open" },
+                "base": {"ref": "main"},
+                "head": {"sha": sha_of(head), "ref": "feature"},
+                "created_at": "2026-12-03T09:00:00Z",
+                "merged_at": if merged { json!("2026-12-05T10:00:00Z") } else { Value::Null },
+                "merge_commit_sha": merge.map(sha_of),
+            }),
+        )
     };
     let mut pulls = BTreeMap::new();
     // #7 merged by commit 5, and contains commit 14, its head.
@@ -734,6 +817,11 @@ fn commit_world() -> World {
     );
     let mut commits = BTreeMap::new();
     commits.insert("main".to_owned(), main);
+    // A branch whose name must be percent-encoded into the query.
+    commits.insert(
+        "feature/a+b".to_owned(),
+        vec![commit(21, &[3], "on a feature", "2026-12-06T10:00:00Z")],
+    );
     World {
         commits,
         pulls,
@@ -856,4 +944,117 @@ fn a_merged_change_is_the_one_whose_merge_made_the_commit_and_never_one_that_con
     // One the host does not hold is its refusal, with its cost.
     let failure = host.refusal(&["merged-change", "--repo", REPO, "--commit", &sha_of(77)]);
     assert_eq!(failure["cost"]["rest_requests"], 1, "{failure}");
+}
+
+#[test]
+fn a_listing_reads_ten_pages_where_no_bound_is_named() {
+    let artifacts = (0..23)
+        .rev()
+        .map(|n| {
+            artifact(
+                1000 + n,
+                "budget-results",
+                70 + n,
+                "main",
+                n + 1,
+                REPOSITORY_ID,
+            )
+        })
+        .collect();
+    let host = StandIn::start(World {
+        artifacts,
+        ..World::default()
+    });
+    let answer = host.answer(&["artifacts", "--repo", REPO, "--name", "budget-results"]);
+    assert_eq!(answer["cost"]["rest_requests"], 10, "{answer}");
+    assert_eq!(answer["artifacts"].as_array().map(Vec::len), Some(20));
+    assert_eq!(answer["complete"], false);
+}
+
+#[test]
+fn a_name_is_encoded_into_the_query_and_the_hosts_filter_is_checked_again() {
+    let mut world = budget_world();
+    world.artifacts.insert(
+        0,
+        artifact(910, "budget results+1", 60, "main", 9, REPOSITORY_ID),
+    );
+    let host = StandIn::start(world);
+    let encoded = host.answer(&["artifacts", "--repo", REPO, "--name", "budget results+1"]);
+    assert_eq!(ids(&encoded), ["910"]);
+    assert_eq!(
+        encoded["cost"]["requests"][0],
+        format!("repos/{REPO}/actions/artifacts?name=budget%20results%2B1&per_page=100")
+    );
+    // A host that ignored the name: only artifacts of exactly that name are answered.
+    host.world().unfiltered = true;
+    let checked = host.answer(&["artifacts", "--repo", REPO, "--name", "budget-results"]);
+    assert_eq!(ids(&checked), ["905", "904", "902", "901", "900"]);
+}
+
+#[test]
+fn a_revision_is_null_where_the_host_sends_none_it_can_send_back_and_kept_on_a_bare_304() {
+    for etags in [Etags::Absent, Etags::Oversized] {
+        let host = StandIn::start(World {
+            etags,
+            ..budget_world()
+        });
+        let answer = host.answer(&["artifacts", "--repo", REPO, "--name", "budget-results"]);
+        assert_eq!(answer["revision"], Value::Null, "{answer}");
+    }
+    let host = StandIn::start(World {
+        etags: Etags::BareNotModified,
+        ..budget_world()
+    });
+    let first = host.answer(&["artifacts", "--repo", REPO, "--name", "budget-results"]);
+    let revision = first["revision"].as_str().expect("a revision").to_owned();
+    let again = host.answer(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "budget-results",
+        "--if-changed-from",
+        &revision,
+    ]);
+    assert_eq!(again["unchanged"], true, "{again}");
+    assert_eq!(
+        again["revision"],
+        revision.as_str(),
+        "the revision asked with"
+    );
+    assert_eq!(again["charged"], 0);
+}
+
+#[test]
+fn a_ref_is_encoded_into_the_query_and_an_unusable_commits_request_sends_nothing() {
+    let host = StandIn::start(commit_world());
+    let answer = host.answer(&["commits", "--repo", REPO, "--branch", "feature/a+b"]);
+    assert_eq!(shas(&answer), [sha_of(21)]);
+    assert_eq!(
+        answer["cost"]["requests"][0],
+        format!("repos/{REPO}/commits?sha=feature/a%2Bb&per_page=100")
+    );
+    for args in [
+        [
+            "commits",
+            "--repo",
+            REPO,
+            "--branch",
+            " ",
+            "--max-pages",
+            "1",
+        ],
+        [
+            "commits",
+            "--repo",
+            REPO,
+            "--branch",
+            "main",
+            "--max-pages",
+            "0",
+        ],
+    ] {
+        let failure = host.refusal(&args);
+        assert_eq!(failure["cost"]["rest_requests"], 0, "{failure}");
+    }
 }

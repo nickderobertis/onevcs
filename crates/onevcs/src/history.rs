@@ -396,10 +396,16 @@ pub fn commit_facts(
 /// `https://github.com/OWNER/NAME/commit/`, where `repo`'s origin is a GitHub
 /// repository; `None` for any other origin, and for none.
 fn commit_page(repo: &Path) -> Result<Option<String>> {
-    let output = run(repo, &["config", "--get", "remote.origin.url"])?;
-    // 1 is git's answer for a key that is not set: a repository with no origin.
-    if output.status != 0 {
-        return Ok(None);
+    let args = ["config", "--get", "remote.origin.url"];
+    let output = run(repo, &args)?;
+    match output.status {
+        0 => {}
+        // git's answer for a key that is not set: a repository with no origin.
+        1 => return Ok(None),
+        // llmlint: ignore[changed_behavior_has_e2e] `git config --get` fails otherwise only
+        // on a configuration it cannot read, and the `rev-parse` every read here starts
+        // with already refuses such a repository, so no journey can reach this refusal.
+        _ => return Err(failed(repo, &args, &output)),
     }
     // `slug` answers only for a `github.com/OWNER/NAME` identity, so a GitLab origin, a
     // local path and anything else onevcs has no host for link nowhere.
@@ -468,9 +474,13 @@ fn parse_facts(id: String, raw: &[u8], page: Option<&str>) -> Result<CommitFacts
     let author = header("author ")?;
     let author = author
         .rsplit_once('<')
-        .map_or(author, |(name, _)| name)
-        .trim()
-        .to_owned();
+        .map(|(name, _)| name.trim().to_owned())
+        .ok_or_else(|| {
+            invalid(format!(
+                "commit {}'s author is not `name <address> time zone`",
+                commit.id.0
+            ))
+        })?;
     let committer = header("committer ")?;
     let seconds = committer
         .rsplit_once('>')

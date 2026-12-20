@@ -4319,20 +4319,40 @@ fn the_history_reads_amendment_declares_the_operations_and_shapes_they_answer() 
     let _ = |m: MergedChange| -> (u32, String, CommitSha, Option<Change>, QueryCost) {
         (m.schema_version, m.repository, m.commit, m.change, m.cost)
     };
+    // Every declaration the amendment's block makes, line for line: the closures above
+    // hold each field's name and type to the code, and this holds the text to them, so
+    // neither can move alone.
     let declarations = amendment_declaring("pub fn named_artifacts(");
-    for declared in [
-        "pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts>;",
-        "pub fn commits(request: &CommitsRequest) -> HostQueryResult<HostCommits>;",
-        "pub fn merged_change(request: &MergedChangeRequest) -> HostQueryResult<MergedChange>;",
-        "pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;",
-        "pub struct MergedChangeRequest { pub repo: RepositorySlug, pub commit: CommitSha }",
-        "pub same_repository: bool,",
-    ] {
-        assert!(
-            declarations.contains(declared),
-            "the history-reads amendment no longer declares: {declared}"
-        );
-    }
+    let stated: Vec<&str> = declarations
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect();
+    assert_eq!(
+        stated,
+        [
+            "pub struct NamedArtifactsRequest { pub repo: RepositorySlug, pub name: String, pub after: Option<PositiveId>, pub if_changed_from: Option<String>, pub max_pages: u32 }",
+            "pub struct NamedArtifact {",
+            "pub id: String, pub size_bytes: u64, pub expired: bool,",
+            "pub created_at: Timestamp, pub expires_at: Option<Timestamp>,",
+            "pub run_id: String, pub run_attempt: Option<u64>,",
+            "pub head_branch: Option<String>, pub head_sha: CommitSha,",
+            "pub same_repository: bool,          // false when the run's head is a fork's",
+            "}",
+            "pub struct NamedArtifacts { pub schema_version: u32, pub repository: String, pub name: String, pub artifacts: Vec<NamedArtifact>, pub complete: bool,",
+            "pub revision: Option<String>, pub unchanged: bool, pub charged: u32, pub cost: QueryCost }",
+            "pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts>;",
+            "pub struct CommitsRequest { pub repo: RepositorySlug, pub branch: String, pub after: Option<CommitSha>, pub since: Option<Timestamp>, pub max_pages: u32 }",
+            "pub struct CommitFacts { pub sha: CommitSha, pub parents: Vec<CommitSha>, pub summary: String, pub author: String, pub committed_at: Timestamp, pub url: Option<String> }",
+            "pub struct HostCommits { pub schema_version: u32, pub repository: String, pub branch: String, pub commits: Vec<CommitFacts>, pub complete: bool, pub cost: QueryCost }",
+            "pub fn commits(request: &CommitsRequest) -> HostQueryResult<HostCommits>;",
+            "pub struct MergedChangeRequest { pub repo: RepositorySlug, pub commit: CommitSha }",
+            "pub struct MergedChange { pub schema_version: u32, pub repository: String, pub commit: CommitSha, pub change: Option<Change>, pub cost: QueryCost }",
+            "pub fn merged_change(request: &MergedChangeRequest) -> HostQueryResult<MergedChange>;",
+            "pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;",
+        ],
+        "the history-reads amendment's declarations"
+    );
     let rustdoc =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
             .expect("the history module's source");

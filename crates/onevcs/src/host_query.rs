@@ -1616,8 +1616,9 @@ struct Page {
 /// What a request that may have been conditional was answered with.
 enum Answered {
     /// Nothing changed since the revision it named; GitHub does not charge for it.
-    NotModified { revision: Option<String> },
-    /// A page.
+    NotModified {
+        revision: Option<String>,
+    },
     Page(Page),
 }
 
