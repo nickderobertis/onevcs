@@ -36,6 +36,7 @@ pub fn files(directory: &Path) -> Files {
 }
 
 /// What each of `files` holds.
+#[cfg(target_os = "linux")]
 pub fn contents(files: &Files) -> BTreeMap<&Path, &[u8]> {
     files
         .iter()
