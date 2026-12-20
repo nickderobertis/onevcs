@@ -74,7 +74,6 @@ enum Etags {
     Digest,
     /// The digest on a page, and none on its 304.
     BareNotModified,
-    /// None at all.
     Absent,
     /// One longer than any `ETag` this build sends back.
     Oversized,
@@ -707,7 +706,7 @@ fn a_revision_vouches_for_the_newest_page_only_and_a_change_on_an_older_one_goes
     assert_eq!(first["artifacts"][3]["expired"], false, "{first}");
     let revision = first["revision"].as_str().expect("a revision").to_owned();
 
-    // Artifact 901 expires; it sits on the third page, past the newest.
+    // Artifact 901 expires; filtered by name it sits on the second page, past the newest.
     let older = host
         .world()
         .artifacts
