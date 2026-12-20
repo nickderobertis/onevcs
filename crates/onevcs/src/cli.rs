@@ -259,8 +259,8 @@ pub enum UsageCommand {
     /// days old.
     ///
     /// Deletes the kept records of the CI jobs whose artifacts GitHub has let go, too. An
-    /// `onevcs` that records a request starts this by itself once a day, so nobody has to
-    /// schedule it. GitHub is asked nothing.
+    /// `onevcs` that records a request starts this by itself once the last is 24 hours old, so
+    /// nobody has to schedule it. GitHub is asked nothing.
     Compact,
     /// Put a `gh` in front of the real one that records each request it makes.
     Shim {

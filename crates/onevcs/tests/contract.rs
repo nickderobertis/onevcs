@@ -12558,6 +12558,75 @@ fn a_store_s_retention_and_the_workload_it_is_budgeted_at_are_stated_once() {
     let report = repo_file("crates/onevcs-usage-report/src/select.rs");
     let declared = format!("const RETENTION_DAYS: i64 = {kept_days};");
     assert!(report.contains(&declared), "{declared}");
+    // A recorder leaves an hour's file alone an hour before a compaction may replace it.
+    let late_hours = plain_hours - 1;
+    let store = repo_file("crates/onevcs-usage/src/store.rs");
+    let declared = format!("const LATE_AFTER_HOURS: i128 = {late_hours};");
+    assert!(store.contains(&declared), "{declared}");
+
+    // Each place a person reads them.
+    let documented = |file: &str| words(&repo_file(file).replace("///", "").replace("//!", ""));
+    let mut cli = Cli::command();
+    let help = cli
+        .find_subcommand_mut("usage")
+        .and_then(|usage| usage.find_subcommand_mut("compact"))
+        .expect("the parser takes `usage compact`")
+        .render_long_help()
+        .to_string();
+    for (place, text, stated) in [
+        (
+            "the amendments",
+            amended.clone(),
+            vec![
+                format!("keeps a machine's store to {kept_days} days"),
+                format!("within their {kept_days} days"),
+                format!("Nothing older than those {kept_days} days"),
+                format!("A record is late from {late_hours} hours after its hour **ended**"),
+                format!("may be replaced from {plain_hours} hours after it ended"),
+            ],
+        ),
+        (
+            "README.md",
+            documented("README.md"),
+            vec![
+                format!("this machine's own calls for {kept_days} days"),
+                format!(
+                    "kept for {kept_days} days, compressed once they are {plain_hours} hours old"
+                ),
+                format!("once the last compaction is {due_hours} hours old"),
+            ],
+        ),
+        (
+            "`onevcs usage compact --help`",
+            words(&help),
+            vec![
+                format!("records that are {plain_hours} hours old"),
+                format!("delete those that are {kept_days} days old"),
+                format!("once the last is {due_hours} hours old"),
+            ],
+        ),
+        (
+            "`onevcs::usage::compact`",
+            documented("crates/onevcs/src/usage.rs"),
+            vec![
+                format!("each hour that ended {plain_hours} or more hours ago"),
+                format!("each day that ended {kept_days} or more days ago"),
+                format!("once the last is {due_hours} hours old"),
+            ],
+        ),
+        (
+            "`onevcs_usage`",
+            documented("crates/onevcs-usage/src/lib.rs"),
+            vec![
+                format!("from {plain_hours} hours after the hour ended"),
+                format!("written {late_hours} or more hours after the hour ended"),
+            ],
+        ),
+    ] {
+        for stated in stated {
+            assert!(text.contains(&stated), "{place} does not say {stated:?}");
+        }
+    }
 
     // The days the store's size is projected from are that retention's.
     let workload = |file: &str| repo_file(&format!("crates/onevcs/tests/usage-workload/{file}"));
@@ -12567,6 +12636,12 @@ fn a_store_s_retention_and_the_workload_it_is_budgeted_at_are_stated_once() {
         workload("usage-budget.mjs").contains(&projected),
         "{projected}"
     );
+    // So are the days the latency is measured beside, each from the first old enough to compress.
+    let copied = format!(
+        "const OLDER_DAYS: std::ops::RangeInclusive<i64> = {plain_days}..={};",
+        kept_days - 1
+    );
+    assert!(workload("main.rs").contains(&copied), "{copied}");
     let budgets = words(&workload("budgets.yaml"));
     for stated in [
         format!("{plain_days} days of plain raw hours and {compressed_days} days of compressed raw hours"),

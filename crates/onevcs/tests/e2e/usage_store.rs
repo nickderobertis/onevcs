@@ -4272,6 +4272,7 @@ fn compaction_s_retention_is_the_report_s_and_older_windows_are_answered_by_ci_a
         )
     };
     // A window this machine ran out of, longer ago than it keeps, and a recent one.
+    let mut spanned = std::collections::BTreeSet::new();
     for (days, used) in [(40, 5000), (20, 900)] {
         let recent = climbing(
             mine,
@@ -4279,6 +4280,12 @@ fn compaction_s_retention_is_the_report_s_and_older_windows_are_answered_by_ci_a
             (now() - HOUR - 3000, now() - HOUR - 60),
             &core(used, now() - HOUR),
             |_, _| {},
+        );
+        // Two days where its hour spans midnight, and whole days earlier as many.
+        spanned.extend(
+            recent
+                .iter()
+                .map(|call| hour_of(call.at.unix_timestamp()).0),
         );
         // As long before as puts its reset where `ended` says, an hour on.
         desk.keep_aged(days, &recent);
@@ -4323,7 +4330,8 @@ fn compaction_s_retention_is_the_report_s_and_older_windows_are_answered_by_ci_a
     // The same before a compaction has deleted them and after.
     for is_compacted in [false, true] {
         if is_compacted {
-            assert!(desk.compacts().contains("days deleted: 1"));
+            let deleted = format!("days deleted: {};", spanned.len());
+            assert!(desk.compacts().contains(&deleted), "{deleted}");
             assert_eq!(desk.records().len(), 10);
         }
         says_nothing_of_it(&desk.report(&["--window", &old_one]));
@@ -4378,6 +4386,53 @@ fn compaction_s_retention_is_the_report_s_and_older_windows_are_answered_by_ci_a
     );
     let said = said_of(&report);
     assert!(said.contains("no unexpired CI artifact found"), "{said}");
+}
+
+#[test]
+fn compaction_s_cutoff_is_stated_where_a_window_spans_it_and_not_where_one_begins_after_it() {
+    const MINUTE: i64 = 60;
+    let mine = pat("mine");
+    let warns = |report: &Value| {
+        let said = strings(&report["statements"]).join("\n");
+        said.contains(
+            "holds none of the part of what was asked about that is older, so no figure of this \
+             machine's is given for it",
+        )
+    };
+    // As long after the cutoff as their days are kept short of it.
+    let cutoff = now() - host::DAY;
+    let desk_of = |reset: i64, spans: &[(i64, i64, usize, u32)]| {
+        let desk = Desk::new();
+        desk.knows(mine, 1, "dana");
+        for (from, to, n, top) in spans {
+            let span = (cutoff + from * MINUTE, cutoff + to * MINUTE);
+            let its = climbing(mine, *n, span, &core(*top, cutoff + reset), |_, _| {});
+            desk.keep_aged(29, &its);
+        }
+        desk
+    };
+    let cutoff_then = cutoff - 29 * host::DAY;
+    let asks = |from: i64, to: i64| format!("{}..{}", cutoff_then + from, cutoff_then + to);
+
+    // The range begins after the cutoff, and the window it overlaps half an hour before it.
+    let desk = desk_of(30 * MINUTE, &[(-20, -5, 4, 394), (5, 25, 6, 400)]);
+    let report = desk.report(&["--window", &asks(10 * MINUTE, 3 * HOUR)]);
+    assert_eq!(
+        figures(account(window(&report), "dana")),
+        exact(400, 6, 394),
+        "the calls kept alone"
+    );
+    assert!(warns(&report), "{report}");
+
+    // Read from before the cutoff, for its neighbours' sake, with all it answers after it.
+    let desk = desk_of(2 * HOUR, &[(65, 115, 6, 400)]);
+    let report = desk.report(&["--window", &asks(70 * MINUTE, 3 * HOUR)]);
+    assert_eq!(
+        figures(account(window(&report), "dana")),
+        exact(400, 6, 394)
+    );
+    assert!(!warns(&report), "{report}");
+    assert_eq!(report["statements"], json!([]));
 }
 
 /// What a store of `records`, the oldest hours of it three days old, comes to where one thing
@@ -4518,6 +4573,75 @@ fn compaction_ended_part_way_leaves_a_store_that_reads_right_and_the_next_finish
         );
         alone.is_what(&desk, &records);
     }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_refused_part_way_through_an_hour_says_so_and_the_next_finishes_it() {
+    let records = three_old_hours();
+    let (day, hour) = hour_of(records[8].at.unix_timestamp() - 3 * host::DAY);
+    let (plain, compressed) = (
+        format!("{day}/{hour}.jsonl"),
+        format!("{day}/{hour}.jsonl.gz"),
+    );
+    let refuses = |desk: &Desk, refused: &std::process::Output, refusal: &str| {
+        assert_eq!(refused.status.code(), Some(2));
+        let said = String::from_utf8_lossy(&refused.stderr);
+        let file = desk.store().join("records").join(&plain);
+        let named = format!("cannot {refusal} {}", file.display());
+        assert!(said.contains(&named), "{named}: {said}");
+        assert!(!desk.store().join("compaction.json").exists());
+    };
+    let finishes = |desk: &Desk, alone: &Sequential| {
+        alone.is_what(desk, &records);
+        let there = record_files(desk);
+        let is_left =
+            |name: &&String| name.ends_with(".jsonl") && !there.contains_key(&format!("{name}.gz"));
+        let left = there.keys().filter(is_left).count();
+        assert_eq!(
+            desk.compacts(),
+            format!("hours compressed: {left}; days deleted: 0; CI artifacts deleted: 0\n")
+        );
+        assert_eq!(
+            record_files(desk),
+            alone.records,
+            "as one compaction left it"
+        );
+        alone.is_what(desk, &records);
+    };
+
+    // The lines are packed, and cannot be put where they go: a directory is there.
+    let (desk, alone) = Sequential::of(&records, &[]);
+    let before = record_files(&desk);
+    let taken = desk.store().join("records").join(&compressed);
+    std::fs::create_dir(&taken).expect("something in its place");
+    let refused = desk.compaction().output().expect("the binary runs");
+    std::fs::remove_dir(&taken).expect("its place free again");
+    refuses(&desk, &refused, "compress");
+    let there = record_files(&desk);
+    assert_eq!(there.len(), before.len(), "nothing half made: {there:?}");
+    assert_eq!(there[&plain], before[&plain], "its records are whole");
+    let others = there.keys().filter(|name| name.ends_with(".gz"));
+    assert_eq!(others.count(), 2, "and the rest is done");
+    finishes(&desk, &alone);
+
+    // They are there, and the plain file they replace may no longer be deleted.
+    let (desk, alone) = Sequential::of(&records, &[]);
+    let mut compaction = desk.compaction();
+    compaction.stderr(std::process::Stdio::piped());
+    let held = Held::at(&mut compaction, "unlink", &format!("/{hour}.jsonl"));
+    let compaction = compaction.spawn().expect("the binary runs");
+    held.reached();
+    let directory = desk.store().join("records").join(&day);
+    permit(&directory, 0o555);
+    held.let_go();
+    let refused = compaction.wait_with_output().expect("it ends");
+    permit(&directory, 0o755);
+    refuses(&desk, &refused, "delete");
+    let there = record_files(&desk);
+    assert_eq!(there[&plain], before[&plain], "its records are whole");
+    assert_eq!(gunzip(&there[&compressed]), before[&plain], "in both");
+    finishes(&desk, &alone);
 }
 
 #[test]

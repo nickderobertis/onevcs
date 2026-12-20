@@ -72,8 +72,9 @@ pub fn report(request: &ReportRequest) -> Result<Report> {
 /// outside the store. One runs at a time, and another started meanwhile does nothing. What
 /// one could not do it answers as an error once it has done the rest, and the next does it.
 ///
-/// An `onevcs` that recorded a request starts this by itself once a day. A program that links
-/// this library instead has no such command of its own to start, so it calls this.
+/// An `onevcs` that recorded a request starts this by itself once the last is 24 hours old. A
+/// program that links this library instead has no such command of its own to start, so it calls
+/// this.
 pub fn compact() -> Result<Compaction> {
     compact::compact()
 }

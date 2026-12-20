@@ -169,7 +169,7 @@ fn the_recording_of_a_call_and_a_machine_s_recorded_days_are_measured() {
         onevcs.display()
     );
     let calls = each_call_through_the_shim_adds_one_record_to_a_full_hour(&onevcs);
-    let store = a_day_beside_28_compressed_ones_says_where_its_peak_hour_went(&onevcs);
+    let store = a_day_beside_older_compressed_ones_says_where_its_peak_hour_went(&onevcs);
     let Value::Object(mut kept) = calls else {
         unreachable!("the calls' figures are an object")
     };
@@ -240,9 +240,9 @@ fn lines_in(bytes: &[u8]) -> usize {
     bytes.iter().filter(|byte| **byte == b'\n').count()
 }
 
-/// One day's plain hours, and before them 28 days compressed by `onevcs usage compact`: the
+/// One day's plain hours, and before them [`OLDER_DAYS`] compressed by `onevcs usage compact`: the
 /// latest window the machine ran out of, reported from that.
-fn a_day_beside_28_compressed_ones_says_where_its_peak_hour_went(onevcs: &Path) -> Value {
+fn a_day_beside_older_compressed_ones_says_where_its_peak_hour_went(onevcs: &Path) -> Value {
     let host = Host::new(onevcs);
     let store = host.store();
     let hour = host.sent.unix_timestamp().div_euclid(3600) * 3600;
@@ -300,6 +300,11 @@ fn a_day_beside_28_compressed_ones_says_where_its_peak_hour_went(onevcs: &Path) 
         }
     }
     assert_eq!(compressed, day::RECORDS, "and none is lost compressed");
+    let compressed_hours = day::hours(&store)
+        .iter()
+        .filter(|(_, file)| is_compressed(file))
+        .count();
+    assert_eq!(compressed_hours, of_the_day.len() * OLDER_DAYS.count());
     for (date, file) in &of_the_day {
         assert!(file.exists(), "an hour under 48 past stays plain");
         assert!(!day::moved(&store, *date, file, newest).exists());

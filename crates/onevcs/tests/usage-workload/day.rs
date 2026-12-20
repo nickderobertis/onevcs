@@ -1,5 +1,5 @@
-//! One machine's busiest day of calls, written through the real `record()`: 120,000 of them,
-//! 20,000 in the peak hour, 8,000 of those refused once the `core` window ran out.
+//! One machine's busiest day of calls, written through the real `record()`: [`RECORDS`] of
+//! them, [`PEAK`] in the peak hour, [`REFUSED`] of those once the `core` window ran out.
 //!
 //! The shares of tools, callers, machines' repositories, routes, operations and labels are
 //! those `spike-gh-capture` generated its records by, from the `gh` calls it captured.

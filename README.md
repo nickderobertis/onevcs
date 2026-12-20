@@ -369,7 +369,7 @@ It hands each call to the real `gh` untouched and sends GitHub nothing of its ow
 `ONEVCS_USAGE_DISABLE=1` on a call, or the real `gh`'s own path, goes past it.
 
 The records are kept for 30 days, compressed once they are 48 hours old. There is nothing to
-schedule: an `onevcs` that records a request once the last compaction is a day old starts
+schedule: an `onevcs` that records a request once the last compaction is 24 hours old starts
 `onevcs usage compact` by itself, and it can be run by hand at any time.
 
 ## Install
