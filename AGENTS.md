@@ -30,6 +30,9 @@ record its calls without taking `onevcs`, and it is published first.
 `crates/onevcs-usage-report` is the fourth: the report behind `onevcs usage report`, an Nx
 project of its own so its journeys run without the rest of the CLI's.
 
+`actions/github-usage` is the GitHub Action that keeps a CI job's GitHub calls with that
+job. It is consumed by repository and ref, so a tag of this repository is its release.
+
 ## The contract comes first, and it is not negotiable in passing
 
 [`docs/contract.md`](docs/contract.md) is the approved contract, committed
@@ -163,8 +166,8 @@ not tell you:
   red for it: `scripts/report-workflow-failure.sh` opens one issue here and
   comments on that same issue at each further failure. `smoke` is deliberately not on that list: it
   runs from its own workflow, `smoke.yml`, on `pull_request` only, and takes
-  `secrets.RELEASE_PLZ_TOKEN` as `GH_TOKEN`, failing in its first step naming that
-  secret when it is absent — and that token is not allowed to read the scratch
+  `secrets.RELEASE_PLZ_TOKEN` as `GH_TOKEN`, failing before it builds anything, naming that
+  secret, when it is absent — and that token is not allowed to read the scratch
   repository's checks, so one of its journeys cannot pass, and requiring it would
   block every pull request on a permission only the operator can grant. Make it
   required once that permission exists and a run is green. Nor are `sweep` (below)

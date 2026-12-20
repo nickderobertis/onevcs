@@ -264,6 +264,15 @@ fn age(from: &Path, to: &Path, days: i64) {
     }
 }
 
+/// Every record of the store at `root`, in the order they were written.
+pub fn records_in(root: &Path) -> Vec<Record> {
+    let epoch = OffsetDateTime::UNIX_EPOCH;
+    let ever = epoch + time::Duration::days(365 * 200);
+    onevcs_usage::read(root, epoch, ever)
+        .collect::<Result<_, _>>()
+        .expect("every record reads")
+}
+
 /// One CI job instance of `repository`.
 pub fn job(repository: &str, name: &str, run_id: &str) -> Ci {
     Ci {
@@ -298,6 +307,13 @@ impl Artifact {
         }
         let store = tempfile::tempdir().expect("a job's store");
         keep(store.path(), &[], &records);
+        Self::left_in(id, store.path(), created)
+    }
+
+    /// What a job left in its own `store`, uploaded at `created`.
+    pub fn left_in(id: u64, store: &Path, created: i64) -> Self {
+        let records = records_in(store);
+        let ci = records[0].ci.as_ref().expect("a job's record");
         let at = |record: &Record| record.at.unix_timestamp();
         let first = records.iter().map(at).min().expect("a first call");
         let last = records.iter().map(at).max().expect("a last call");
@@ -306,7 +322,7 @@ impl Artifact {
             name = format!("{name}-{}", ci.instance);
         }
         Self {
-            archive: Some(zipped(store.path())),
+            archive: Some(zipped(store)),
             ..Self::named(id, &name, created)
         }
     }
@@ -839,11 +855,7 @@ impl Desk {
 
     /// Every record this machine's store holds, in the order they were written.
     pub fn records(&self) -> Vec<Record> {
-        let epoch = OffsetDateTime::UNIX_EPOCH;
-        let ever = epoch + time::Duration::days(365 * 200);
-        onevcs_usage::read(&self.store(), epoch, ever)
-            .collect::<Result<_, _>>()
-            .expect("every record reads")
+        records_in(&self.store())
     }
 
     /// Every request GitHub has served since the last time this was asked.

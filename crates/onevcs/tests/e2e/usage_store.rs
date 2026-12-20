@@ -13,6 +13,7 @@
 
 use onevcs_usage::{CostBasis, RateLimitKind, RateLimitSource, Record, RUN_ID_LABEL};
 use serde_json::{json, Value};
+use sha2::Digest as _;
 
 use crate::support::documented_usage;
 
@@ -25,8 +26,8 @@ use compaction::{clear_of_the_hour_s_end, files, gunzip, hour_of, until, Files};
 use compaction::{contents, waits_for_a_lock, working_in, Held};
 use host::{
     archive, archive_of, by, call, calls, climbing, core, graphql, gzip, job, keep, now, pat,
-    permit, rate_limited, read_json, reading as limit, refused, stamp, token, tree, Artifact, Desk,
-    HOUR, MACHINE,
+    permit, rate_limited, read_json, reading as limit, records_in, refused, stamp, token, tree,
+    Artifact, Desk, HOUR, MACHINE,
 };
 use reading::{
     account, account_of, agree, credential, figures, fingerprints, groups, is_credential, list,
@@ -3088,6 +3089,103 @@ fn each_instance_of_a_matrix_job_is_its_own_group_named_by_its_instance() {
         let named = format!("acme/alpha · ci.yml / build [{instance}] · run 77 attempt 1");
         // Once among the sources and once in the table.
         assert_eq!(human.matches(&named).count(), 2, "{named} in {human}");
+    }
+}
+
+/// The instance keys the contract gives two jobs of one matrix: by their check runs, and where
+/// the runner names none, by their places in the matrix and its values.
+fn instance_keys() -> [[String; 2]; 2] {
+    let placed = |index: usize, values: &str| {
+        let digest = sha2::Sha256::digest(values);
+        let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
+        format!("m{index}-{hash}")
+    };
+    [
+        ["c48211733052".to_owned(), "c48211733053".to_owned()],
+        [placed(0, r#"{"shard":1}"#), placed(1, r#"{"shard":2}"#)],
+    ]
+}
+
+#[test]
+fn ci_fetch_keeps_the_recorded_calls_of_two_instances_of_one_matrix_job_apart() {
+    for instances in instance_keys() {
+        let (desk, _) = a_recording_desk();
+        // No prefix of a real token, so none of their types.
+        let mine = token("mine", "unknown");
+        for (name, value) in [
+            ("GH_TOKEN", mine.value().as_str()),
+            ("GITHUB_ACTIONS", "true"),
+            ("GITHUB_REPOSITORY", "acme/alpha"),
+            ("GITHUB_WORKFLOW", "ci.yml"),
+            ("GITHUB_JOB", "build"),
+            ("GITHUB_RUN_ID", "77"),
+            ("GITHUB_RUN_ATTEMPT", "1"),
+            ("RUNNER_OS", "Linux"),
+        ] {
+            desk.set(name, value);
+        }
+        let made = [3, 5];
+        let stores = [1, 2].map(|id| desk.path().join(format!("job-{id}")));
+        for ((instance, made), store) in instances.iter().zip(made).zip(&stores) {
+            desk.set(onevcs_usage::CI_INSTANCE_ENV, instance);
+            desk.set(onevcs_usage::DIR_ENV, &store.display().to_string());
+            for _ in 0..made {
+                let called = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
+                assert!({ called }.status().expect("the binary runs").success());
+            }
+        }
+        for name in [
+            onevcs_usage::CI_INSTANCE_ENV,
+            onevcs_usage::DIR_ENV,
+            "GITHUB_ACTIONS",
+        ] {
+            desk.unset(name);
+        }
+        let held = [(1, &stores[0]), (2, &stores[1])]
+            .map(|(id, store)| Artifact::left_in(id, store, now()));
+        let of_one_job = |artifact: &Artifact, instance: &str| {
+            let name = artifact
+                .name
+                .strip_suffix(&format!("-77-1-build-{instance}"));
+            assert!(name.is_some(), "{} names {instance}", artifact.name);
+        };
+        of_one_job(&held[0], &instances[0]);
+        of_one_job(&held[1], &instances[1]);
+        assert_ne!(held[0].name, held[1].name);
+        desk.lists("acme/alpha", &[held.to_vec()]);
+
+        let calls = stores.clone().map(|store| records_in(&store));
+        let reset = calls[0][0].rate_limit.as_ref().expect("a reading").reset;
+        let window_arg = reset.to_string();
+        let asked = ["--window", &window_arg, "--ci", "acme/alpha", "--by", "ci"];
+        // The window is live, so what the report itself asks of GitHub would count in it.
+        desk.set(onevcs_usage::DISABLE_ENV, "1");
+        let report = desk.report(&asked);
+
+        for (id, ((store, calls), instance)) in (1..).zip(stores.iter().zip(&calls).zip(&instances))
+        {
+            let kept = desk.store().join(format!("ci-cache/acme/alpha/{id}"));
+            let bytes = |root: &std::path::Path| -> Vec<(std::path::PathBuf, Vec<u8>)> {
+                let files = files(&root.join("records")).into_iter();
+                files.map(|(name, (holds, _))| (name, holds)).collect()
+            };
+            assert_eq!(
+                bytes(&kept),
+                bytes(store),
+                "{instance}'s own records, whole"
+            );
+            for call in calls {
+                let mut expected = job("acme/alpha", "build", "77");
+                expected.instance.clone_from(instance);
+                assert_eq!(call.ci.as_ref(), Some(&expected));
+            }
+        }
+        let section = credential(window(&report), mine);
+        let by_job: Vec<(Value, u64)> = rows(&section["answered"], "ci")
+            .into_iter()
+            .map(|(job, calls)| (job["instance"].clone(), calls))
+            .collect();
+        assert_eq!(by_job, [row(&instances[1], 5), row(&instances[0], 3)]);
     }
 }
 

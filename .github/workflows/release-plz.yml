@@ -69,6 +69,11 @@ jobs:
       group: release-plz
       cancel-in-progress: false
     steps:
+      # Records what the steps below spend of the token's quota through gh. First, so that
+      # it sees every call, and by repository and ref rather than by path, as GitHub runs no
+      # `pre` for an action a path names. At `main` because a release of the action is cut by
+      # this very job: one pinned to a tag that does not exist yet could never make it.
+      - uses: nickderobertis/onevcs/actions/github-usage@main
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

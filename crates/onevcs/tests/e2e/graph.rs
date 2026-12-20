@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 22] = [
+const GATE_PROJECTS: [&str; 23] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -43,6 +43,7 @@ const GATE_PROJECTS: [&str; 22] = [
     "onevcs-pool-workload",
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
+    "onevcs-usage-action",
     "onevcs-usage-ci-fetch",
     "onevcs-usage-compaction",
     "onevcs-usage-operations",
@@ -531,6 +532,50 @@ fn the_usage_report_s_project_follows_the_report_and_not_the_cli_s_other_command
 }
 
 #[test]
+fn the_usage_action_follows_what_its_job_runs_and_the_cross_jobs_follow_the_action() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("actions/github-usage/src/post.mjs", true),
+        ("crates/onevcs-usage/src/store.rs", true),
+        ("crates/onevcs/src/usage/shim.rs", true),
+        ("crates/onevcs/src/gh.rs", true),
+        ("crates/onevcs/release/npm-build.mjs", true),
+        ("crates/onevcs/src/publish.rs", false),
+        ("crates/onevcs/tests/e2e/usage_store.rs", false),
+        ("crates/onevcs/tests/usage-workload/budgets.yaml", false),
+        ("docs/contract.md", false),
+    ] {
+        assert!(checkout.root.join(path).is_file(), "{path} is there");
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "check"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        for target in ["onevcs-usage-action:test", "onevcs-usage-action:budgets"] {
+            assert_eq!(
+                tasks.contains(target),
+                expected,
+                "a change to {path} selected {tasks:?}"
+            );
+        }
+    }
+    // The action's test is required on Windows and macOS too, where CI runs what this allows.
+    checkout.branch_changing("change", &["actions/github-usage/action.yml"]);
+    checkout
+        .just(&["affected-rust"], &[("ONEVCS_NX_BASE_REF", "main")])
+        .succeeded()
+        .answered("true");
+    let quick = checkout.selected(
+        &["bash", "scripts/nx.sh", "run-many", "-t", "test-quick"],
+        &[],
+    );
+    assert!(
+        quick.contains("onevcs-usage-action:test-quick"),
+        "{quick:?}"
+    );
+}
+
+#[test]
 fn the_compaction_journeys_follow_the_store_and_what_writes_it_and_no_other_command() {
     let checkout = Checkout::new();
     for (path, expected) in [
@@ -649,13 +694,13 @@ fn the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for
         "an unchanged tree replays both"
     );
 
-    // The shim, and the processes around a `gh` behind it, are what the workload times, and no
-    // part of a report's fetch.
+    // The shim is what the workload times, and no part of a report's fetch, whose journeys
+    // record a job's calls through `onevcs gh` itself.
     for (path, fetches) in [
         ("crates/onevcs/src/gh.rs", true),
         ("crates/onevcs/src/usage/recording.rs", true),
         ("crates/onevcs/src/usage/shim.rs", false),
-        ("crates/onevcs/src/usage/processes.rs", false),
+        ("crates/onevcs/src/usage/processes.rs", true),
         ("crates/onevcs-usage/src/store.rs", true),
     ] {
         assert!(
@@ -679,7 +724,7 @@ fn the_usage_budgets_telemetry_is_made_again_for_recording_s_sources_and_not_for
         "crates/onevcs/tests/usage-workload/usage-budget.mjs",
     ] {
         checkout.append(path);
-        assert_eq!(ran(), (before.clone(), (6, 4)), "{path} is neither's input");
+        assert_eq!(ran(), (before.clone(), (6, 5)), "{path} is neither's input");
     }
 }
 
@@ -785,6 +830,7 @@ fn a_change_under_crates_reaches_the_crate_and_every_tier_that_reads_it() {
                     "onevcs-coverage-script",
                     "onevcs-graph",
                     "onevcs-pool-workload",
+                    "onevcs-usage-action",
                     "onevcs-usage-ci-fetch",
                     "onevcs-usage-compaction",
                     "onevcs-usage-workload",

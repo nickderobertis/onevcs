@@ -23,6 +23,13 @@ pip install onevcs-cli    # the same binary, prebuilt
 npm install -g onevcs-cli # likewise
 ```
 
+In GitHub Actions, one first step records what a job spends of GitHub's quota through `gh`,
+`onevcs` or `onetaskgraph`, prints it at the end, and keeps the records as the job's artifact:
+
+```yaml
+- uses: nickderobertis/onevcs/actions/github-usage@vX.Y.Z # a release of this crate
+```
+
 <!-- llmlint: ignore[no_redundant_instruction_pointers] this README is rendered on
 crates.io and docs.rs, where the repository is not otherwise in front of the reader — the
 pointer is the only path from the published crate back to its contract. -->

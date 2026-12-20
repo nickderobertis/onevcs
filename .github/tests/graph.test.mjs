@@ -716,6 +716,10 @@ test("the lockfile carry's push onto the release PR is a derived synchronize run
         const classify = classifier(h);
         const live = { pypi: true, npm: true, crate: true, releaseToken: true };
         const carry = "scripts/release-pr-carry.sh";
+        const carryCheckout = (s) =>
+            s["release-plz.yml"].jobs["release-plz"].steps.find((step) =>
+                step.uses?.startsWith("actions/checkout@"),
+            );
         const real = readFileSync(carry, "utf8");
         const derive = ({ mutate = () => {}, script = real } = {}) => {
             const sources = structuredClone(workflows());
@@ -785,8 +789,7 @@ test("the lockfile carry's push onto the release PR is a derived synchronize run
         // Pushed with the run's own token, the commit starts nothing.
         const ownToken = derive({
             mutate: (s) =>
-                (s["release-plz.yml"].jobs["release-plz"].steps[0].with.token =
-                    "${{ github.token }}"),
+                (carryCheckout(s).with.token = "${{ github.token }}"),
         });
         assert.equal(
             releaseHead(ownToken).some((e) => e.label === "pr-synchronize"),
@@ -812,10 +815,7 @@ test("the lockfile carry's push onto the release PR is a derived synchronize run
             [real.replace('origin "HEAD:refs/heads/$branch"', "--all"), () => {}, /unresolved push/],
             [
                 real,
-                (s) =>
-                    (s["release-plz.yml"].jobs["release-plz"].steps[0].with[
-                        "persist-credentials"
-                    ] = false),
+                (s) => (carryCheckout(s).with["persist-credentials"] = false),
                 /no persisted checkout credential/,
             ],
         ])

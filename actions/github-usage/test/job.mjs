@@ -120,6 +120,8 @@ export class Job {
       NPM_CONFIG_REGISTRY: `${origin}/npm/`,
       // Every request to a host that is not one of these services ends at them too.
       NODE_USE_ENV_PROXY: "1",
+      // Node 22 announces that variable as experimental at every start.
+      NODE_NO_WARNINGS: "1",
       ...Object.fromEntries(["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map((name) => [name, origin])),
       NO_PROXY: "127.0.0.1",
       no_proxy: "127.0.0.1",
