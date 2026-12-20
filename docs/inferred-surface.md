@@ -1180,9 +1180,12 @@ saying which. Four things were inferred, and the amendment states each as built:
 - **Only the five answer structs are `#[non_exhaustive]`.** A non-exhaustive request
   could not be built outside the crate without a constructor the contract does not name,
   so the three requests stay exhaustive.
-- **The revision is the first page's `ETag`.** New artifacts arrive at the top of a
-  newest-first listing, so an unchanged first page is an unchanged listing, and only that
-  one request is made conditional. `charged` counts every response but a 304, which is
+- **The revision is the first page's `ETag`, and the answer claims that page alone.** New
+  artifacts arrive at the top of a newest-first listing, so only that one request is made
+  conditional — which keeps a repeat with nothing new at one uncharged request. A 304
+  verifies the newest page and nothing older (an older artifact can still expire), so the
+  answer field is `newest_page_unchanged` rather than the plan's `unchanged`, by the
+  manager's ruling. `charged` counts every response but a 304, which is
   the rule GitHub states for its primary allowance.
 - **`--max-pages` defaults to 10** on the command line (a thousand items, past the 516
   `budget-results` artifacts the plan measured), and `0` is refused before any request as

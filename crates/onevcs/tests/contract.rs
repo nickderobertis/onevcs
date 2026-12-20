@@ -4329,7 +4329,7 @@ fn the_history_reads_amendment_declares_the_operations_and_shapes_they_answer() 
             a.complete,
         );
         let _: (Option<String>, bool, u32, QueryCost) =
-            (a.revision, a.unchanged, a.charged, a.cost);
+            (a.revision, a.newest_page_unchanged, a.charged, a.cost);
     };
     let _ = |c: CommitFacts| -> (
         CommitSha,
@@ -4373,7 +4373,7 @@ fn the_history_reads_amendment_declares_the_operations_and_shapes_they_answer() 
             "pub same_repository: bool,          // false when the run's head is a fork's",
             "}",
             "pub struct NamedArtifacts { pub schema_version: u32, pub repository: String, pub name: String, pub artifacts: Vec<NamedArtifact>, pub complete: bool,",
-            "pub revision: Option<String>, pub unchanged: bool, pub charged: u32, pub cost: QueryCost }",
+            "pub revision: Option<String>, pub newest_page_unchanged: bool, pub charged: u32, pub cost: QueryCost }",
             "pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts>;",
             "pub struct CommitsRequest { pub repo: RepositorySlug, pub branch: String, pub after: Option<CommitSha>, pub since: Option<Timestamp>, pub max_pages: u32 }",
             "pub struct CommitFacts { pub sha: CommitSha, pub parents: Vec<CommitSha>, pub summary: String, pub author: String, pub committed_at: Timestamp, pub url: Option<String> }",

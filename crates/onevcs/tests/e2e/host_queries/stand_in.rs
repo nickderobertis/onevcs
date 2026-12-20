@@ -564,7 +564,7 @@ fn every_artifact_of_a_name_is_listed_newest_first_across_pages_with_its_run() {
     assert_eq!(ids(&answer), ["905", "904", "902", "901", "900"]);
     assert_eq!(answer["name"], "budget-results");
     assert_eq!(answer["complete"], true);
-    assert_eq!(answer["unchanged"], false);
+    assert_eq!(answer["newest_page_unchanged"], false);
     assert!(
         answer["revision"]
             .as_str()
@@ -642,7 +642,7 @@ fn after_a_known_artifact_one_request_answers_only_what_is_newer() {
 }
 
 #[test]
-fn a_listing_asked_again_with_its_revision_is_unchanged_and_uncharged_until_it_changes() {
+fn a_listing_asked_again_with_its_revision_is_uncharged_until_its_newest_page_changes() {
     let host = StandIn::start(budget_world());
     let first = host.answer(&[
         "artifacts",
@@ -666,7 +666,7 @@ fn a_listing_asked_again_with_its_revision_is_unchanged_and_uncharged_until_it_c
         "--if-changed-from",
         &revision,
     ]);
-    assert_eq!(again["unchanged"], true, "{again}");
+    assert_eq!(again["newest_page_unchanged"], true, "{again}");
     assert_eq!(again["artifacts"], json!([]));
     assert_eq!(again["charged"], 0);
     // The conditional request is still a request sent.
@@ -691,11 +691,49 @@ fn a_listing_asked_again_with_its_revision_is_unchanged_and_uncharged_until_it_c
         "--if-changed-from",
         &revision,
     ]);
-    assert_eq!(changed["unchanged"], false, "{changed}");
+    assert_eq!(changed["newest_page_unchanged"], false, "{changed}");
     assert_eq!(ids(&changed), ["906"]);
     assert_eq!(changed["charged"], 1);
     assert_eq!(changed["cost"]["rest_requests"], 1);
     assert_ne!(changed["revision"], revision.as_str());
+}
+
+/// The documented limit of a revision: only the newest page is asked again, so a change
+/// on an older page alone goes unseen until the caller lists without the revision.
+#[test]
+fn a_revision_vouches_for_the_newest_page_only_and_a_change_on_an_older_one_goes_unseen() {
+    let host = StandIn::start(budget_world());
+    let first = host.answer(&["artifacts", "--repo", REPO, "--name", "budget-results"]);
+    assert_eq!(first["artifacts"][3]["expired"], false, "{first}");
+    let revision = first["revision"].as_str().expect("a revision").to_owned();
+
+    // Artifact 901 expires; it sits on the third page, past the newest.
+    let older = host
+        .world()
+        .artifacts
+        .iter()
+        .position(|a| a["id"] == 901)
+        .expect("artifact 901");
+    host.world().artifacts[older]["expired"] = json!(true);
+
+    let again = host.answer(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "budget-results",
+        "--if-changed-from",
+        &revision,
+    ]);
+    assert_eq!(again["newest_page_unchanged"], true, "{again}");
+    assert_eq!(again["artifacts"], json!([]));
+    assert_eq!(again["charged"], 0);
+    assert_eq!(again["cost"]["rest_requests"], 1);
+
+    let relisted = host.answer(&["artifacts", "--repo", REPO, "--name", "budget-results"]);
+    assert_eq!(relisted["newest_page_unchanged"], false);
+    assert_eq!(relisted["artifacts"][3]["id"], "901");
+    assert_eq!(relisted["artifacts"][3]["expired"], true, "{relisted}");
 }
 
 #[test]
@@ -784,7 +822,7 @@ fn a_page_bound_reached_first_answers_incomplete_and_a_failed_page_is_an_error_w
         "--max-pages",
         "1",
     ]);
-    assert_eq!(asked["unchanged"], false, "{asked}");
+    assert_eq!(asked["newest_page_unchanged"], false, "{asked}");
     assert_eq!(asked["cost"]["rest_requests"], 1, "{asked}");
 }
 
@@ -1073,7 +1111,7 @@ fn a_revision_is_null_where_the_host_sends_none_it_can_send_back_and_kept_on_a_b
         "--if-changed-from",
         &revision,
     ]);
-    assert_eq!(again["unchanged"], true, "{again}");
+    assert_eq!(again["newest_page_unchanged"], true, "{again}");
     assert_eq!(
         again["revision"],
         revision.as_str(),

@@ -514,8 +514,8 @@ pub struct HostNamedArtifactsArgs {
     /// The newest artifact id an earlier answer held; only newer artifacts are listed.
     #[arg(long, value_name = "ID")]
     pub after: Option<PositiveId>,
-    /// The `revision` an earlier answer gave; unchanged, the answer is `unchanged: true`
-    /// and the host is not charged.
+    /// The `revision` an earlier answer gave; where the newest page is unchanged, the
+    /// answer is `newest_page_unchanged: true` and the host is not charged.
     #[arg(long, value_name = "REVISION")]
     pub if_changed_from: Option<String>,
     /// The most pages of 100 read.

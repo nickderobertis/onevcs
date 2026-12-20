@@ -618,8 +618,9 @@ pub struct NamedArtifactsRequest {
     /// The newest artifact id an earlier answer held: the listing stops at the page
     /// holding it and leaves out it and everything older.
     pub after: Option<PositiveId>,
-    /// The `revision` an earlier answer to the same question gave: asked conditionally,
-    /// so an unchanged listing answers `unchanged` and is not charged.
+    /// The `revision` an earlier answer to the same question gave: the newest page is
+    /// asked conditionally, so where it is unchanged the answer is
+    /// `newest_page_unchanged` and is not charged. Older pages are not asked again.
     pub if_changed_from: Option<String>,
     /// The most pages read; at least 1.
     pub max_pages: u32,
@@ -664,15 +665,18 @@ pub struct NamedArtifacts {
     pub repository: String,
     /// The artifact name asked about.
     pub name: String,
-    /// The artifacts, newest first; `[]` when `unchanged`.
+    /// The artifacts, newest first; `[]` when `newest_page_unchanged`.
     pub artifacts: Vec<NamedArtifact>,
     /// `false` only when `max_pages` ended the walk before the listing did.
     pub complete: bool,
     /// The mark to hand back as `if_changed_from`, opaque; `null` where the host gave
     /// none.
     pub revision: Option<String>,
-    /// Whether the listing is unchanged since `if_changed_from`.
-    pub unchanged: bool,
+    /// Whether the host answered the newest page unchanged since `if_changed_from`
+    /// (304): no artifact was added to or removed from that page. Older pages are not
+    /// asked, so a change only there (one expiring, say) goes unseen; a caller that
+    /// needs those lists again without the revision.
+    pub newest_page_unchanged: bool,
     /// The requests the host's allowance was charged for: a conditional request the
     /// host answered unchanged is not.
     pub charged: u32,
@@ -1233,14 +1237,14 @@ pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<Named
                       artifacts: Vec<NamedArtifact>,
                       complete: bool,
                       revision: Option<String>,
-                      unchanged: bool| NamedArtifacts {
+                      newest_page_unchanged: bool| NamedArtifacts {
             schema_version: HOST_QUERY_SCHEMA_VERSION,
             repository: request.repo.as_str().to_owned(),
             name: request.name.clone(),
             artifacts,
             complete,
             revision,
-            unchanged,
+            newest_page_unchanged,
             charged: reader.charged,
             cost: reader.cost(),
         };

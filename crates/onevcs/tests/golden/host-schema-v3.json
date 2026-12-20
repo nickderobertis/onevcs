@@ -1196,7 +1196,7 @@
         "type": "string"
       },
       "artifacts": {
-        "description": "The artifacts, newest first; `[]` when `unchanged`.",
+        "description": "The artifacts, newest first; `[]` when `newest_page_unchanged`.",
         "type": "array",
         "items": {
           "$ref": "#/$defs/NamedArtifact"
@@ -1213,8 +1213,8 @@
           "null"
         ]
       },
-      "unchanged": {
-        "description": "Whether the listing is unchanged since `if_changed_from`.",
+      "newest_page_unchanged": {
+        "description": "Whether the host answered the newest page unchanged since `if_changed_from`\n(304): no artifact was added to or removed from that page. Older pages are not\nasked, so a change only there (one expiring, say) goes unseen; a caller that\nneeds those lists again without the revision.",
         "type": "boolean"
       },
       "charged": {
@@ -1234,7 +1234,7 @@
       "name",
       "artifacts",
       "complete",
-      "unchanged",
+      "newest_page_unchanged",
       "charged",
       "cost"
     ],

@@ -7921,7 +7921,7 @@ pub struct NamedArtifact {
     pub same_repository: bool,          // false when the run's head is a fork's
 }
 pub struct NamedArtifacts { pub schema_version: u32, pub repository: String, pub name: String, pub artifacts: Vec<NamedArtifact>, pub complete: bool,
-    pub revision: Option<String>, pub unchanged: bool, pub charged: u32, pub cost: QueryCost }
+    pub revision: Option<String>, pub newest_page_unchanged: bool, pub charged: u32, pub cost: QueryCost }
 pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts>;
 
 pub struct CommitsRequest { pub repo: RepositorySlug, pub branch: String, pub after: Option<CommitSha>, pub since: Option<Timestamp>, pub max_pages: u32 }
@@ -7963,16 +7963,24 @@ failure's object and exit status holds for these three as well.
   holding that artifact id or commit and leaves out it and everything older, so asking again
   for a repository where nothing is new costs one request. An id the listing never reaches
   leaves the listing read to its end or its bound.
-- **A revision makes the repeat free.** `revision` is the listing's first page's `ETag`,
+- **A revision makes the repeat free, and vouches for the newest page only.** `revision` is
+  the listing's newest (first) page's `ETag`,
   opaque to the caller and `null` where the host gave none. Asked with `--if-changed-from`
   carrying the `revision` an earlier answer gave for the same question, the first page is
   asked conditionally (`If-None-Match`); GitHub answers 304 and does not charge for it, and
-  the answer is `unchanged: true` with `artifacts: []`, `charged: 0`, `complete: true` — no
+  the answer is `newest_page_unchanged: true` with `artifacts: []`, `charged: 0`, `complete: true` — no
   bound ended a walk, since there was nothing to walk — and as its `revision` the one it was
   asked with, byte for byte: GitHub's 304 names the same `ETag` in its strong spelling. A revision that is
-  not printable ASCII of at most 200 bytes is refused before any request.
+  not printable ASCII of at most 200 bytes is refused before any request. That 304 says
+  only that no artifact was added to or removed from the newest page, where every new
+  artifact appears; older pages are not asked again, so a change confined to them (an
+  artifact expiring, say) goes unseen, and a caller that needs those lists again without
+  the revision. *(The plan's contract block named this field `unchanged`; it is
+  `newest_page_unchanged` by the manager's ruling, since `unchanged` claimed the whole
+  listing, which one conditional request does not verify.)*
 - **Sent and charged are two counts.** `cost` keeps its meaning — every request sent,
-  charged or not — so an unchanged listing is one request in `cost` and 0 in `charged`.
+  charged or not — so a repeat whose newest page is unchanged is one request in `cost` and 0 in
+  `charged`.
   `charged` counts the responses the host's allowance was charged for: every one but a 304.
 - **`complete` is false only when `--max-pages` ended the walk first.** The bound is at
   least 1 (`0` is refused before any request) and is 10 pages, a thousand items, where the
@@ -7995,7 +8003,7 @@ Every answer's keys, in the order an answer writes them, with the fields that ma
 
 ```json
 {
-  "artifacts": ["schema_version", "repository", "name", "artifacts", "complete", "revision", "unchanged", "charged", "cost"],
+  "artifacts": ["schema_version", "repository", "name", "artifacts", "complete", "revision", "newest_page_unchanged", "charged", "cost"],
   "artifact": ["id", "size_bytes", "expired", "created_at", "expires_at", "run_id", "run_attempt", "head_branch", "head_sha", "same_repository"],
   "commits": ["schema_version", "repository", "branch", "commits", "complete", "cost"],
   "commit-facts": ["sha", "parents", "summary", "author", "committed_at", "url"],
