@@ -40,6 +40,7 @@ use crate::host::{ChangeId, CheckSource, CheckState, Hosting};
 use crate::landed::{self, Landed};
 use crate::preserve::{ALREADY_ON_ORIGIN, PUSHED};
 use crate::publish::{self, DraftReason};
+use crate::recovery_cache::{self, Found};
 use crate::registry::Registry;
 use crate::releases::TargetName;
 use crate::rules::{Approvals, MergePolicy};
@@ -1086,6 +1087,7 @@ fn judge(
     for holder in holders {
         let asked = git::Asked::borrowing(&holder.path, under.lent);
         let compared = vcs::judged_against(asked, under.base, current.as_ref());
+        let work = recovery_cache::begin(&holder.path, &under.work.branch, &compared);
         // A copy git will not read is one this read goes on without. It is a *copy*
         // of the work, not the work — every other copy still holds the branch, and
         // the records that decide a landing are not in it at all — so a torn one is
@@ -1098,7 +1100,10 @@ fn judge(
             under.recorded,
             under.trailers,
         ) {
-            Ok(verdict) => judged.push((holder.path.clone(), compared, verdict)),
+            Ok(verdict) => {
+                work.end(Found::finished(verdict.is_landed()));
+                judged.push((holder.path.clone(), compared, verdict));
+            }
             Err(failure) => unread.push(unreadable(
                 &holder.path,
                 &failure.to_string(),

@@ -37,6 +37,7 @@ use serde_json::{json, Map, Value};
 
 use crate::error::{self, Error, Result};
 use crate::event::EventKind;
+use crate::recovery_cache::Reader;
 use crate::registry::Registry;
 use crate::remainder::Remainder;
 use crate::rules::BaseMerge as RulesBaseMerge;
@@ -847,6 +848,7 @@ pub fn holders(repo: &str) -> Result<Vec<SessionHolder>> {
     // per record re-read every record on the host once per record on the host.
     let records = all()?;
     let holders = proof_pass(
+        Reader::Holders,
         &records,
         |record| record.identity == resolution.key,
         |record, spent| (!spent).then(|| SessionHolder::from(record.clone())),
@@ -910,6 +912,7 @@ pub(crate) fn holders_proved_alone(repo: &str) -> Result<Vec<SessionHolder>> {
 /// branches, so it lists the directory once for both.
 pub(crate) fn spent_among(listed: &[Record]) -> Result<Vec<Record>> {
     proof_pass(
+        Reader::Sweep,
         listed,
         |_| true,
         |record, spent| spent.then(|| record.clone()),
@@ -931,6 +934,7 @@ pub(crate) fn spent_among(listed: &[Record]) -> Result<Vec<Record>> {
 /// whole pass, since nothing in it writes: every record of an identity reads the same
 /// base and the same places.
 fn proof_pass<T>(
+    reader: Reader,
     listed: &[Record],
     asked: impl Fn(&Record) -> bool,
     keep: impl Fn(&Record, bool) -> Option<T>,
@@ -939,7 +943,7 @@ fn proof_pass<T>(
     let work = RecordWork::read(listed)?;
     let proofs = RecordProofs::of(&work);
     let mut kept = Vec::new();
-    crate::recovery_cache::scope(|| {
+    crate::recovery_cache::scope_for(reader, || {
         git::memoized(|| -> Result<()> {
             for record in listed.iter().filter(|record| asked(record)) {
                 kept.extend(keep(record, spent(record, &open, &proofs)?));

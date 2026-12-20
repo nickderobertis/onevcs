@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 use crate::error::{self, Error, Result};
 use crate::host::Sha;
+use crate::recovery_cache::Found;
 use crate::{ids, lock};
 
 mod kept;
@@ -385,11 +386,12 @@ fn run_fed(
         .is_none()
         .then(|| crate::recovery_cache::query(args, cwd, env))
         .flatten();
+    let proof = reusable.as_ref().map(crate::recovery_cache::Query::name);
     if let Some(output) = reusable
         .as_ref()
         .and_then(crate::recovery_cache::Query::read)
     {
-        reads::remember(args, cwd, env, &output);
+        reads::remember_proved(args, cwd, env, &output, proof.as_deref());
         return Ok(output);
     }
     // The one-name reads answered from a repository opened for this call alone,
@@ -473,7 +475,7 @@ fn run_fed(
         reusable.write(&output);
     }
     if input.is_none() {
-        reads::remember(args, cwd, env, &output);
+        reads::remember_proved(args, cwd, env, &output, proof.as_deref());
     }
     if let Some(stamped) = stamped {
         kept::keep(args, cwd, env, stamped, &output);
@@ -595,11 +597,28 @@ mod reads {
 
     type Key = (Option<PathBuf>, Vec<String>, Vec<(String, String)>);
 
+    /// An answer, and the recovery proof on disk it came from or went to, where it did.
+    #[derive(Clone)]
+    struct Remembered {
+        output: Output,
+        proof: Option<String>,
+    }
+
+    impl Remembered {
+        /// The answer, which is its proof used once more by whatever asked again.
+        fn answer(self) -> Output {
+            if let Some(proof) = &self.proof {
+                crate::recovery_cache::reused(proof);
+            }
+            self.output
+        }
+    }
+
     thread_local! {
         static DEPTH: Cell<usize> = const { Cell::new(0) };
-        static MEMO: RefCell<HashMap<Key, Output>> = RefCell::new(HashMap::new());
+        static MEMO: RefCell<HashMap<Key, Remembered>> = RefCell::new(HashMap::new());
         /// The answers no write inside the scope can move, kept past every write.
-        static SETTLED: RefCell<HashMap<Key, Output>> = RefCell::new(HashMap::new());
+        static SETTLED: RefCell<HashMap<Key, Remembered>> = RefCell::new(HashMap::new());
         /// The same two questions answered in process rather than by git, under the
         /// same rule: a commit held and either answer about ancestry are kept past
         /// every write, and a commit not held is asked again after one.
@@ -743,10 +762,12 @@ mod reads {
         }
         let asked = key(args, cwd, env);
         if let Some(settled) = SETTLED.with(|settled| settled.borrow().get(&asked).cloned()) {
-            return Some(settled);
+            return Some(settled.answer());
         }
         if remembered(args) {
-            return MEMO.with(|memo| memo.borrow().get(&asked).cloned());
+            return MEMO
+                .with(|memo| memo.borrow().get(&asked).cloned())
+                .map(Remembered::answer);
         }
         if !harmless(args) {
             MEMO.with(|memo| memo.borrow_mut().clear());
@@ -764,17 +785,31 @@ mod reads {
         env: &[(String, String)],
         output: &Output,
     ) {
+        remember_proved(args, cwd, env, output, None);
+    }
+
+    /// [`remember`] an answer whose recovery proof is the file `proof`.
+    pub(super) fn remember_proved(
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &[(String, String)],
+        output: &Output,
+        proof: Option<&str>,
+    ) {
         if active() && remembered(args) {
+            let answer = Remembered {
+                output: output.clone(),
+                proof: proof.map(str::to_owned),
+            };
             if settled(args, output) {
                 SETTLED.with(|settled| {
                     settled
                         .borrow_mut()
-                        .insert(key(args, cwd, env), output.clone());
+                        .insert(key(args, cwd, env), answer.clone());
                 });
             }
             MEMO.with(|memo| {
-                memo.borrow_mut()
-                    .insert(key(args, cwd, env), output.clone());
+                memo.borrow_mut().insert(key(args, cwd, env), answer);
             });
         }
     }
@@ -3506,23 +3541,33 @@ pub fn unpublished_branches_among(
 
 /// What a read of unpublished branches does when one branch's count cannot be made.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Undecided {
+enum Undecided<'a> {
     /// Refuses the whole read, the way a close or a reclamation needs.
     Refuse,
-    /// Lists the branch for its row to say so, keeping the host's other answers.
-    List,
+    /// Lists the branch for its row to say so, keeping the host's other answers. Each
+    /// count is recorded as work about its branch, compared with this base and the
+    /// commit it stands at.
+    List { base: &'a str, at: &'a str },
 }
 
 /// [`unpublished_branches_among`] for a report that keeps answering when one branch's
 /// count cannot be made: that branch is listed, for its row to say what could not be
-/// decided, rather than failing the rest of the host's answer.
+/// decided, rather than failing the rest of the host's answer. `base` is the checkout's
+/// own, and the commit it is judged to stand at.
 pub(crate) fn unpublished_branches_answering(
     cwd: &Path,
+    (base, at): (&str, &str),
     keep: impl Fn(&str) -> bool,
     listed_anyway: &BTreeSet<String>,
     based_on: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<(String, String)>> {
-    unpublished_among(cwd, keep, listed_anyway, based_on, Undecided::List)
+    unpublished_among(
+        cwd,
+        keep,
+        listed_anyway,
+        based_on,
+        Undecided::List { base, at },
+    )
 }
 
 fn unpublished_among(
@@ -3530,7 +3575,7 @@ fn unpublished_among(
     keep: impl Fn(&str) -> bool,
     listed_anyway: &BTreeSet<String>,
     based_on: impl Fn(&str) -> Option<String>,
-    undecided: Undecided,
+    undecided: Undecided<'_>,
 ) -> Result<Vec<(String, String)>> {
     let native = crate::native_refs::heads(cwd).zip(crate::native_refs::remote_tips(cwd, "origin"));
     let (heads, origin_tips) = if let Some((heads, origin)) = native {
@@ -3601,7 +3646,7 @@ fn unpublished_among(
             }
             let given = run_given(cwd, &["rev-list", "--stdin", "--"], input.as_bytes())?;
             if !given.ok() || !given.read_failures.is_empty() {
-                if undecided == Undecided::List {
+                if undecided != Undecided::Refuse {
                     // llmlint: ignore[changed_behavior_has_e2e] a walk over thousands of
                     // refs failing is object damage the row journey reaches through the
                     // per-branch count below; only the size of the list differs here.
@@ -3652,10 +3697,25 @@ fn unpublished_among(
             continue;
         }
         let carried: Vec<&str> = base.iter().map(String::as_str).collect();
-        match unpublished_ahead(cwd, &tip, &carried) {
+        let work = match undecided {
+            Undecided::List { at, .. } => Some(crate::recovery_cache::begin(cwd, &tip, at)),
+            Undecided::Refuse => None,
+        };
+        let counted = unpublished_ahead(cwd, &tip, &carried);
+        if let (Some(work), Ok(ahead)) = (work, &counted) {
+            // Nothing beyond the origin's refs is nothing beyond its base — except for the
+            // base's own name, a copy of which every clone holds and none is finished with.
+            let is_base = matches!(undecided, Undecided::List { base, .. } if base == branch);
+            work.end(if *ahead == 0 && !is_base {
+                Found::Finished
+            } else {
+                Found::Unsaid
+            });
+        }
+        match counted {
             Ok(ahead) if ahead > 0 => unpublished.push((branch, tip)),
             Ok(_) => {}
-            Err(_) if undecided == Undecided::List => unpublished.push((branch, tip)),
+            Err(_) if undecided != Undecided::Refuse => unpublished.push((branch, tip)),
             Err(refused) => return Err(refused),
         }
     }

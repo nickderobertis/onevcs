@@ -935,7 +935,26 @@ fn refs_moving(at: &Path) -> bool {
         || std::fs::metadata(common.join("packed-refs")).is_ok_and(|meta| recent(&meta))
         || moving(&common.join("refs"))
 }
+/// Every ref of a checkout and every commit one names, or `None` where they cannot all
+/// be read in process now. Takes no turn, starts no git and keeps nothing on disk, so it
+/// may be asked of any checkout outside a read.
+pub(crate) fn every_ref_and_commit(repo: &Path) -> Option<std::collections::HashSet<String>> {
+    let snapshot = snapshot_keeping(repo, false)?;
+    Some(
+        snapshot
+            .tips
+            .into_iter()
+            .flat_map(|(name, tip)| [name, tip.to_string()])
+            .collect(),
+    )
+}
 fn snapshot(at: &Path) -> Option<Snapshot> {
+    snapshot_keeping(at, true)
+}
+/// `keeping` is whether the loose refs read are kept for a later read's use.
+// llmlint: ignore[invalid_states_unrepresentable] one private switch with two callers,
+// both beside it.
+fn snapshot_keeping(at: &Path, keeping: bool) -> Option<Snapshot> {
     if !Path::new(crate::git::git_program()).is_absolute()
         || crate::recovery_cache::has_git_overrides()
     {
@@ -992,7 +1011,9 @@ fn snapshot(at: &Path) -> Option<Snapshot> {
             &mut kept,
         )?;
     }
-    kept.save();
+    if keeping {
+        kept.save();
+    }
     canonical_value(&std::fs::read(directory.join("HEAD")).ok()?)?;
     // Gathered and then merged with the loose refs in one pass rather than inserted one
     // by one: a checkout's packed refs number in the thousands, and building maps of them
