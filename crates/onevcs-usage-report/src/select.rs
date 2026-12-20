@@ -71,7 +71,8 @@ impl Chosen {
         }
     }
 
-    /// The time asked about.
+    /// What the question itself covers, which is what retention is judged by: `read_span` is
+    /// wider, and its margin being gone is nothing a person asked about.
     fn asked(self) -> (i64, i64) {
         match self {
             Self::Live { now } => (now - HOUR, now),

@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use time::{Date, Duration, OffsetDateTime};
@@ -37,6 +37,9 @@ const STARTED_FOR: Duration = Duration::hours(1);
 
 const LOCK: &str = "compaction.lock";
 const STATE: &str = "compaction.json";
+/// Held while `compaction.json` is read and replaced, so that of several recorders that find a
+/// compaction due one starts it, and none writes over what a compaction that finished said.
+const STATE_LOCK: &str = "compaction.json.lock";
 
 /// What [`compact`](super::compact) came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +91,7 @@ pub(super) fn compact() -> Result<Compaction> {
         }
         _ => {}
     }
-    let Some(_turn) = lock::try_exclusive_at(&root.join(LOCK))? else {
+    let Some(_turn) = lock::try_exclusive_at(lock::unlinked(&root.join(LOCK))?)? else {
         return Ok(Compaction::AlreadyRunning);
     };
     let mut pass = Pass {
@@ -98,11 +101,14 @@ pub(super) fn compact() -> Result<Compaction> {
     };
     pass.records(&root.join("records"));
     pass.ci_cache(&root.join("ci-cache"));
+    let state_lock = root.join(STATE_LOCK);
+    let _state = lock::exclusive_at(lock::unlinked(&state_lock)?)?;
     pass.leftovers(&root);
     if let Some(failed) = pass.failed {
         return Err(failed);
     }
     State {
+        schema_version: SCHEMA_VERSION,
         compacted_at: Some(Stamp(OffsetDateTime::now_utc())),
         started_at: None,
     }
@@ -110,7 +116,8 @@ pub(super) fn compact() -> Result<Compaction> {
     Ok(Compaction::Finished(pass.done))
 }
 
-/// One compaction under way. What it cannot do it passes over, keeping the first failure.
+/// One compaction under way. What it cannot do it passes over, so that one file nobody may touch
+/// does not stop the store being kept small, and it fails naming the first.
 struct Pass {
     now: OffsetDateTime,
     done: Compacted,
@@ -118,7 +125,6 @@ struct Pass {
 }
 
 impl Pass {
-    /// What `step` answered, or nothing where it failed.
     fn went<T>(&mut self, step: Result<T>) -> Option<T> {
         match step {
             Ok(answer) => Some(answer),
@@ -167,12 +173,12 @@ impl Pass {
     fn ci_artifacts(&mut self, repository: &Path) -> Result<()> {
         let now = self.now;
         let is_over = |entry: &Entry| {
-            entry.is_temporary() || (entry.is_directory && has_expired(&entry.path, now))
+            entry.is_unfinished() || (entry.is_artifact() && has_expired(&entry.path, now))
         };
         if !entries(repository)?.iter().any(is_over) {
             return Ok(());
         }
-        let _turn = lock::exclusive_at(&repository.join("listing.lock"))?;
+        let _turn = lock::exclusive_at(lock::unlinked(&repository.join("listing.lock"))?)?;
         for entry in entries(repository)?.iter().filter(|entry| is_over(entry)) {
             // `artifact.json` goes last: it is what tells the next compaction to go on, were
             // this one ended here.
@@ -182,18 +188,18 @@ impl Pass {
                 Ok(())
             };
             let removed = emptied.and_then(|()| remove(&entry.path));
-            if self.went(removed).is_some() && !entry.is_temporary() {
+            if self.went(removed).is_some() && !entry.is_unfinished() {
                 self.done.ci_artifacts_deleted += 1;
             }
         }
         Ok(())
     }
 
-    /// Deletes what a process ended while it replaced the state file left. One still at it then
-    /// starts no compaction, which this one is.
+    /// Deletes what a process ended while it replaced the state file left. None is still at it:
+    /// the file's lock is held.
     fn leftovers(&mut self, root: &Path) {
         for entry in self.went(entries(root)).unwrap_or_default() {
-            if entry.name.starts_with(&format!(".{STATE}.")) {
+            if home::is_unfinished_write(&entry.name, STATE) {
                 self.went(remove(&entry.path));
             }
         }
@@ -257,7 +263,7 @@ fn compress(day: &Path, hour: u8) -> Result<bool> {
 #[derive(Deserialize)]
 struct KeptArtifact {
     schema_version: u32,
-    expires_at: String,
+    expires_at: Stamp,
 }
 
 /// Whether `entry` is a kept artifact GitHub no longer has. One that does not say is left: the
@@ -267,8 +273,7 @@ fn has_expired(entry: &Path, now: OffsetDateTime) -> bool {
         .ok()
         .and_then(|text| serde_json::from_str::<KeptArtifact>(&text).ok())
         .filter(|kept| kept.schema_version == SCHEMA_VERSION)
-        .and_then(|kept| OffsetDateTime::parse(&kept.expires_at, &Rfc3339).ok())
-        .is_some_and(|expires| expires <= now)
+        .is_some_and(|kept| kept.expires_at.0 <= now)
 }
 
 struct Entry {
@@ -279,10 +284,19 @@ struct Entry {
 }
 
 impl Entry {
-    /// Whether it is something not yet under its own name, as every writer of the CI cache
-    /// spells one.
-    fn is_temporary(&self) -> bool {
-        self.name.starts_with('.')
+    /// Whether it is what a report that was ended left of an artifact it was unpacking or of a
+    /// listing it was replacing. Anything else hidden is somebody's own.
+    fn is_unfinished(&self) -> bool {
+        if self.is_directory {
+            self.name.starts_with(".unpacking-")
+        } else {
+            home::is_unfinished_write(&self.name, "listing.json")
+        }
+    }
+
+    /// Whether it is named as a kept artifact is: by GitHub's id of it.
+    fn is_artifact(&self) -> bool {
+        self.is_directory && self.name.parse::<u64>().is_ok()
     }
 
     /// When the day this is the records of began, where it is one's.
@@ -338,7 +352,7 @@ fn directories(directory: &Path) -> Result<Vec<Entry>> {
 fn has_work(day: &Entry, begins: OffsetDateTime, now: OffsetDateTime) -> bool {
     let is_compressible = |hour: u8| {
         is_old(begins + Duration::hours(hour.into()), now)
-            && day.path.join(format!("{hour:02}.jsonl")).exists()
+            && is_file(&day.path.join(format!("{hour:02}.jsonl"))).unwrap_or(false)
     };
     is_spent(begins, now) || (0..24).any(is_compressible)
 }
@@ -360,12 +374,16 @@ fn remove(path: &Path) -> Result<()> {
 
 /// When this store was last compacted, and when a recording process last started a compaction
 /// that has not finished: `compaction.json`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct State {
+    schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     compacted_at: Option<Stamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     started_at: Option<Stamp>,
 }
 
+/// A moment as the store's files write one.
 #[derive(Debug, Clone, Copy)]
 struct Stamp(OffsetDateTime);
 
@@ -376,36 +394,32 @@ impl Stamp {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Written {
-    schema_version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    compacted_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    started_at: Option<String>,
+impl Serialize for Stamp {
+    fn serialize<S: Serializer>(&self, to: S) -> std::result::Result<S::Ok, S::Error> {
+        to.serialize_str(&ids::stamp(self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Stamp {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Self, D::Error> {
+        OffsetDateTime::parse(&String::deserialize(from)?, &Rfc3339)
+            .map(Self)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 impl State {
     /// What `root` holds. A file this build cannot read says nothing, and is replaced.
     fn of(root: &Path) -> Self {
-        let written = std::fs::read_to_string(root.join(STATE))
+        std::fs::read_to_string(root.join(STATE))
             .ok()
-            .and_then(|text| serde_json::from_str::<Written>(&text).ok())
-            .filter(|written| written.schema_version == SCHEMA_VERSION);
-        let moment = |text: String| Some(Stamp(OffsetDateTime::parse(&text, &Rfc3339).ok()?));
-        written.map_or_else(Self::default, |written| Self {
-            compacted_at: written.compacted_at.and_then(moment),
-            started_at: written.started_at.and_then(moment),
-        })
+            .and_then(|text| serde_json::from_str::<Self>(&text).ok())
+            .filter(|state| state.schema_version == SCHEMA_VERSION)
+            .unwrap_or_default()
     }
 
     fn keep(&self, root: &Path) -> Result<()> {
-        let written = Written {
-            schema_version: SCHEMA_VERSION,
-            compacted_at: self.compacted_at.map(|at| ids::stamp(at.0)),
-            started_at: self.started_at.map(|at| ids::stamp(at.0)),
-        };
-        let text = serde_json::to_string(&written)
+        let text = serde_json::to_string(self)
             .map_err(|e| error::invalid(format!("cannot write {STATE}: {e}")))?;
         home::atomic_write(&root.join(STATE), &format!("{text}\n"))
     }
@@ -442,21 +456,31 @@ pub(super) fn start_if_due() {
 fn started() -> Option<()> {
     let root = std::path::absolute(onevcs_usage::root()?).ok()?;
     let now = OffsetDateTime::now_utc();
-    let state = State::of(&root);
-    if !state.is_due(&root, now) {
+    if !State::of(&root).is_due(&root, now) {
         return None;
     }
     // A program that links this library has no `usage compact` to be run as.
     let program = std::env::current_exe()
         .ok()
         .filter(|program| program.file_stem().is_some_and(|name| name == "onevcs"))?;
-    // Written first, so that a store that cannot say one was started has none started.
-    State {
-        started_at: Some(Stamp(now)),
-        ..state
+    {
+        // Never waited for: whoever holds it is starting one, or has finished one.
+        let state_lock = root.join(STATE_LOCK);
+        let _state = lock::try_exclusive_at(lock::unlinked(&state_lock).ok()?).ok()??;
+        // Asked again, since another recorder may have started one before this had the lock.
+        let state = State::of(&root);
+        if !state.is_due(&root, now) {
+            return None;
+        }
+        // Written first, so that a store that cannot say one was started has none started.
+        State {
+            schema_version: SCHEMA_VERSION,
+            started_at: Some(Stamp(now)),
+            ..state
+        }
+        .keep(&root)
+        .ok()?;
     }
-    .keep(&root)
-    .ok()?;
     let mut command = Command::new(program);
     command
         .args(["usage", "compact"])

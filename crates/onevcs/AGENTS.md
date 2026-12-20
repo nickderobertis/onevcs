@@ -1902,7 +1902,9 @@ retention and its file. Five things are easy to undo.
   compressed hour appears in one rename, and only then does the plain one go. `read()` prefers
   the compressed one, and `record()` left the file alone an hour earlier.
 - **A started compaction is stamped before it is spawned.** A store that cannot be written, or
-  a compaction that fails each time, would otherwise start one at every request.
+  a compaction that fails each time, would otherwise start one at every request. The stamp is
+  read and written under `compaction.json.lock`, only ever tried for by a recorder, so that of two
+  that find one due at once one starts it.
 - **It is started in the store's directory, in a process group of its own.** In its caller's it
   would hold a worktree a session is about to close, and end with its caller's group.
 - **Only a program named `onevcs` starts one.** A program linking this library would be run with

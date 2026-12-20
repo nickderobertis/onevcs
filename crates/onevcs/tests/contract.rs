@@ -12511,3 +12511,101 @@ fn sealed_session_contract_matches_types_cli_and_serialized_fields() {
         assert!(amendment.contains(reason), "contract names {reason}");
     }
 }
+
+#[test]
+fn a_store_s_retention_and_the_workload_it_is_budgeted_at_are_stated_once() {
+    let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let between = |text: &str, before: &str, after: &str| -> i64 {
+        let found: BTreeSet<i64> = text
+            .split(before)
+            .skip(1)
+            .filter_map(|rest| {
+                rest.split_once(after)?
+                    .0
+                    .replace([',', '_'], "")
+                    .parse()
+                    .ok()
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{before:?} .. {after:?}: {found:?}");
+        found.into_iter().next().expect("one figure")
+    };
+
+    // The durations, as the amendment says them and as the code keeps them.
+    let amended = words(&regions().0);
+    let plain_hours = between(
+        &amended,
+        "the same lines, from ",
+        " hours after that hour ended",
+    );
+    let kept_days = between(
+        &amended,
+        "<YYYY-MM-DD>/` from ",
+        " days after that day ended",
+    );
+    let due_hours = between(&amended, "finds the last compaction ", " or more hours old");
+    assert!(amended.contains("no other is started for an hour after it"));
+    let compact = repo_file("crates/onevcs/src/usage/compact.rs");
+    for (constant, unit, stated) in [
+        ("PLAIN_FOR", "hours", plain_hours),
+        ("KEPT_FOR", "days", kept_days),
+        ("DUE_AFTER", "hours", due_hours),
+        ("STARTED_FOR", "hours", 1),
+    ] {
+        let declared = format!("const {constant}: Duration = Duration::{unit}({stated});");
+        assert!(compact.contains(&declared), "{declared}");
+    }
+    let report = repo_file("crates/onevcs-usage-report/src/select.rs");
+    let declared = format!("const RETENTION_DAYS: i64 = {kept_days};");
+    assert!(report.contains(&declared), "{declared}");
+
+    // The days the store's size is projected from are that retention's.
+    let workload = |file: &str| repo_file(&format!("crates/onevcs/tests/usage-workload/{file}"));
+    let (plain_days, compressed_days) = (plain_hours / 24, kept_days - plain_hours / 24);
+    let projected = format!("(plain * {plain_days} + compressed * {compressed_days})");
+    assert!(
+        workload("usage-budget.mjs").contains(&projected),
+        "{projected}"
+    );
+    let budgets = words(&workload("budgets.yaml"));
+    for stated in [
+        format!("{plain_days} days of plain raw hours and {compressed_days} days of compressed raw hours"),
+        format!("plain bytes times {plain_days} plus"),
+        format!("compresses it to times {compressed_days}."),
+        format!("beside {compressed_days} days of compressed raw hours"),
+        format!("kept raw for {kept_days} days with hours {plain_hours} or more hours old compressed"),
+    ] {
+        assert!(budgets.contains(&stated), "{stated}");
+    }
+
+    // And the day they are measured over is the one the journey writes.
+    let day = workload("day.rs");
+    for (constant, stated) in [
+        (
+            "RECORDS",
+            [
+                ("synthesized day of ", " records"),
+                ("Workload: ", " records a day"),
+            ],
+        ),
+        (
+            "PEAK",
+            [
+                ("its peak hour ", " records"),
+                ("5,000 an hour on average, ", " in the peak hour"),
+            ],
+        ),
+        (
+            "REFUSED",
+            [
+                ("records of which ", " were made after"),
+                ("in the peak hour, ", " of them refused"),
+            ],
+        ),
+    ] {
+        let written = between(&day, &format!("pub const {constant}: usize = "), ";");
+        for (before, after) in stated {
+            assert_eq!(between(&budgets, before, after), written, "{constant}");
+        }
+    }
+}

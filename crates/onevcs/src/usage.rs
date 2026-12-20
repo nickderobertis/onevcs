@@ -202,7 +202,7 @@ impl Host for Onevcs {
         if let Some(directory) = lock.parent() {
             home::ensure_dir(directory)?;
         }
-        lock::exclusive_at(lock)
+        lock::exclusive_at(lock::unlinked(lock)?)
     }
 
     fn replace(&self, path: &Path, contents: &str) -> Result<()> {

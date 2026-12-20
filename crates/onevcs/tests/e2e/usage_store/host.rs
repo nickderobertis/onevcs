@@ -241,6 +241,7 @@ fn age(from: &Path, to: &Path, days: i64) {
         let written = file.parent().and_then(Path::file_name).expect("its day");
         let format = time::macros::format_description!("[year]-[month]-[day]");
         let written = time::Date::parse(&written.to_string_lossy(), format).expect("a day");
+        // llmlint: ignore-block[tests_mirror_real_usage] the thresholds are days long and the binary has no clock to hand it, so what `record()` itself wrote is laid down under its earlier day with only its times changed.
         let day = to
             .join("records")
             .join((written - by).format(format).expect("a day"));
@@ -250,7 +251,6 @@ fn age(from: &Path, to: &Path, days: i64) {
             .create(true)
             .open(day.join(name))
             .expect("an earlier hour");
-        // llmlint: ignore-block[tests_mirror_real_usage] the thresholds are days long and the binary has no clock to hand it, so only the times of what `record()` itself wrote are changed.
         for line in std::fs::read_to_string(&file).expect("records").lines() {
             let mut record: Record = serde_json::from_str(line).expect("a record");
             record.at -= by;
@@ -608,11 +608,13 @@ impl Desk {
         let aged = Self::new();
         aged.env.replace(self.env.borrow().clone());
         age(&self.store(), &aged.store(), days);
+        // llmlint: ignore-block[tests_mirror_real_usage] the same machine, so what it looked up is still known: the lookup journeys hold the binary to writing these files, and looking up again would change the request counts being compared.
         for owner in tree(&self.store().join("owners")) {
             let to = aged.store().join("owners");
             std::fs::create_dir_all(&to).expect("an owners directory");
             std::fs::copy(&owner, to.join(owner.file_name().expect("a name"))).expect("an owner");
         }
+        // llmlint: ignore-end[tests_mirror_real_usage]
         for (repository, pages) in &*self.listed.borrow() {
             let pages: Vec<Vec<Artifact>> = pages
                 .iter()

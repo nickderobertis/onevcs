@@ -243,13 +243,14 @@ impl Held {
         std::fs::write(self.directory.path().join("go"), "").expect("the word to go on");
     }
 
-    /// Every file a process under this watch put in place by the name `*.jsonl.gz`.
-    pub fn compressed(&self) -> Vec<String> {
+    /// The path ending in `end` of each rename a process under this watch was about to make,
+    /// whether or not it went on to.
+    pub fn renames_begun(&self, end: &str) -> Vec<String> {
         let log = std::fs::read_to_string(self.directory.path().join("renamed"));
         let log = log.unwrap_or_default();
         let mut named: Vec<String> = log
             .lines()
-            .filter(|path| path.ends_with(".jsonl.gz"))
+            .filter(|path| path.ends_with(end))
             .map(str::to_owned)
             .collect();
         named.sort();

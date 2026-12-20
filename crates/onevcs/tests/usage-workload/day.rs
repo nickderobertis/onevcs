@@ -99,7 +99,8 @@ impl Draws {
     }
 }
 
-/// How many calls each hour of the day made.
+/// The peak hour has its own count, and the others share the rest so that the day's sum is
+/// exact.
 fn calls_in(hour: usize) -> usize {
     if hour == PEAK_HOUR {
         return PEAK;

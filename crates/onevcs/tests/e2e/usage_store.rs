@@ -3883,7 +3883,7 @@ fn compaction_keeps_thirty_days_of_records_and_nothing_made_of_them() {
         said,
         format!("hours compressed: {compressed}; days deleted: 5; CI artifacts deleted: 1\n")
     );
-    let operational = ["compaction.json", "compaction.lock"];
+    let operational = ["compaction.json", "compaction.json.lock", "compaction.lock"];
     let left: std::collections::BTreeMap<String, Vec<u8>> = after
         .iter()
         .map(|(name, (holds, _))| (name.to_str().expect("a name").to_owned(), holds))
@@ -3921,7 +3921,10 @@ fn compaction_keeps_thirty_days_of_records_and_nothing_made_of_them() {
 
     let state = desk.state();
     of_the_documented_version(&state, "compaction");
-    assert_eq!(keys(&state), ["compacted_at", "schema_version"]);
+    let mut documented = documented_usage("compaction");
+    let spelled = documented.as_object_mut().expect("an object");
+    spelled.remove("started_at").expect("what finishing clears");
+    assert_eq!(keys(&state), keys(&documented));
 
     assert!(!gh_ran(), "a compaction starts no gh");
     assert_eq!(desk.served(), [""; 0]);
@@ -4035,6 +4038,51 @@ fn compaction_is_started_by_whoever_records_once_the_last_is_a_day_old() {
 }
 
 #[test]
+fn compaction_is_started_in_the_store_a_relative_path_names() {
+    let (desk, hour) = a_recording_desk();
+    let store = desk.store();
+    let relative = store.strip_prefix(desk.path()).expect("under the desk");
+    desk.set(onevcs_usage::DIR_ENV, &relative.display().to_string());
+    records_a_request(&desk);
+    until("the store is compacted", || {
+        desk.state()["compacted_at"].is_string()
+    });
+    assert!(hour.with_extension("jsonl.gz").exists());
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn compaction_found_due_by_two_recorders_at_once_is_started_by_one() {
+    let (desk, hour) = a_recording_desk();
+    desk.was_compacted(now() - 25 * HOUR);
+    let due = desk.state();
+    let ask = ["gh", "api", "repos/acme/alpha/pulls"];
+    let mut first = desk.running(&ask);
+    let held = Held::at(&mut first, "rename", "/compaction.json");
+    let mut second = desk.running(&ask);
+    for (name, value) in first.get_envs() {
+        if let Some(value) = value {
+            second.env(name, value);
+        }
+    }
+    let mut first = first.spawn().expect("the binary runs");
+    assert_eq!(held.reached(), first.id(), "about to say it starts one");
+    let second = second.output().expect("the binary runs");
+    assert!(second.status.success(), "{second:?}");
+    assert_eq!(desk.state(), due, "the second starts none");
+    assert!(hour.exists());
+    held.let_go();
+    assert!(first.wait().expect("it ends").success());
+    until("the store is compacted", || {
+        desk.state()["started_at"].is_null() && working_in(&desk.store()).is_empty()
+    });
+    assert!(!hour.exists());
+    // Said once by the one that started it and once by the one compaction, finished.
+    assert_eq!(held.renames_begun("/compaction.json").len(), 2);
+    assert_eq!(desk.records().len(), 6);
+}
+
+#[test]
 fn compaction_is_started_in_no_store_with_nothing_to_do_and_by_nothing_but_onevcs() {
     // A store this young has no hour to compress.
     let desk = a_recording_desk().0;
@@ -4056,6 +4104,14 @@ fn compaction_is_started_in_no_store_with_nothing_to_do_and_by_nothing_but_onevc
         desk.store().join("compaction.json").exists() && desk.state()["started_at"].is_null()
     });
     assert_eq!(desk.records().len(), 4);
+
+    // An hour that is a link is none of the store's, and nothing a compaction would do.
+    let (desk, hour) = a_recording_desk();
+    let elsewhere = desk.path().join("elsewhere");
+    std::fs::rename(&hour, &elsewhere).expect("an hour kept elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, &hour).expect("a link");
+    records_a_request(&desk);
+    assert!(!desk.store().join("compaction.json").exists());
 
     // A program of another name has no such command, as one that links the library has not.
     let (desk, hour) = a_recording_desk();
@@ -4127,6 +4183,8 @@ fn compaction_that_cannot_be_started_costs_a_request_nothing_and_is_not_tried_at
     }
     assert_eq!(desk.records().len(), 6);
     assert!(hour.exists());
+    of_the_documented_version(&stamped[0], "compaction");
+    assert_eq!(keys(&stamped[0]), keys(&documented_usage("compaction")));
     assert!(stamped[0]["started_at"].is_string());
     assert_eq!(stamped[0]["compacted_at"], before["compacted_at"]);
     assert_eq!(stamped[1], stamped[0], "not tried again within the hour");
@@ -4524,7 +4582,7 @@ fn compaction_started_by_hand_and_by_a_recording_process_compresses_each_hour_on
             desk.state()["compacted_at"].is_string() && working_in(&desk.store()).is_empty()
         });
         assert!(!hour.exists());
-        let compressed = held.compressed();
+        let compressed = held.renames_begun(".jsonl.gz");
         assert_eq!(compressed.len(), 1, "{compressed:?}");
         let made = routes(&desk);
         let old = made.iter().filter(|route| route.starts_with("/made/"));
@@ -4698,6 +4756,48 @@ fn compaction_leaves_alone_what_a_link_in_the_store_leads_to() {
         assert_eq!(files(elsewhere.path()), before);
     }
 
+    // A lock that is a link is refused by whoever would take it, and creates and writes nothing.
+    let file = elsewhere.path().join("somebody-s-file");
+    std::fs::write(&file, "theirs").expect("a file");
+    let missing = elsewhere.path().join("nothing-there");
+    let before = files(elsewhere.path());
+    for to in [&file, &missing] {
+        for lock in [
+            "compaction.lock",
+            "compaction.json.lock",
+            "ci-cache/acme/alpha/listing.lock",
+        ] {
+            let (desk, hour) = a_recording_desk();
+            desk.lists("acme/alpha", &[vec![a_job_s(mine, 7, reset)]]);
+            let asked = ["--window", &reset.to_string(), "--ci", "acme/alpha"];
+            desk.set(onevcs_usage::DISABLE_ENV, "1");
+            desk.json(&asked);
+            desk.unset(onevcs_usage::DISABLE_ENV);
+            desk.lets_go_of(7);
+            let link = desk.store().join(lock);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(to, &link).expect("a link");
+            if lock == "compaction.json.lock" {
+                records_a_request(&desk);
+                assert!(!desk.store().join("compaction.json").exists());
+                assert!(hour.exists(), "none is started");
+            }
+            let refused = desk.compaction().output().expect("the binary runs");
+            assert_eq!(refused.status.code(), Some(2), "{lock}");
+            let named = format!("cannot open the lock at {}: it is a link", link.display());
+            let said = String::from_utf8_lossy(&refused.stderr);
+            assert!(said.contains(&named), "{said}");
+            if lock.starts_with("ci-cache") {
+                desk.set(onevcs_usage::DISABLE_ENV, "1");
+                let refreshed: Vec<&str> = asked.iter().copied().chain(["--refresh"]).collect();
+                let report = desk.json(&refreshed);
+                let not_listed = report["sources"]["ci"]["not_listed"].to_string();
+                assert!(not_listed.contains(&named), "{report}");
+            }
+            assert_eq!(files(elsewhere.path()), before, "{lock}");
+        }
+    }
+
     // An hour of its own is compressed beside links by the names it is to take.
     let desk = Desk::new();
     desk.keep_aged(3, &an_hour_of(mine, 4, 1, 40));
@@ -4724,6 +4824,12 @@ fn compaction_names_each_thing_it_may_not_touch_and_is_whole_once_it_may() {
     // artifact were still seen to.
     for (shut, mode, refusal, goes_on) in [
         ("compaction.lock".to_owned(), 0, "open the lock at", false),
+        (
+            "compaction.json.lock".to_owned(),
+            0,
+            "open the lock at",
+            true,
+        ),
         (String::new(), 0o555, "write", true),
         (day(40), 0o555, "delete", true),
         (first.clone(), 0, "read", true),
@@ -4800,7 +4906,16 @@ fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
     let fetching = desk.running(&["usage", "report", "--window", &window, "--ci", "acme/alpha"]);
     let recording = desk.running(&["gh", "api", "repos/acme/alpha/pulls"]);
     let cache = desk.store().join("ci-cache/acme/alpha");
+    let listing = desk.running(&["usage", "report", "--window", &window, "--ci", "acme/alpha"]);
+    // Somebody's own, hidden as a file half written is, or holding what an artifact does.
+    for own in [".keep", ".kept/artifact.json", "notes/artifact.json"] {
+        let own = cache.join(own);
+        std::fs::create_dir_all(own.parent().expect("its place")).expect("a directory");
+        let says = json!({"schema_version": 1, "expires_at": stamp(now() - HOUR)});
+        std::fs::write(own, says.to_string()).expect("a file of somebody's");
+    }
     for (mut command, at, directory) in [
+        (listing, "/listing.json", &cache),
         (fetching, "/7", &cache),
         (recording, "/compaction.json", &desk.store()),
     ] {
@@ -4809,11 +4924,13 @@ fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
             entries
                 .map(|entry| entry.expect("an entry").file_name())
                 .map(|name| name.to_string_lossy().into_owned())
-                .filter(|name| name.starts_with('.'))
+                .filter(|name| {
+                    name.starts_with('.') && ![".keep", ".kept"].contains(&name.as_str())
+                })
                 .collect()
         };
         // A report records what it asks too, and would have a compaction started of its own.
-        if at == "/7" {
+        if directory == &cache {
             desk.was_compacted(now());
             command.env(onevcs_usage::DISABLE_ENV, "1");
         } else {
@@ -4827,7 +4944,7 @@ fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
         let left = unnamed();
         assert_eq!(left.len(), 1, "what it had not named yet");
         // Its lock is there by the second, and what is beside that cannot be deleted.
-        if at != "/7" {
+        if directory != &cache {
             let state = desk.state();
             permit(directory, 0o555);
             let refused = desk.compaction().output().expect("the binary runs");
@@ -4840,6 +4957,9 @@ fn compaction_clears_what_a_process_ended_part_way_left_under_no_name() {
         }
         desk.compacts();
         assert_eq!(unnamed(), [""; 0]);
+    }
+    for own in [".keep", ".kept/artifact.json", "notes/artifact.json"] {
+        assert!(cache.join(own).exists(), "{own} is nobody's leftover");
     }
     assert!(!hour.exists());
     assert_eq!(routes(&desk).len(), 5);

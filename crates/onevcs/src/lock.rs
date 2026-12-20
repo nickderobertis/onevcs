@@ -112,6 +112,15 @@ pub fn exclusive_at(path: &Path) -> Result<Guard> {
     )
 }
 
+/// `path`, refused where it is a link: taking a lock creates and writes its file, and what a
+/// link leads to is not the resource's own.
+pub(crate) fn unlinked(path: &Path) -> Result<&Path> {
+    if path.is_symlink() {
+        return Err(error::at("open the lock at", path)("it is a link"));
+    }
+    Ok(path)
+}
+
 /// How a lock file is held: beside other shared holders, or alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {

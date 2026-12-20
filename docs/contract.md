@@ -8309,6 +8309,7 @@ credential/<key>.json                            the token gh holds, as a finger
 owners/<fingerprint>.json                        the account one token belongs to
 compaction.json                                  when the store was last compacted
 compaction.lock                                  held by the one compaction running
+compaction.json.lock                             held while compaction.json is replaced
 ```
 
 This crate writes and reads `records/` alone. A record is late from 47 hours after its
@@ -8683,12 +8684,12 @@ One compaction, by the time in UTC when it runs:
 - deletes each `records/<YYYY-MM-DD>/` from 30 days after that day ended, with all it holds. A
   late file is left as it is until then;
 - deletes each `ci-cache/<owner>/<repo>/<artifact id>/` whose `artifact.json` gives an `expires_at`
-  that has passed, and what a report that was ended left half unpacked there, and nothing else of
-  the cache. `listing.json`, `owners/` and `credential/` are kept.
+  that has passed, and what a report that was ended left there of an artifact it was unpacking or a
+  listing it was replacing, and nothing else of the cache. `listing.json`, `owners/` and `credential/` are kept.
 
 It asks GitHub nothing and writes nothing outside the store: what a link in it leads to is left
-alone. It prints one line saying how much of
-each it did and exits 0, or 2 naming the first file it could not read, write or delete, once it has
+alone, and a lock file that is a link is refused, by it and by a report. It prints one line saying
+how much of each it did and exits 0, or 2 naming the first file it could not read, write or delete, once it has
 done the rest.
 
 ```rust
@@ -8717,7 +8718,7 @@ it calls `compact()`.
 
 `compaction.json`: `compacted_at` is when the last one finished, absent where none has.
 `started_at` is when a recording process last started one, absent once one has finished; no other
-is started for an hour after it. A file that cannot be read says neither.
+is started for an hour after it, however many record at once. A file that cannot be read says neither.
 
 Event kinds added: none.
 

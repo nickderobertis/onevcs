@@ -1,5 +1,5 @@
-//! What recording costs each `gh` call, and what a machine's full store costs to keep and to
-//! report from, measured over the release binary and kept for the budgets beside this file.
+//! What recording costs each `gh` call, and what a machine's recorded days cost to keep and
+//! to report from, measured over the release binary and kept for the budgets beside this file.
 //! Nothing here holds a figure to a threshold.
 //!
 //! Each call is made four ways in turn: straight to the stand-in, through the shim with
@@ -134,7 +134,6 @@ impl Host {
         self.hour_at(self.sent)
     }
 
-    /// The file of the hour `at` is in.
     fn hour_at(&self, at: OffsetDateTime) -> PathBuf {
         let day = format_description!("[year]-[month]-[day]");
         let day = at.format(day).expect("a day");
@@ -160,7 +159,7 @@ fn load1() -> String {
 }
 
 #[test]
-fn the_recording_of_a_call_and_a_store_at_full_retention_are_measured() {
+fn the_recording_of_a_call_and_a_machine_s_recorded_days_are_measured() {
     let onevcs = std::env::var_os("ONEVCS_USAGE_WORKLOAD_BINARY")
         .map_or_else(|| assert_cmd::cargo::cargo_bin("onevcs"), PathBuf::from);
     let executable = std::fs::metadata(&onevcs).is_ok_and(|it| it.permissions().mode() & 1 != 0);
@@ -170,7 +169,7 @@ fn the_recording_of_a_call_and_a_store_at_full_retention_are_measured() {
         onevcs.display()
     );
     let calls = each_call_through_the_shim_adds_one_record_to_a_full_hour(&onevcs);
-    let store = a_full_store_is_compacted_and_says_where_its_peak_hour_went(&onevcs);
+    let store = a_day_beside_28_compressed_ones_says_where_its_peak_hour_went(&onevcs);
     let Value::Object(mut kept) = calls else {
         unreachable!("the calls' figures are an object")
     };
@@ -243,7 +242,7 @@ fn lines_in(bytes: &[u8]) -> usize {
 
 /// One day's plain hours, and before them 28 days compressed by `onevcs usage compact`: the
 /// latest window the machine ran out of, reported from that.
-fn a_full_store_is_compacted_and_says_where_its_peak_hour_went(onevcs: &Path) -> Value {
+fn a_day_beside_28_compressed_ones_says_where_its_peak_hour_went(onevcs: &Path) -> Value {
     let host = Host::new(onevcs);
     let store = host.store();
     let hour = host.sent.unix_timestamp().div_euclid(3600) * 3600;

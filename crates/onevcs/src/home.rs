@@ -159,12 +159,23 @@ fn atomic_write_before_replace(
 ) -> Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
     ensure_dir(parent)?;
-    let temporary = parent.join(format!(".{}.{}", file_name(path), crate::ids::unique()));
+    let unfinished = unfinished_write(&file_name(path));
+    let temporary = parent.join(unfinished + &crate::ids::unique());
     std::fs::write(&temporary, contents).map_err(error::at("write", &temporary))?;
     before_replace();
     let replaced = std::fs::rename(&temporary, path).map_err(error::at("replace", path));
     let _ = std::fs::remove_file(&temporary);
     replaced
+}
+
+/// How the name [`atomic_write`] writes `file` under first begins.
+fn unfinished_write(file: &str) -> String {
+    format!(".{file}.")
+}
+
+/// Whether `name` is what an [`atomic_write`] of `file` that was ended left beside it.
+pub fn is_unfinished_write(name: &str, file: &str) -> bool {
+    name.starts_with(&unfinished_write(file))
 }
 
 fn file_name(path: &Path) -> String {
