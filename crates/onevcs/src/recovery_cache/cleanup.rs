@@ -331,16 +331,24 @@ impl<'a> Pass<'a> {
     }
 }
 
-/// Whether a file begins with `opening`. One that cannot be read is left as it is.
+/// The line a document of `stores/` may follow, which digests it.
+const DIGEST_LINE: usize = 64 + 1;
+
+/// Whether a file's document begins with `opening`. One that cannot be read is left as
+/// it is.
 fn opens_with(path: &Path, opening: &str) -> bool {
     use std::io::Read as _;
     let Ok(file) = std::fs::File::open(path) else {
         return true;
     };
-    let mut begins = Vec::with_capacity(opening.len());
-    let limit = u64::try_from(opening.len()).unwrap_or(u64::MAX);
-    match file.take(limit).read_to_end(&mut begins) {
-        Ok(_) => begins == opening.as_bytes(),
-        Err(_) => true,
+    let mut begins = Vec::with_capacity(DIGEST_LINE + opening.len());
+    let limit = u64::try_from(begins.capacity()).unwrap_or(u64::MAX);
+    if file.take(limit).read_to_end(&mut begins).is_err() {
+        return true;
     }
+    let document = match begins.get(DIGEST_LINE - 1) {
+        Some(b'\n') => &begins[DIGEST_LINE..],
+        _ => &begins,
+    };
+    document.starts_with(opening.as_bytes())
 }

@@ -129,6 +129,17 @@ fn opened(path: &Path) -> Option<(Vec<u8>, Option<SystemTime>)> {
     Some((bytes, metadata.modified().ok()))
 }
 
+/// A stored document that follows a line digesting it, where the two agree.
+fn digested<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let (bytes, modified) = opened(path)?;
+    let (digest, body) = std::str::from_utf8(&bytes).ok()?.split_once('\n')?;
+    let document = (crate::ids::digest(body) == digest)
+        .then(|| serde_json::from_str(body).ok())
+        .flatten()?;
+    used(path, modified);
+    Some(document)
+}
+
 /// Say that `path`, last used at `modified`, is used now — written at most once a day a
 /// file, since a warm read reuses about a thousand.
 fn used(path: &Path, modified: Option<SystemTime>) {
@@ -249,10 +260,7 @@ impl Query {
             return None;
         }
         for (recorded, (path, store)) in entry.stores.iter().zip(&self.stores) {
-            if recorded.store != *path
-                || (recorded.generation != store.generation
-                    && !self.covers(path, store, &recorded.generation))
-            {
+            if recorded.store != *path || !self.covers(path, store, &recorded.generation) {
                 return None;
             }
         }
@@ -293,10 +301,21 @@ impl Query {
         if let Some(known) = COVERED.with(|covered| covered.borrow().get(&asked).copied()) {
             return known;
         }
-        let covered = self
-            .listing(path)
-            .filter(|listing| listing.generation == generation)
-            .is_some_and(|listing| listing.held.iter().all(|line| store.held.contains(line)));
+        let covered = if generation == store.generation {
+            // Nothing to compare, and the listing is in use all the same: without it every
+            // entry of this generation is lost once the store grows.
+            if let Some(listing) = self.listing_path(path) {
+                used(
+                    &listing,
+                    listing.metadata().and_then(|at| at.modified()).ok(),
+                );
+            }
+            true
+        } else {
+            self.listing(path)
+                .filter(|listing| listing.generation == generation)
+                .is_some_and(|listing| listing.held.iter().all(|line| store.held.contains(line)))
+        };
         COVERED.with(|known| known.borrow_mut().insert(asked, covered));
         covered
     }
@@ -1329,28 +1348,21 @@ fn sound(root: &Path, store: &Store) -> bool {
         .map(|path| path.with_file_name(format!("{named}.sound.json")));
     let proved_generation = settled
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| {
-            let (digest, body) = raw.split_once('\n')?;
-            (crate::ids::digest(body) == digest)
-                .then(|| serde_json::from_str::<Settled>(body).ok())
-                .flatten()
-        })
+        .and_then(digested::<Settled>)
         .filter(|settled| settled.version == VERSION && settled.store == root)
         .map(|settled| settled.generation);
     if proved_generation.as_deref() == Some(store.generation.as_str()) {
         SOUND.with(|known| known.borrow_mut().insert(asked, true));
+        // The proofs it stands for are in use too: once the store grows they are all that
+        // keeps every object from being proved again.
+        if let Some(record) = &record {
+            used(record, record.metadata().and_then(|at| at.modified()).ok());
+        }
         return true;
     }
     let remembered: BTreeSet<String> = record
         .as_deref()
-        .and_then(|path| std::fs::read_to_string(path).ok())
-        .and_then(|raw| {
-            let (digest, body) = raw.split_once('\n')?;
-            (crate::ids::digest(body) == digest)
-                .then(|| serde_json::from_str::<Proved>(body).ok())
-                .flatten()
-        })
+        .and_then(digested::<Proved>)
         .filter(|proved| proved.version == VERSION && proved.store == root)
         .map(|proved| proved.whole)
         .unwrap_or_default();
