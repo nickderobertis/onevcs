@@ -5,6 +5,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
+const given = process.argv.slice(2);
+const isCheck = given[0] === "--check";
+if (given.length > Number(isCheck)) {
+  console.error(`build.mjs takes --check or nothing, not ${given.join(" ")}\nnext: run 'just usage-action-bundle'`);
+  process.exit(2);
+}
+
 const at = (path) => fileURLToPath(new URL(path, import.meta.url));
 const bundled = await build({
   absWorkingDir: at("."),
@@ -17,7 +24,7 @@ const bundled = await build({
   write: false,
 });
 const [{ contents, path }] = bundled.outputFiles;
-if (process.argv[2] === "--check") {
+if (isCheck) {
   if (!readFileSync(path).equals(contents)) {
     console.error("actions/github-usage/dist/artifact.cjs is not the bundle of the locked client\nnext: run 'just usage-action-bundle' and commit it");
     process.exitCode = 1;
