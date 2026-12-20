@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.1](https://github.com/nickderobertis/onevcs/compare/v0.76.0...v0.76.1) - 2026-12-20
+
+### Added
+
+- *(usage)* add the github-usage action that keeps each CI job's GitHub calls with that job ([#814](https://github.com/nickderobertis/onevcs/pull/814))
+
 ## [0.76.0](https://github.com/nickderobertis/onevcs/compare/v0.75.0...v0.76.0) - 2026-12-20
 
 ### Added
