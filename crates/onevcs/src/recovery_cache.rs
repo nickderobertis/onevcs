@@ -98,6 +98,7 @@ pub(crate) fn scope_for<T>(reader: Reader, read: impl FnOnce() -> T) -> T {
 }
 
 /// Reuse answers for the length of `read`, on this thread.
+#[cfg(unix)]
 pub(crate) fn scope<T>(read: impl FnOnce() -> T) -> T {
     scope_of(None, read)
 }
@@ -131,6 +132,7 @@ fn opened(path: &Path) -> Option<(Vec<u8>, Option<SystemTime>)> {
 }
 
 /// A stored document that follows a line digesting it, where the two agree.
+#[cfg(unix)]
 fn digested<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     let (bytes, modified) = opened(path)?;
     let (digest, body) = std::str::from_utf8(&bytes).ok()?.split_once('\n')?;

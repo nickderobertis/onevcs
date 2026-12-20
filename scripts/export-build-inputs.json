@@ -48,6 +48,8 @@
     "crates/onevcs/src/provenance.rs",
     "crates/onevcs/src/providers.rs",
     "crates/onevcs/src/recovery_cache.rs",
+    "crates/onevcs/src/recovery_cache/cleanup.rs",
+    "crates/onevcs/src/recovery_cache/uses.rs",
     "crates/onevcs/src/registry.rs",
     "crates/onevcs/src/remainder.rs",
     "crates/onevcs/src/rules.rs",
