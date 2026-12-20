@@ -1,4 +1,3 @@
-// Which instance of its job this is.
 import { createHash } from "node:crypto";
 
 const NUMBER = /^\d+$/;

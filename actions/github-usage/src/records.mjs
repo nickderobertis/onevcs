@@ -19,8 +19,9 @@ export function recorded(root) {
     const kept = readFileSync(file);
     const lines = (file.endsWith(".gz") ? gunzipSync(kept) : kept).toString("utf8").split("\n");
     for (const line of lines) {
-      const at = Math.floor(calledAt(line) / 1000);
-      if (!Number.isFinite(at)) continue;
+      const called = calledAt(line);
+      if (called === undefined) continue;
+      const at = Math.floor(called / 1000);
       first = Math.min(first, at);
       last = Math.max(last, at);
     }
@@ -29,11 +30,17 @@ export function recorded(root) {
   return { files, first, last };
 }
 
-/** A line no reader can take is kept in the artifact all the same, and dates nothing. */
+/**
+ * When the call of the record in `line` was made, in epoch milliseconds. A line whose `at` is
+ * not the record's own form, RFC 3339 in UTC to the millisecond, is kept in the artifact all
+ * the same, and dates nothing.
+ */
 function calledAt(line) {
   try {
-    return Date.parse(JSON.parse(line).at);
+    const { at } = JSON.parse(line);
+    const called = new Date(at);
+    return called.toISOString() === at ? called.getTime() : undefined;
   } catch {
-    return Number.NaN;
+    return undefined;
   }
 }

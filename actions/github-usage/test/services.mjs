@@ -4,9 +4,17 @@
 // the job runs with this as its proxy.
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
+import { connect } from "node:net";
 import { inflateRawSync } from "node:zlib";
+import { generate } from "selfsigned";
 
 export const SIGNATURE = "stand-in-signature";
+const NPM = "registry.npmjs.org";
+// npm's own registry is only ever asked over TLS, so it stands in under a certificate of its name.
+const npm = await generate([{ name: "commonName", value: NPM }], {
+  extensions: [{ name: "subjectAltName", altNames: [{ type: 2, value: NPM }] }],
+});
 const TWIRP = "/twirp/github.actions.results.api.v1.ArtifactService/";
 
 /** The files of a zip archive by name, read from its directory as any reader does. */
@@ -88,7 +96,7 @@ export async function services(release, breaks) {
     }
     const path = url.pathname;
     if (path.startsWith("/npm/")) {
-      asked.registry.push(said);
+      asked.registry.push(`${new URL(`http://${request.headers.host}`).hostname} ${said}`);
       return registry(path, answer);
     }
     if (path.startsWith(TWIRP) || path.startsWith("/blob/")) {
@@ -100,7 +108,22 @@ export async function services(release, breaks) {
     asked.github.push(said);
     return answer(200, {});
   });
+  // What npm's registry serves at its root is what a mirror serves under /npm/.
+  const secure = createSecureServer({ key: npm.private, cert: npm.cert }, (request, response) => {
+    request.url = `/npm${request.url}`;
+    server.emit("request", request, response);
+  });
+  await new Promise((listening) => secure.listen(0, "127.0.0.1", listening));
   server.on("connect", (request, socket) => {
+    if (request.url === `${NPM}:443`) {
+      const through = connect(secure.address().port, "127.0.0.1", () => {
+        socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        socket.pipe(through).pipe(socket);
+      });
+      socket.on("error", () => through.destroy());
+      through.on("error", () => socket.destroy());
+      return;
+    }
     asked.elsewhere.push(`CONNECT ${request.url}`);
     socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
   });
@@ -110,9 +133,13 @@ export async function services(release, breaks) {
     origin,
     asked,
     artifacts,
-    stop: () => {
-      server.closeAllConnections();
-      return new Promise((stopped) => server.close(stopped));
-    },
+    certificate: npm.cert,
+    stop: () =>
+      Promise.all(
+        [secure, server].map((one) => {
+          one.closeAllConnections();
+          return new Promise((stopped) => one.close(stopped));
+        }),
+      ),
   };
 }

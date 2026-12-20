@@ -335,7 +335,6 @@ test("command files that take nothing are each named, and nothing that can go on
     await warns(job.post("success"), "report the job's GitHub usage");
   }));
 
-/** One line of a record file, its call made at `at`. */
 const line = (at) => `${JSON.stringify({ at })}\n`;
 
 test("a summary that cannot be written costs the job no record, compressed or damaged ones included", () =>
@@ -345,6 +344,9 @@ test("a summary that cannot be written costs the job no record, compressed or da
     mkdirSync(day, { recursive: true });
     writeFileSync(join(day, "19.jsonl.gz"), gzipSync(line("2026-12-18T19:00:07.900Z")));
     writeFileSync(join(day, "20.jsonl"), `{"at\n${line("2026-12-18T20:00:00.100Z")}{}\n`);
+    // Each of these is a date to Date.parse, and none is a record's.
+    const undated = [1, [2027, 1, 1], "2027", "2026-02-30T00:00:00.000Z"];
+    writeFileSync(join(day, "21.jsonl"), undated.map(line).join(""));
     chmodSync(join(job.root, "STEP_SUMMARY"), 0o444);
     const kept = job.kept();
     await warns(job.post("success"), "write the job's step summary");
@@ -378,6 +380,31 @@ for (const [what, name, content] of [
       writeFileSync(join(day, name), content);
       await warns(job.post("success"), "read the job's records");
       assert.deepEqual(job.services.asked.artifacts, []);
+    }));
+
+test("a job with no matrix names its artifact without an instance", () =>
+  partly({ contexts: NO_MATRIX }, async (job) => {
+    assert.deepEqual((await job.pre()).warnings, []);
+    await job.step({ named: "first", token: PERSONAL.value, shell: "bash", times: 1, at: Date.now() });
+    const kept = job.kept();
+    assert.deepEqual((await job.post("success")).warnings, []);
+    const records = job.records();
+    assert.deepEqual(records.map(({ ci }) => ci.instance), [""]);
+    holdsTheArtifact({ job, kept, records }, "build");
+  }));
+
+for (const [what, registry, host] of [
+  ["npm's own registry where the job names none", () => ({}), "registry.npmjs.org"],
+  ["a mirror named as npm names its settings", (origin) => ({ npm_config_registry: `${origin}/npm` }), "127.0.0.1"],
+])
+  test(`onevcs is downloaded from ${what}`, () =>
+    partly({ registry }, async (job) => {
+      assert.deepEqual((await job.pre()).warnings, []);
+      assert.equal(job.added.path.length, 1);
+      const metadata = `onevcs-cli-${process.platform}-${process.arch}/${release.version}`;
+      const { hostname } = new URL(job.services.origin);
+      assert.deepEqual(job.services.asked.registry, [`${host} GET /npm/${metadata}`, `${hostname} GET /npm/package.tgz`]);
+      assert.deepEqual(job.services.asked.elsewhere, []);
     }));
 
 test("a store with nothing in it is uploaded no more than one that is not there", () =>

@@ -79,7 +79,7 @@ export class Job {
   /** The requests GitHub's API and gh were sent, by the phase that sent them. */
   requests = { pre: [], steps: [], post: [], checks: [] };
 
-  static async begin(release, { contexts, job = "build", breaks = () => undefined, hasArtifacts = true, published = release, unwritable = false }) {
+  static async begin(release, { contexts, job = "build", breaks = () => undefined, hasArtifacts = true, published = release, registry = (origin) => ({ NPM_CONFIG_REGISTRY: `${origin}/npm/` }), unwritable = false }) {
     const made = new Job();
     const root = mkdtempSync(join(tmpdir(), "usage-action-job-"));
     made.root = root;
@@ -95,6 +95,7 @@ export class Job {
     else mkdirSync(made.temp);
     made.store = join(made.temp, "github-usage");
     for (const name of COMMAND_FILES) writeFileSync(join(root, name), "");
+    writeFileSync(join(root, "npm.pem"), made.services.certificate);
     const { origin } = made.services;
     const kept = Object.entries(process.env).filter(([name]) => !OTHERS.test(name));
     made.#env = {
@@ -119,7 +120,8 @@ export class Job {
       GITHUB_WORKSPACE: join(root, "work"),
       RUNNER_OS: { darwin: "macOS", win32: "Windows" }[process.platform] ?? "Linux",
       RUNNER_TEMP: made.temp,
-      NPM_CONFIG_REGISTRY: `${origin}/npm/`,
+      ...registry(origin),
+      NODE_EXTRA_CA_CERTS: join(root, "npm.pem"),
       // Every request to a host that is not one of these services ends at them too.
       NODE_USE_ENV_PROXY: "1",
       // Node 22 announces that variable as experimental at every start.
