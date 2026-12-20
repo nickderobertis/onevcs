@@ -188,9 +188,21 @@ fn rows_at(host: &Host, detail: &str) -> Vec<Value> {
     rows_of(&mut host.binary(), detail)
 }
 
-/// The same read, reusing and storing nothing.
+/// The same read, reusing and storing nothing — and so leaving the cache as it is.
 fn uncached_at(host: &Host, detail: &str) -> Vec<Value> {
-    rows_of(host.binary().env("GIT_NAMESPACE", ""), detail)
+    let kept = || {
+        let cache = Cache::of(host).root;
+        cache.is_dir().then(|| {
+            ["git", "uses"].map(|directory| {
+                let directory = cache.join(directory);
+                directory.is_dir().then(|| list(&directory))
+            })
+        })
+    };
+    let before = kept();
+    let rows = rows_of(host.binary().env("GIT_NAMESPACE", ""), detail);
+    assert!(kept() == before, "an uncached read leaves the cache alone");
+    rows
 }
 
 fn rows_of(command: &mut assert_cmd::Command, detail: &str) -> Vec<Value> {
@@ -395,6 +407,7 @@ fn a_decision_read_drops_the_old_answers_of_a_branch_it_serves_from_its_record()
 
     // Nothing the base gained names the branch, so no read works it out again.
     gain_unrelated(&host, 1);
+    uncached_at(&host, "full");
     let rows = rows_at(&host, "decision");
     assert_eq!(rows, uncached_at(&host, "decision"));
     assert_eq!(host.read().1, BTreeSet::new(), "the branch is served");

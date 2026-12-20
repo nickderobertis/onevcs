@@ -111,7 +111,8 @@ fn scope_of<T>(reader: Option<Reader>, read: impl FnOnce() -> T) -> T {
         }
     }
     let _reset = Reset(ENABLED.with(|enabled| enabled.replace(true)));
-    uses::within(reader, read)
+    // A read told to bypass reuse says nothing of what is in use.
+    uses::within(reader.filter(|_| !has_git_overrides()), read)
 }
 
 /// Where everything here is kept, under this process's state root.
