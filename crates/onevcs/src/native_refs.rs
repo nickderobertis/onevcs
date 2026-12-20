@@ -935,18 +935,27 @@ fn refs_moving(at: &Path) -> bool {
         || std::fs::metadata(common.join("packed-refs")).is_ok_and(|meta| recent(&meta))
         || moving(&common.join("refs"))
 }
-/// Every ref of a checkout and every commit one names, or `None` where they cannot all
-/// be read in process now. Takes no turn, starts no git and keeps nothing on disk, so it
-/// may be asked of any checkout outside a read.
+/// Every ref of a checkout and every commit one names, an annotated tag's being the one it
+/// peels to, or `None` where the refs cannot all be read in process now. A ref at an object
+/// the store does not hold is taken to name a commit. Takes no turn, starts no git and keeps
+/// nothing on disk, so it may be asked of any checkout outside a read.
 pub(crate) fn every_ref_and_commit(repo: &Path) -> Option<std::collections::HashSet<String>> {
     let snapshot = snapshot_keeping(repo, false)?;
-    Some(
-        snapshot
-            .tips
-            .into_iter()
-            .flat_map(|(name, tip)| [name, tip.to_string()])
-            .collect(),
-    )
+    let store = snapshot.repository.odb().ok()?;
+    let commit = |at: git2::Oid| match store.read_header(at) {
+        Ok((_, git2::ObjectType::Tag)) => {
+            let tag = snapshot.repository.find_tag(at).ok()?;
+            Some(tag.as_object().peel_to_commit().ok()?.id())
+        }
+        Ok((_, kind)) => (kind == git2::ObjectType::Commit).then_some(at),
+        Err(_) => Some(at),
+    };
+    let mut named = std::collections::HashSet::new();
+    for (name, at) in &snapshot.tips {
+        named.insert(name.clone());
+        named.extend(commit(*at).map(|commit| commit.to_string()));
+    }
+    Some(named)
 }
 fn snapshot(at: &Path) -> Option<Snapshot> {
     snapshot_keeping(at, true)

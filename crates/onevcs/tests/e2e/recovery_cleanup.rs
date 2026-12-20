@@ -676,6 +676,7 @@ fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
     let stays = wide_branch(&host, "wide/stays");
     let moves = wide_branch(&host, "wide/moves");
     let deleted = wide_branch(&host, "wide/deleted");
+    let tagged = wide_branch(&host, "wide/tagged");
     // A second checkout whose copies stand somewhere of their own, so each is read there.
     let copy = host.second_checkout();
     Host::diverge(&copy, "wide/stays");
@@ -686,13 +687,14 @@ fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
         onevcs::landing_status("wide/stays", Some(repo.to_str().unwrap())).unwrap();
     }
     rows_at(&host, "full");
-    for tip in [&stays, &moves, &deleted, &elsewhere] {
+    for tip in [&stays, &moves, &deleted, &tagged, &elsewhere] {
         assert!(!cache.records_about(tip).is_empty(), "the premise: {tip}");
     }
     let entries_about =
         |tip: &str| -> Vec<String> { cache.records_about(tip).iter().flat_map(named_by).collect() };
     let kept = entries_about(&stays);
     let (gone_moves, gone_deleted) = (entries_about(&moves), entries_about(&deleted));
+    let kept_tagged = entries_about(&tagged);
     let there = entries_about(&elsewhere);
 
     run(&host.repo, &["checkout", "-q", "wide/moves"]);
@@ -702,6 +704,12 @@ fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
     );
     run(&host.repo, &["checkout", "-q", "main"]);
     run(&host.repo, &["branch", "-q", "-D", "wide/deleted"]);
+    // Deleted too, and its tip is still the commit an annotated tag names.
+    run(
+        &host.repo,
+        &["tag", "-a", "-m", "kept", "kept", "wide/tagged"],
+    );
+    run(&host.repo, &["branch", "-q", "-D", "wide/tagged"]);
     // Still there, and not a repository this can read.
     let hidden = host.root.join("hidden.git");
     std::fs::rename(copy.join(".git"), &hidden).unwrap();
@@ -709,12 +717,16 @@ fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
     cache.close_one("work/first");
     for (tip, entries) in [(&moves, &gone_moves), (&deleted, &gone_deleted)] {
         assert_eq!(cache.records_about(tip), Vec::<Value>::new());
-        let shared: BTreeSet<&String> = kept.iter().chain(&there).collect();
+        let shared: BTreeSet<&String> = kept.iter().chain(&there).chain(&kept_tagged).collect();
         for name in entries.iter().filter(|name| !shared.contains(name)) {
             assert!(!cache.holds("git", name), "{name} went with its record");
         }
     }
     assert!(!cache.records_about(&stays).is_empty(), "still at its tip");
+    assert!(
+        !cache.records_about(&tagged).is_empty(),
+        "still the commit of a ref"
+    );
     assert!(
         !cache.records_about(&elsewhere).is_empty(),
         "a checkout that cannot be read keeps its records"
@@ -728,7 +740,10 @@ fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
     cache.make_due();
     cache.close_one("work/second");
     assert_eq!(cache.records_about(&elsewhere), Vec::<Value>::new());
-    for name in there.iter().filter(|name| !kept.contains(name)) {
+    for name in there
+        .iter()
+        .filter(|name| !kept.contains(name) && !kept_tagged.contains(name))
+    {
         assert!(!cache.holds("git", name), "{name} went with its checkout");
     }
     assert!(!cache.records_about(&stays).is_empty(), "still at its tip");
