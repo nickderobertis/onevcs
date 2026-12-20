@@ -1628,7 +1628,12 @@ fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha2
     std::fs::write(&config, text).expect("a config git cannot read");
     let error = history::commit_facts(&unreadable, None, &head, false)
         .expect_err("an unreadable configuration is refused");
-    assert!(error.to_string().contains("config"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("git config --get remote.origin.url failed"),
+        "the refusal is the link's read, before any commit is listed: {error}"
+    );
 
     let sha256 = scratch.path("sha256");
     std::fs::create_dir_all(&sha256).expect("a directory");
