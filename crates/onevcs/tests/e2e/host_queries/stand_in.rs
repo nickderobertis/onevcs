@@ -760,6 +760,7 @@ fn a_page_bound_reached_first_answers_incomplete_and_a_failed_page_is_an_error_w
 
     // A revision is at most 200 bytes: one longer is refused before any request, and
     // one of exactly 200 is asked with, and answers the listing it does not match.
+    host.world().failing = None;
     let longest = "r".repeat(200);
     let past = "r".repeat(201);
     let refused = host.refusal(&[
