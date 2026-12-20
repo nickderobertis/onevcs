@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.2](https://github.com/nickderobertis/onevcs/compare/v0.76.1...v0.76.2) - 2026-12-20
+
+### Fixed
+
+- *(recovery)* drop cached recovery answers once their base or branch has moved on ([#817](https://github.com/nickderobertis/onevcs/pull/817))
+
 ## [0.76.1](https://github.com/nickderobertis/onevcs/compare/v0.76.0...v0.76.1) - 2026-12-20
 
 ### Added
