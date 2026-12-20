@@ -570,6 +570,92 @@ fn a_landing_read_again_and_again_in_one_process_leaves_nothing_of_a_landed_bran
     }
 }
 
+/// The cache keeps git's one-line summary of a branch's lines rather than a line a path,
+/// and the count a row carries is still what `--numstat` adds up to.
+#[test]
+fn a_branchs_line_counts_are_what_git_counts_path_by_path() {
+    let host = Host::new();
+    let lines = |count: usize| "line\n".repeat(count);
+    std::fs::write(host.repo.join("kept.txt"), lines(9)).unwrap();
+    std::fs::write(host.repo.join("gone.txt"), lines(4)).unwrap();
+    std::fs::write(host.repo.join("image.bin"), [0, 1, 2, 10, 0]).unwrap();
+    base_commit(&host, "chore: files to change", "more.txt");
+    run(&host.repo, &["push", "-q", "origin", "main"]);
+    type Change = fn(&Path);
+    let branches: [(&str, Change, Option<(u64, u64)>); 6] = [
+        (
+            "lines/added",
+            |repo| std::fs::write(repo.join("new.txt"), "a\nb\n").unwrap(),
+            None,
+        ),
+        (
+            "lines/removed",
+            |repo| std::fs::remove_file(repo.join("gone.txt")).unwrap(),
+            Some((0, 4)),
+        ),
+        (
+            "lines/one-removed",
+            |repo| std::fs::write(repo.join("kept.txt"), "line\n".repeat(8)).unwrap(),
+            Some((0, 1)),
+        ),
+        (
+            "lines/both",
+            |repo| {
+                std::fs::remove_file(repo.join("gone.txt")).unwrap();
+                std::fs::write(repo.join("new, 3 deletions(-).txt"), "a\n").unwrap();
+            },
+            Some((1, 4)),
+        ),
+        (
+            "lines/binary",
+            |repo| {
+                std::fs::write(repo.join("image.bin"), [0, 9, 10, 10]).unwrap();
+                std::fs::remove_file(repo.join("gone.txt")).unwrap();
+            },
+            Some((0, 4)),
+        ),
+        ("lines/none", |_| {}, None),
+    ];
+    for (branch, change, _) in &branches {
+        run(&host.repo, &["checkout", "-q", "-b", branch, "main"]);
+        change(&host.repo);
+        run(&host.repo, &["add", "-A"]);
+        let message = format!("feat: {branch}");
+        run(
+            &host.repo,
+            &["commit", "-q", "--allow-empty", "-m", &message],
+        );
+        run(&host.repo, &["checkout", "-q", "main"]);
+        host.session(branch, Lifecycle::Closed);
+    }
+    let cold = rows_at(&host, "full");
+    assert_eq!(cold, rows_at(&host, "full"), "from the cache");
+    assert_eq!(cold, uncached_at(&host, "full"));
+    for (branch, _, negative) in branches {
+        let by_path = run(
+            &host.repo,
+            &["diff", "--numstat", "--no-renames", "main", branch],
+        );
+        let (mut added, mut removed) = (0, 0);
+        for line in by_path.lines() {
+            let mut counts = line
+                .split('\t')
+                .map(|count| count.parse::<u64>().unwrap_or(0));
+            added += counts.next().unwrap();
+            removed += counts.next().unwrap();
+        }
+        let expected = (removed > added).then_some((added, removed));
+        assert_eq!(expected, negative, "the premise: {branch}: {by_path}");
+        let counted = row(&cold, branch).get("net_negative").map(|lines| {
+            (
+                lines["added"].as_u64().unwrap(),
+                lines["removed"].as_u64().unwrap(),
+            )
+        });
+        assert_eq!(counted, expected, "{branch}");
+    }
+}
+
 #[test]
 fn a_due_cleanup_removes_the_answers_of_positions_no_checkout_has() {
     let host = Host::new();
