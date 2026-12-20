@@ -390,7 +390,7 @@ impl Query {
     pub(crate) fn write(&self, output: &git::Output) {
         // An error or a refusal is never stored: git names it on stderr, and an answer
         // a missing object produced is not one a grown store may reuse.
-        if !uses::would_be_named()
+        if !uses::may_store()
             || !output.stderr.is_empty()
             || !output.read_failures.is_empty()
             || self.names_present().is_none()

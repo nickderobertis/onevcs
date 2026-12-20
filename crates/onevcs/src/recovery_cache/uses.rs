@@ -346,9 +346,10 @@ pub(super) fn reused(name: &EntryName) {
     });
 }
 
-/// Whether an answer stored now would be named by a record. One made by a public read
-/// outside any piece of its work would not, so it is not stored.
-pub(super) fn would_be_named() -> bool {
+/// Whether an answer may be stored now. One a public read makes outside any piece of its
+/// work may not, since no record would name it; outside a public read nothing is recorded,
+/// and an answer is stored as it always was.
+pub(super) fn may_store() -> bool {
     READING.with(|reading| {
         let reading = reading.borrow();
         reading.open.is_some() || reading.reader.is_none()
