@@ -5390,7 +5390,10 @@ finished. An entry another record still names may be deleted; that reader works 
 **A close cleans up.** `Git::close_session`, and so `onevcs session close`, ends with a pass over
 `git/`, `stores/` and `uses/`, when one is due: 1 hour after the last, or at the next close while
 the last left files unexamined. One pass runs at a time, and a close that finds another running
-makes none. A pass opens or deletes at most 20,000 files of the cache. It removes:
+makes none. A pass opens or deletes at most 20,000 files of the cache, and ends after 1 second of
+its own work, its listings and its reading of refs included, whichever comes first; on a disk
+however slow it deals with at least one file or removes one, so a backlog always drains. It
+removes:
 
 - each uses record, with the entries it names, whose checkout is gone, or whose `about` is neither
   the commit of any ref in that checkout nor, for a ref name, a ref there. This covers a branch

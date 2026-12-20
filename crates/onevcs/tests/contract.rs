@@ -10375,7 +10375,7 @@ fn the_recovery_cache_amendment_states_the_records_and_the_limits_the_code_has()
         "{words:?}: {reader}"
     );
 
-    // The four limits, each as its constant has it and as the amendment says it.
+    // The five limits, each as its constant has it and as the amendment says it.
     let prose = amendment.split_whitespace().collect::<Vec<_>>().join(" ");
     for (constant, stated) in [
         (
@@ -10397,6 +10397,10 @@ fn the_recovery_cache_amendment_states_the_records_and_the_limits_the_code_has()
         (
             "const FILES: usize = 20_000;",
             "opens or deletes at most 20,000 files of the cache",
+        ),
+        (
+            "const WORK: Duration = Duration::from_secs(1);",
+            "ends after 1 second of its own work",
         ),
     ] {
         assert!(cleanup.contains(constant), "{constant}");

@@ -15,7 +15,7 @@
 // measure is in the recovery workload's own project.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -32,6 +32,8 @@ const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The files one pass may open or delete, as `docs/contract.md` states it.
 const LIMIT: usize = 20_000;
+/// How long one pass may work, as `docs/contract.md` states it.
+const WORK: Duration = Duration::from_secs(1);
 
 /// Enough directories that a listing of what a branch changed is git's to make and the
 /// cache's to keep, rather than one answered in process.
@@ -159,6 +161,14 @@ impl<'h> Cache<'h> {
     fn close_one(&self, branch: &str) {
         let token = self.open(branch);
         self.close(&token);
+    }
+
+    /// Close sessions until a pass leaves nothing: how many it takes is the disk's to say,
+    /// since a pass may end on its time before it reaches its limit of files.
+    fn drain(&self) {
+        while self.cleanup().is_none_or(|cleanup| cleanup["more"] == true) {
+            self.close_one("work/drain");
+        }
     }
 }
 
@@ -1016,7 +1026,7 @@ fn a_cache_past_one_pass_is_cleaned_over_the_next_closes_and_then_left_for_an_ho
 
     cache.close_one("work/second");
     assert_finished(&cache.cleanup().unwrap(), true);
-    cache.close_one("work/third");
+    cache.drain();
     let last = cache.cleanup().unwrap();
     assert_finished(&last, false);
     let left = cache.entries();
@@ -1025,7 +1035,6 @@ fn a_cache_past_one_pass_is_cleaned_over_the_next_closes_and_then_left_for_an_ho
     assert_eq!(kept.count(), LIMIT + 499, "what is current is kept");
 
     let passes = cache.passes();
-    assert_eq!(passes.len(), 3, "{passes:?}");
     for pass in &passes {
         let examined = pass["examined"].as_u64().unwrap();
         assert!(examined <= LIMIT as u64, "{pass}");
@@ -1034,9 +1043,9 @@ fn a_cache_past_one_pass_is_cleaned_over_the_next_closes_and_then_left_for_an_ho
     assert_eq!(removed, LIMIT as u64, "{passes:?}");
 
     // Nothing was left, so the next close within the hour makes no pass.
-    cache.close_one("work/fourth");
+    cache.close_one("work/within-the-hour");
     assert_eq!(cache.cleanup().unwrap(), last);
-    assert_eq!(cache.passes().len(), 3);
+    assert_eq!(cache.passes().len(), passes.len());
 
     // One an hour later does, and so does one that cannot tell where the last stopped.
     for (cleanup, context) in [
@@ -1053,11 +1062,11 @@ fn a_cache_past_one_pass_is_cleaned_over_the_next_closes_and_then_left_for_an_ho
             "from the beginning too",
         ),
     ] {
+        cache.plant("git", "0-first.json", r#"{"version":5}"#, 2 * DAY);
         std::fs::write(cache.root.join("cleanup.json"), cleanup.to_string()).unwrap();
         cache.close_one("work/later");
         assert_finished(&cache.cleanup().unwrap(), true);
-        let passes = cache.passes();
-        assert_eq!(passes.last().unwrap()["examined"], LIMIT, "{context}");
+        assert!(!cache.holds("git", "0-first.json"), "{context}");
     }
 }
 
@@ -1088,7 +1097,7 @@ fn a_record_naming_more_files_than_one_pass_may_remove_goes_with_the_last_of_the
     let first = cache.cleanup().unwrap();
     assert_eq!(first["more"], true, "{first}");
     assert!(cache.holds("uses", name), "it still names what is left");
-    cache.close_one("work/second");
+    cache.drain();
     assert_finished(&cache.cleanup().unwrap(), false);
     assert!(!cache.holds("uses", name));
     assert_eq!(cache.entries(), kept, "and what is in use stays");
@@ -1096,6 +1105,114 @@ fn a_record_naming_more_files_than_one_pass_may_remove_goes_with_the_last_of_the
         let examined = pass["examined"].as_u64().unwrap();
         assert!(examined <= LIMIT as u64, "{pass}");
     }
+}
+
+/// Files for a pass to remove, after two records whose checkouts `checkout` answers for, and
+/// the names of those records.
+fn plant_backlog(cache: &Cache<'_>, checkout: impl Fn(&str) -> PathBuf) -> [String; 2] {
+    let entries = [1, 2].map(|at| format!("{at:064x}.json"));
+    for entry in &entries {
+        cache.plant("git", entry, r#"{"version":6,"rest":0}"#, Duration::ZERO);
+    }
+    let records = ["a", "b"].map(|name| {
+        let record = json!({
+            "version": 1,
+            "reader": "recovery",
+            "checkout": checkout(name),
+            "about": "refs/heads/gone",
+            "against": "0".repeat(40),
+            "entries": if name == "a" { &entries[..] } else { &[] },
+        });
+        let file = format!("{name}.json");
+        cache.plant("uses", &file, &record.to_string(), Duration::ZERO);
+        file
+    });
+    for directory in ["git", "stores"] {
+        cache.plant(directory, "kept.json", r#"{"version":6,"rest":0}"#, 2 * DAY);
+        cache.plant(directory, "other.json", r#"{"version":5}"#, 2 * DAY);
+    }
+    records
+}
+
+/// A checkout whose refs take as long to read as whoever writes `packed-refs` takes.
+fn slow_checkout(host: &Host, name: &str) -> PathBuf {
+    let slow = host.root.join(name);
+    let (from, to) = (host.repo.to_str().unwrap(), slow.to_str().unwrap());
+    run(&host.root, &["clone", "-q", from, to]);
+    // So that every ref it has is a file of its own, and nothing else asks for the packed ones.
+    run(&slow, &["remote", "remove", "origin"]);
+    let packed = slow.join(".git/packed-refs");
+    let _ = std::fs::remove_file(&packed);
+    let made = std::process::Command::new("mkfifo").arg(&packed).status();
+    assert!(made.unwrap().success());
+    slow
+}
+
+/// Close a session whose pass reads `checkout`, which takes it all the time it has.
+fn close_out_of_time(cache: &Cache<'_>, checkout: &Path) {
+    let token = cache.open("work/out-of-time");
+    std::thread::scope(|scope| {
+        let close = scope.spawn(|| cache.close(&token));
+        // Opens only while the pass is reading, which waits until this is closed again.
+        let write = || {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(checkout.join(".git/packed-refs"))
+        };
+        let mut has_waited = false;
+        while !close.is_finished() {
+            match write() {
+                // Its time goes in the first read; any after that is answered at once.
+                Ok(_writing) if !has_waited => {
+                    std::thread::sleep(WORK);
+                    has_waited = true;
+                }
+                Ok(_) | Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        assert!(has_waited, "the pass read {}", checkout.display());
+    });
+}
+
+#[test]
+fn a_pass_whose_time_runs_out_says_where_it_stopped_and_later_closes_finish_the_job() {
+    let host = Host::new();
+    let cache = Cache::of(&host);
+    let slow = |name: &str| host.root.join(name);
+    for name in ["a", "b"] {
+        slow_checkout(&host, name);
+    }
+    let [first, second] = plant_backlog(&cache, slow);
+    let left = || ["uses", "git", "stores"].map(|directory| cache.names(directory));
+
+    // Out of time before it has dealt with anything, it still removes one file, and the
+    // record stays to name the other.
+    close_out_of_time(&cache, &slow("a"));
+    let stopped = cache.cleanup().unwrap();
+    assert_eq!(stopped["more"], true, "{stopped}");
+    assert_eq!(left().map(|names| names.len()), [2, 3, 2], "{:?}", left());
+
+    // So each that follows gets further, and says where.
+    for (name, record, files) in [("a", &first, [1, 2, 2]), ("b", &second, [0, 2, 2])] {
+        close_out_of_time(&cache, &slow(name));
+        let stopped = cache.cleanup().unwrap();
+        assert_finished(&stopped, true);
+        assert_eq!(stopped["after"], format!("uses/{record}"));
+        assert_eq!(left().map(|names| names.len()), files, "{:?}", left());
+    }
+    cache.close_one("work/in-time");
+    assert_finished(&cache.cleanup().unwrap(), false);
+
+    // What is gone is what one pass with time enough removes.
+    let quick = Host::new();
+    let at_once = Cache::of(&quick);
+    plant_backlog(&at_once, |_| quick.repo.clone());
+    at_once.close_one("work/at-once");
+    assert_finished(&at_once.cleanup().unwrap(), false);
+    let expected = ["uses", "git", "stores"].map(|directory| at_once.names(directory));
+    assert_eq!(left(), expected);
+    assert!(cache.holds("git", "kept.json") && !cache.holds("git", "other.json"));
 }
 
 #[test]

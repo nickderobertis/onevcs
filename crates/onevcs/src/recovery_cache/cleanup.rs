@@ -22,6 +22,9 @@ pub(super) const SETTLING: Duration = Duration::from_secs(24 * 60 * 60);
 const UNUSED: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// How many of the cache's files one pass may open or delete.
 const FILES: usize = 20_000;
+/// How long one pass may work, its listings and its reading of checkouts included, before
+/// it leaves the rest to the next: what a file costs is the disk's to say.
+const WORK: Duration = Duration::from_secs(1);
 
 /// The shape of `cleanup.json`.
 const VERSION: u32 = 1;
@@ -173,7 +176,6 @@ pub(crate) fn after_close() {
     if !is_due(&last) {
         return;
     }
-    let started = Instant::now();
     let after = last.and_then(|last| match last.left {
         Left::After(place) => place,
         Left::Nothing => None,
@@ -184,12 +186,12 @@ pub(crate) fn after_close() {
         finished: OffsetDateTime::now_utc(),
     };
     ended.write(&state);
-    note(&ended, &pass, started.elapsed());
+    note(&ended, &pass);
 }
 
 /// Append one line about a pass to the file [`DIAGNOSTICS_ENV`] names, where it names
 /// one: counts and times, and nothing a file, repository or branch is called.
-fn note(ended: &Ended, pass: &Pass<'_>, took: Duration) {
+fn note(ended: &Ended, pass: &Pass<'_>) {
     use std::io::Write as _;
     let Some(path) = std::env::var_os(DIAGNOSTICS_ENV).filter(|value| !value.is_empty()) else {
         return;
@@ -197,7 +199,7 @@ fn note(ended: &Ended, pass: &Pass<'_>, took: Duration) {
     let line = serde_json::json!({
         "pid": std::process::id(),
         "finished_at": ended.finished_at(),
-        "took_ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+        "took_ms": u64::try_from(pass.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         "listed": pass.listed,
         "examined": pass.examined,
         "removed": pass.removed,
@@ -241,28 +243,34 @@ impl Checkout {
     }
 }
 
-/// The pass has opened or deleted as many files as it may.
+/// The pass has opened or deleted as many files as it may, or worked for as long.
 struct Spent;
 
 struct Pass<'a> {
     root: &'a Path,
+    started: Instant,
     now: SystemTime,
     checkouts: HashMap<PathBuf, Checkout>,
     listed: usize,
     /// Files opened or deleted, each once.
     examined: usize,
     removed: usize,
+    /// Whether this pass has got any further than the last: until it has, its time does not
+    /// end it, or a disk slow enough would leave every pass where it began.
+    has_progressed: bool,
 }
 
 impl<'a> Pass<'a> {
     fn new(root: &'a Path) -> Self {
         Pass {
             root,
+            started: Instant::now(),
             now: SystemTime::now(),
             checkouts: HashMap::new(),
             listed: 0,
             examined: 0,
             removed: 0,
+            has_progressed: false,
         }
     }
 
@@ -270,15 +278,19 @@ impl<'a> Pass<'a> {
     fn run(&mut self, after: Option<&Place>) -> Left {
         let mut last = after.cloned();
         for kept in Kept::ALL {
+            if self.is_out_of_time() {
+                return Left::After(last);
+            }
             let opening = kept.opening();
             for name in self.names(kept) {
                 let place = Place { kept, name };
                 if after.is_some_and(|done| place <= *done) {
                     continue;
                 }
-                if self.examine(&place, &opening).is_err() {
+                if self.is_out_of_time() || self.examine(&place, &opening).is_err() {
                     return Left::After(last);
                 }
+                self.has_progressed = true;
                 last = Some(place);
             }
         }
@@ -359,8 +371,12 @@ impl<'a> Pass<'a> {
         Ok(())
     }
 
+    fn is_out_of_time(&self) -> bool {
+        self.has_progressed && self.started.elapsed() >= WORK
+    }
+
     fn spend(&mut self) -> Result<(), Spent> {
-        if self.examined >= FILES {
+        if self.examined >= FILES || self.is_out_of_time() {
             return Err(Spent);
         }
         self.examined += 1;
@@ -377,6 +393,7 @@ impl<'a> Pass<'a> {
     fn remove_examined(&mut self, path: &Path) {
         if std::fs::remove_file(path).is_ok() {
             self.removed += 1;
+            self.has_progressed = true;
         }
     }
 }

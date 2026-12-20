@@ -831,7 +831,7 @@ minutes. Three things are easy to undo.
 
 **What a proof is kept for is recorded by the work that used it** (`recovery_cache/uses.rs`,
 and the pass in `recovery_cache/cleanup.rs`; the amendment in `docs/contract.md` states both).
-Seven things are easy to undo.
+Eight things are easy to undo.
 
 - **A public read that stores answers opens `scope_for` with its reader, and stores only inside
   `begin`…`end`.** An answer made outside any work is not stored, since no record would name it:
@@ -849,6 +849,9 @@ Seven things are easy to undo.
   `stores/`: the pass reads nothing else of one, and deletes what does not.
 - **A file is in use only where a reuse says so on it** (`recovery_cache::used`). A read that
   relies on a file it does not open says so too, or a quiet host loses it after two weeks.
+- **A pass is bounded by time as well as by files, and always gets somewhere**: how long 20,000
+  deletions take is the disk's to say, and a pass its time ends before it has dealt with anything
+  would leave every later one at the same place.
 
 `tests/e2e/recovery_cleanup.rs` holds what is kept and removed; what the cache holds over moving
 bases and what a close costs over a full one are budgets `tests/recovery-workload/recovery_cleanup.rs`

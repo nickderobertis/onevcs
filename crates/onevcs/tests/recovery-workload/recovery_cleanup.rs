@@ -44,8 +44,9 @@ const OLDER_FORMAT: usize = 80_000;
 const CURRENT_FORMAT: usize = 20_000;
 const ENTRY_BYTES: usize = 20_000;
 const AGE_DAYS: u64 = 20;
-/// Enough sessions to drain the backlog at the contract's limit, with room.
-const SESSIONS: usize = 10;
+/// More closes than any disk this runs on needs: a pass may end on its time, so how many
+/// drain the backlog is the disk's to say.
+const CLOSES: usize = 500;
 
 const KEPT: [&str; 3] = ["git", "stores", "uses"];
 
@@ -440,17 +441,14 @@ fn backlog(path: &OsString) -> Backlog {
         let opened: Value = serde_json::from_slice(&opened).expect("a session");
         opened["token"].as_str().expect("a token").to_owned()
     };
-    let mut sessions: Vec<String> = (0..=SESSIONS)
-        .map(|at| open(format!("session/{at}")))
-        .collect();
-    let last = sessions.pop().expect("a session for the empty cache");
+    let last = open("session/empty".to_owned());
 
     let cache = onevcs.cache();
     let _ = std::fs::remove_dir_all(&cache);
     fill(&cache.join("git"));
     let mut closes = Vec::new();
-    for token in &sessions {
-        let close = onevcs.close(token);
+    for at in 0..CLOSES {
+        let close = onevcs.close(&open(format!("session/{at}")));
         let more = close.more;
         closes.push(close);
         if !more {
