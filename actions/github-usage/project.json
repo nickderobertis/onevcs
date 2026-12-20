@@ -33,6 +33,21 @@
     "bootstrap": {
       "command": "just _usage-action-bootstrap"
     },
+    "build": {
+      "command": "just usage-action-bundle",
+      "inputs": [
+        "{projectRoot}/build.mjs",
+        "{projectRoot}/package-lock.json",
+        "{projectRoot}/src/artifact-client.mjs",
+        "sharedGlobals"
+      ],
+      "outputs": [
+        "{projectRoot}/dist/artifact.cjs"
+      ],
+      "dependsOn": [
+        "bootstrap"
+      ]
+    },
     "lint": {
       "command": "just _usage-action-lint",
       "inputs": [

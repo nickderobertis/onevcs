@@ -22,7 +22,7 @@ await enter(async () => {
   if (!directory) return;
   const onevcs = await attempt("download onevcs-cli", () => install(directory));
   if (!onevcs) return;
-  tell("GITHUB_STATE", `onevcs=${onevcs}`);
+  await attempt("keep where onevcs is", () => tell("GITHUB_STATE", `onevcs=${onevcs}`));
   await attempt("install the gh shim", () => {
     const shim = join(directory, "shim");
     execFileSync(onevcs, ["usage", "shim", "install", "--dir", shim], { stdio: "pipe", timeout: 60_000 });

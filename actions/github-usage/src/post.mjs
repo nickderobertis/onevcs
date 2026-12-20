@@ -5,6 +5,8 @@ import { store } from "./layout.mjs";
 import { recorded } from "./records.mjs";
 import { attempt, enter, variable, warn } from "./runner.mjs";
 
+// The client's own wait for a stalled upload is five minutes. No journey waits this one out, as
+// it would hold the gate for both of them, and its end is what any failed upload's is.
 const UPLOAD_WAIT_MS = 120_000;
 
 /** `onevcs usage report` over the job's store, from when `pre` ran to this moment. */

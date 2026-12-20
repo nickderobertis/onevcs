@@ -5,7 +5,7 @@
 // service are outside this machine and the gate is offline, so they and the `gh` behind the
 // shim stand in here; onevcs, its shim, its package and its records are the branch's own.
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,8 @@ const ACTION = fileURLToPath(new URL("..", import.meta.url));
 const ROOT = resolve(ACTION, "../..");
 const WINDOWS = process.platform === "win32";
 const action = YAML.parse(readFileSync(join(ACTION, "action.yml"), "utf8"));
+/** What the runner reads after each step, by the last part of the variable that names it. */
+export const COMMAND_FILES = ["PATH", "ENV", "STATE", "STEP_SUMMARY"];
 const REQUESTED = "GET /repos/acme/alpha/pulls?state=closed&per_page=1&head=acme:nope";
 
 // The runner's own variables and this host's credentials stay out of the job.
@@ -77,13 +79,13 @@ export class Job {
   /** The requests GitHub's API and gh were sent, by the phase that sent them. */
   requests = { pre: [], steps: [], post: [], checks: [] };
 
-  static async begin(release, { contexts, job = "build", refusesDownloads = false, hasArtifacts = true, unwritable = false }) {
+  static async begin(release, { contexts, job = "build", breaks = () => undefined, hasArtifacts = true, published = release, unwritable = false }) {
     const made = new Job();
     const root = mkdtempSync(join(tmpdir(), "usage-action-job-"));
     made.root = root;
     made.contexts = contexts;
     made.release = release;
-    made.services = await services(release, { refusesDownloads });
+    made.services = await services(published, breaks);
     for (const name of ["home", "work", "gh/bin", "gh/answers"]) mkdirSync(join(root, name), { recursive: true });
     made.gh = join(root, "gh");
     copyFileSync(release.gh, join(made.gh, "bin", WINDOWS ? "gh.exe" : "gh"));
@@ -92,7 +94,7 @@ export class Job {
     if (unwritable) writeFileSync(made.temp, "");
     else mkdirSync(made.temp);
     made.store = join(made.temp, "github-usage");
-    for (const name of ["PATH", "ENV", "STATE", "STEP_SUMMARY"]) writeFileSync(join(root, name), "");
+    for (const name of COMMAND_FILES) writeFileSync(join(root, name), "");
     const { origin } = made.services;
     const kept = Object.entries(process.env).filter(([name]) => !OTHERS.test(name));
     made.#env = {
@@ -242,6 +244,8 @@ export class Job {
 
   async end() {
     await this.services.stop();
+    // Windows deletes no file that takes no writing.
+    for (const name of COMMAND_FILES) chmodSync(join(this.root, name), 0o666);
     rmSync(this.root, { recursive: true, force: true, maxRetries: 5 });
   }
 }

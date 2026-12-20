@@ -5,6 +5,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
+// No journey waits this out: it would hold the gate for the minute, and what an expired wait
+// does is what any refused download does.
 const WAIT_MS = 60_000;
 
 /** The release this action is part of: the runner unpacks the whole repository at its ref. */
@@ -25,12 +27,13 @@ async function fetched(url) {
 function entry(tar, wanted) {
   const text = (from, length) => tar.toString("latin1", from, from + length).split("\0")[0];
   for (let at = 0; at + 512 <= tar.length; ) {
-    const size = Number.parseInt(text(at + 124, 12).trim() || "0", 8);
-    if (!Number.isSafeInteger(size)) break;
-    if (text(at, 100) === wanted) return tar.subarray(at + 512, at + 512 + size);
-    at += 512 + Math.ceil(size / 512) * 512;
+    const digits = text(at + 124, 12).trim();
+    const [begin, end] = [at + 512, at + 512 + Number.parseInt(digits, 8)];
+    if (!/^[0-7]+$/.test(digits) || end > tar.length) break;
+    if (text(at, 100) === wanted) return tar.subarray(begin, end);
+    at = begin + Math.ceil((end - begin) / 512) * 512;
   }
-  throw new Error(`the package holds no ${wanted}`);
+  throw new Error(`the package holds no whole ${wanted}`);
 }
 
 /** Puts the binary into `directory` and answers its path. */

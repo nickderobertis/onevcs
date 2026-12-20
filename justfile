@@ -688,8 +688,6 @@ _usage-workload-budgets:
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
     @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/usage-workload/budgets.yaml
 
-# --- The github-usage action (actions/github-usage) ---
-
 _usage-action-bootstrap:
     @npm ci --prefix actions/github-usage --ignore-scripts --no-audit --no-fund --silent \
       || { echo "cannot install the usage action's development tools — check registry access, then re-run 'just bootstrap'" >&2; exit 1; }

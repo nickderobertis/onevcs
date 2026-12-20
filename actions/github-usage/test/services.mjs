@@ -32,15 +32,19 @@ async function body(request) {
   return Buffer.concat(parts);
 }
 
-/** Starts the services, serving `release`: the `name`, `version` and `packed` of the one package. */
-export async function services(release, { refusesDownloads }) {
+/**
+ * Starts the services. The registry serves the one package of `release`, or the `status` and
+ * `content` that `breaks` gives for a path it is asked for.
+ */
+export async function services(release, breaks) {
   const asked = { github: [], elsewhere: [], registry: [], artifacts: [] };
   const blocks = new Map();
   const artifacts = [];
   let origin;
 
   const registry = (path, answer) => {
-    if (refusesDownloads) return answer(403, { error: "refused" });
+    const broken = breaks(path);
+    if (broken) return answer(broken.status ?? 200, broken.content);
     if (path === `/npm/${release.name}/${release.version}`) {
       const integrity = `sha512-${createHash("sha512").update(release.packed).digest("base64")}`;
       return answer(200, { dist: { tarball: `${origin}/npm/package.tgz`, integrity } });

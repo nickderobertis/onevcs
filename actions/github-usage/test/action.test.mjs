@@ -1,12 +1,14 @@
 // The action over whole jobs: its entry points, its bundled artifact client and this
 // branch's onevcs, in a job of two steps each handed a token of its own.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { Job, released } from "./job.mjs";
+import { gzipSync } from "node:zlib";
+import { COMMAND_FILES, Job, released } from "./job.mjs";
 import { unzipped } from "./services.mjs";
 
 const WINDOWS = process.platform === "win32";
@@ -205,7 +207,7 @@ test("a runner directory nothing can be written to costs the job its records alo
 test("a download the registry refuses costs the job its records alone", async () => {
   await whole("the download is refused", {
     contexts: CHECK_RUN,
-    refusesDownloads: true,
+    breaks: () => ({ status: 403, content: { error: "refused" } }),
     check({ job, pre, post, added, records }) {
       assert.equal(pre.warnings.length, 1);
       names(pre.warnings, "download onevcs-cli");
@@ -248,4 +250,124 @@ test("an artifact service that does not answer leaves the records where they are
       assert.deepEqual(job.kept(), kept);
     },
   });
+});
+
+/** A job of its own for `look`, outside the whole ones above. */
+async function partly(options, look) {
+  const job = await Job.begin(release, { contexts: CHECK_RUN, ...options });
+  try {
+    await look(job);
+  } finally {
+    await job.end();
+  }
+}
+
+/** Runs `entry`, which has to succeed with the one warning that names `operation`. */
+async function warns(entry, operation) {
+  const { code, warnings } = await entry;
+  assert.equal(code, 0);
+  assert.equal(warnings.length, 1, `${warnings}`);
+  names(warnings, operation);
+}
+
+for (const [what, path, broken] of [
+  ["metadata that is not JSON", /onevcs-cli/, { content: "<html>" }],
+  ["metadata naming no package", /onevcs-cli/, { content: { dist: {} } }],
+  ["a package it will not serve", /tgz$/, { status: 404, content: {} }],
+  ["a package that is not the one published", /tgz$/, { content: gzipSync("another") }],
+])
+  test(`a registry answering with ${what} is named as a failed download`, () =>
+    partly({ breaks: (asked) => (path.test(asked) ? broken : undefined) }, async (job) => {
+      await warns(job.pre(), "download onevcs-cli");
+      assert.equal(job.added.env.ONEVCS_USAGE_DIR, job.store, "onevcs's own calls are kept all the same");
+      assert.deepEqual(job.added.path, []);
+    }));
+
+for (const [what, packed] of [
+  ["is not compressed", Buffer.from("no archive")],
+  ["holds no onevcs", gzipSync(Buffer.alloc(1024))],
+  ["ends inside onevcs", null],
+])
+  test(`a published package that ${what} is named as a failed download`, () => {
+    const name = `package/bin/onevcs${WINDOWS ? ".exe" : ""}`;
+    const cut = Buffer.alloc(1024);
+    cut.write(name, 0);
+    cut.write("00000004000", 124);
+    const published = { ...release, packed: packed ?? gzipSync(cut) };
+    return partly({ published }, async (job) => {
+      await warns(job.pre(), "download onevcs-cli");
+      assert.deepEqual(job.added.path, []);
+    });
+  });
+
+test("a gh already where the shim goes is left alone, and the job still gets its summary", () =>
+  partly({}, async (job) => {
+    const shim = join(job.temp, "github-usage-tools", "shim");
+    mkdirSync(shim, { recursive: true });
+    writeFileSync(join(shim, "gh"), "somebody's");
+    await warns(job.pre(), "install the gh shim");
+    assert.equal(readFileSync(join(shim, "gh"), "utf8"), "somebody's");
+    assert.deepEqual(job.added.path, []);
+    assert.deepEqual((await job.post("success")).warnings, []);
+    assert.match(job.summary(), /recorded no GitHub call/);
+  }));
+
+for (const [what, contexts] of [
+  ["with no index", { ...NO_CHECK_RUN, strategy: {} }],
+  ["that is no object", { ...NO_CHECK_RUN, matrix: ["linux"] }],
+])
+  test(`a matrix ${what} costs the job its instance key alone`, () =>
+    partly({ contexts }, async (job) => {
+      await warns(job.pre(), "tell which instance of the job this is");
+      assert.deepEqual(job.added.env, { ONEVCS_USAGE_DIR: job.store });
+      assert.equal(job.added.path.length, 1);
+    }));
+
+test("command files that take nothing are each named, and nothing that can go on stops", () =>
+  partly({}, async (job) => {
+    for (const name of COMMAND_FILES) chmodSync(join(job.root, name), 0o444);
+    const pre = await job.pre();
+    assert.equal(pre.code, 0);
+    const operations = ["keep when the job began", "name the job's store", "tell which instance of the job this is", "keep where onevcs is", "install the gh shim"];
+    assert.equal(pre.warnings.length, operations.length, `${pre.warnings}`);
+    for (const operation of operations) names(pre.warnings, operation);
+    await warns(job.post("success"), "report the job's GitHub usage");
+  }));
+
+/** One line of a record file, its call made at `at`. */
+const line = (at) => `${JSON.stringify({ at })}\n`;
+
+test("a summary that cannot be written costs the job no record, compressed or damaged ones included", () =>
+  partly({}, async (job) => {
+    await job.pre();
+    const day = join(job.store, "records", "2026-12-18");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, "19.jsonl.gz"), gzipSync(line("2026-12-18T19:00:07.900Z")));
+    writeFileSync(join(day, "20.jsonl"), `{"at\n${line("2026-12-18T20:00:00.100Z")}{}\n`);
+    chmodSync(join(job.root, "STEP_SUMMARY"), 0o444);
+    const kept = job.kept();
+    await warns(job.post("success"), "write the job's step summary");
+    const [{ created, archive }] = job.services.artifacts;
+    const [first, last] = ["2026-12-18T19:00:07Z", "2026-12-18T20:00:00Z"].map((at) => Date.parse(at) / 1000);
+    assert.equal(created.name, `github-usage-${first}-${last}-77-2-build-c48211733052`);
+    assert.deepEqual({ ...unzipped(archive) }, kept);
+  }));
+
+test("records none of which says when its call was made are named and not uploaded", () =>
+  partly({}, async (job) => {
+    await job.pre();
+    const day = join(job.store, "records", "2026-12-18");
+    mkdirSync(day, { recursive: true });
+    writeFileSync(join(day, "20.jsonl"), "{}\n");
+    await warns(job.post("success"), "read the job's records");
+    assert.deepEqual(job.services.asked.artifacts, []);
+  }));
+
+test("an error nothing waits for is a warning and an exit of 0", () => {
+  const runner = new URL("../src/runner.mjs", import.meta.url).href;
+  const entry = `import { enter } from ${JSON.stringify(runner)};
+    await enter(() => { Promise.reject(new Error("a stray 100%\\nof it")); return new Promise(() => setTimeout(() => {}, 60_000)); });`;
+  const ended = spawnSync(process.execPath, ["--input-type=module", "--eval", entry], { encoding: "utf8", timeout: 30_000 });
+  assert.equal(ended.stdout, "::warning::github-usage: could not finish: a stray 100%25%0Aof it\n");
+  assert.equal(ended.status, 0);
 });
