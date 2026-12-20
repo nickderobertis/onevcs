@@ -7967,7 +7967,9 @@ failure's object and exit status holds for these three as well.
   opaque to the caller and `null` where the host gave none. Asked with `--if-changed-from`
   carrying the `revision` an earlier answer gave for the same question, the first page is
   asked conditionally (`If-None-Match`); GitHub answers 304 and does not charge for it, and
-  the answer is `unchanged: true` with `artifacts: []` and `charged: 0`. A revision that is
+  the answer is `unchanged: true` with `artifacts: []`, `charged: 0`, `complete: true` — no
+  bound ended a walk, since there was nothing to walk — and as its `revision` the one it was
+  asked with, byte for byte: GitHub's 304 names the same `ETag` in its strong spelling. A revision that is
   not printable ASCII of at most 200 bytes is refused before any request.
 - **Sent and charged are two counts.** `cost` keeps its meaning — every request sent,
   charged or not — so an unchanged listing is one request in `cost` and 0 in `charged`.

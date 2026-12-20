@@ -68,7 +68,8 @@ struct World {
 /// How the stand-in's pages carry an `ETag`.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Etags {
-    /// Each page's digest, and on its 304 as well, as GitHub sends them.
+    /// Each page's digest as a weak `ETag`, and on its 304 the strong spelling of the
+    /// same one, as GitHub sends them.
     #[default]
     Digest,
     /// The digest on a page, and none on its 304.
@@ -422,10 +423,9 @@ fn listing(
         _ => format!("Etag: {etag}\r\n"),
     };
     if headers.get("if-none-match") == Some(&etag) {
-        let named = if etags == Etags::BareNotModified {
-            String::new()
-        } else {
-            sent(&etag)
+        let named = match etags {
+            Etags::BareNotModified => String::new(),
+            _ => sent(etag.trim_start_matches("W/")),
         };
         return (304, named, String::new());
     }

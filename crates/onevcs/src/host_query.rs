@@ -1244,8 +1244,11 @@ pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<Named
             cost: reader.cost(),
         };
         let page = match reader.send(&first, &what, request.if_changed_from.as_deref())? {
-            Answered::NotModified { revision } => {
-                let revision = revision.or_else(|| request.if_changed_from.clone());
+            // The revision the caller handed back is the answer's: GitHub's 304 names the
+            // same `ETag` in another spelling (its strong form of a weak one), and a caller
+            // comparing revisions must see no change where there was none.
+            Answered::NotModified => {
+                let revision = request.if_changed_from.clone();
                 return Ok(answer(reader, Vec::new(), true, revision, true));
             }
             Answered::Page(page) => page,
@@ -1616,9 +1619,7 @@ struct Page {
 /// What a request that may have been conditional was answered with.
 enum Answered {
     /// Nothing changed since the revision it named; GitHub does not charge for it.
-    NotModified {
-        revision: Option<String>,
-    },
+    NotModified,
     Page(Page),
 }
 
@@ -1751,7 +1752,7 @@ impl Reader {
         match self.send(request, what, None)? {
             Answered::Page(page) => Ok(page),
             // Only a conditional request is answered 304; one that was not is refused.
-            Answered::NotModified { .. } => Err(failed(format!(
+            Answered::NotModified => Err(failed(format!(
                 "GitHub answered 304 for {} to a request that named no revision",
                 path_of(request)?
             ))),
@@ -1796,9 +1797,7 @@ impl Reader {
             .filter(|etag| gh::sendable_etag(etag))
             .cloned();
         if status == gh::NOT_MODIFIED && revision.is_some() {
-            return Ok(Answered::NotModified {
-                revision: sent_back,
-            });
+            return Ok(Answered::NotModified);
         }
         if status == 404 {
             return Err(failed(format!(
