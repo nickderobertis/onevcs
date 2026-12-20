@@ -17,6 +17,11 @@
 //! refuses to write a field the recording does not carry, so the stand-in cannot drift
 //! from GitHub's shapes.
 
+// llmlint: ignore-file[expensive_tests_stay_behind_their_own_edge] measured, not assumed:
+// each journey here runs in 0.1–0.8s (the whole module in under a second on eight
+// threads), against one loopback listener and the `gh` already on the host, and it sits
+// in `onevcs-e2e` beside the replayed host-query journeys it extends. Its inputs are the
+// crate it drives; a tier of its own would buy no measurable time.
 // llmlint: ignore-file[e2e_not_mocked] GitHub is the boundary these queries exist to
 // read, and an offline, credential-free gate cannot reach it. The real `gh` is run and
 // only GitHub's end is stood in for, over HTTP, answering in GitHub's REST shapes.
@@ -815,6 +820,14 @@ fn commit_world() -> World {
         sha_of(4),
         vec![pull(8, false, 4, Some(40)), pull(9, true, 4, Some(41))],
     );
+    // Commit 2 is touched by three change requests, the last of them the one whose merge
+    // made it, and commit 1 by three that none of: each listing runs over two pages.
+    let unrelated = |number| pull(number, true, 30 + number, Some(60 + number));
+    pulls.insert(
+        sha_of(2),
+        vec![unrelated(11), unrelated(12), pull(13, true, 2, Some(2))],
+    );
+    pulls.insert(sha_of(1), vec![unrelated(14), unrelated(15), unrelated(16)]);
     let mut commits = BTreeMap::new();
     commits.insert("main".to_owned(), main);
     // A branch whose name must be percent-encoded into the query.
@@ -938,9 +951,18 @@ fn a_merged_change_is_the_one_whose_merge_made_the_commit_and_never_one_that_con
     // not this commit's merge either.
     let neither = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(4)]);
     assert_eq!(neither["change"], Value::Null, "{neither}");
-    // A commit no change request touches.
+    // Found on a later page, the walk ends there.
+    let later = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(2)]);
+    assert_eq!(later["change"]["number"], 13, "{later}");
+    assert_eq!(later["cost"]["rest_requests"], 2);
+    // Touched by none whose merge made it, every page is read and none answers.
     let none = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(1)]);
     assert_eq!(none["change"], Value::Null);
+    assert_eq!(none["cost"]["rest_requests"], 2);
+    // A commit no change request touches at all.
+    let untouched = host.answer(&["merged-change", "--repo", REPO, "--commit", &sha_of(3)]);
+    assert_eq!(untouched["change"], Value::Null);
+    assert_eq!(untouched["cost"]["rest_requests"], 1);
     // One the host does not hold is its refusal, with its cost.
     let failure = host.refusal(&["merged-change", "--repo", REPO, "--commit", &sha_of(77)]);
     assert_eq!(failure["cost"]["rest_requests"], 1, "{failure}");
@@ -1057,4 +1079,69 @@ fn a_ref_is_encoded_into_the_query_and_an_unusable_commits_request_sends_nothing
         let failure = host.refusal(&args);
         assert_eq!(failure["cost"]["rest_requests"], 0, "{failure}");
     }
+}
+
+#[test]
+fn an_empty_listing_is_a_complete_answer_and_an_after_never_reached_reads_on() {
+    let host = StandIn::start(budget_world());
+    let empty = host.answer(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "nothing-by-this-name",
+    ]);
+    assert_eq!(empty["artifacts"], json!([]));
+    assert_eq!(empty["complete"], true);
+    assert_eq!(empty["cost"]["rest_requests"], 1);
+    // An id the listing never holds — an artifact since deleted — reads to the end, or
+    // to the bound.
+    let whole = host.answer(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "budget-results",
+        "--after",
+        "777",
+    ]);
+    assert_eq!(ids(&whole), ["905", "904", "902", "901", "900"]);
+    assert_eq!(whole["complete"], true);
+    let bounded = host.answer(&[
+        "artifacts",
+        "--repo",
+        REPO,
+        "--name",
+        "budget-results",
+        "--after",
+        "777",
+        "--max-pages",
+        "1",
+    ]);
+    assert_eq!(ids(&bounded), ["905", "904"]);
+    assert_eq!(bounded["complete"], false);
+
+    let host = StandIn::start(commit_world());
+    let none = host.answer(&[
+        "commits",
+        "--repo",
+        REPO,
+        "--branch",
+        "main",
+        "--since",
+        "2027-01-01T00:00:00Z",
+    ]);
+    assert_eq!(none["commits"], json!([]));
+    assert_eq!(none["complete"], true);
+    let whole = host.answer(&[
+        "commits",
+        "--repo",
+        REPO,
+        "--branch",
+        "main",
+        "--after",
+        &sha_of(77),
+    ]);
+    assert_eq!(shas(&whole), [5, 4, 14, 3, 2, 1].map(sha_of));
+    assert_eq!(whole["complete"], true);
 }

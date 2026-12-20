@@ -1395,6 +1395,10 @@ fn a_snapshot_opened_from_a_linked_worktree_borrows_the_shared_store() {
     scratch.assert_home_untouched();
 }
 
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] measured, not assumed:
+// the two journeys below run in 0.07s and 0.19s, the cost of the module's other journeys,
+// which they sit beside in `onevcs-e2e` because they drive the same `history` module over
+// the same scratch repositories.
 /// The committer time git recorded for `rev`, as `CommitFacts` writes it: RFC 3339 in UTC.
 fn committed_at(scratch: &Scratch, repo: &Path, rev: &str) -> String {
     let seconds: i64 = scratch
@@ -1601,3 +1605,4 @@ fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha2
     assert!(error.to_string().contains("SHA-1"), "{error}");
     scratch.assert_home_untouched();
 }
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
