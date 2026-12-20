@@ -680,8 +680,10 @@ pub struct NamedArtifacts {
     pub cost: QueryCost,
 }
 
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
 /// A branch's commits on the host: `onevcs host commits`.
-// llmlint: ignore-block[invalid_states_unrepresentable] The plan's shared contract fixes the branch as a string: any ref GitHub holds is a valid operand, percent-encoded into the query, and one it does not hold is the host's answer. It is refused empty before any request.
+// llmlint: ignore-block[invalid_states_unrepresentable] The plan's shared contract fixes these fields. A branch is any ref GitHub holds, percent-encoded into the query and refused empty before any request; one GitHub does not hold is the host's answer. A commit's summary and author are display text read from git or the host, with no closed vocabulary a newtype could check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommitsRequest {
     /// The repository.
@@ -696,7 +698,6 @@ pub struct CommitsRequest {
     /// The most pages read; at least 1.
     pub max_pages: u32,
 }
-// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// One commit, as the host or a checkout holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
