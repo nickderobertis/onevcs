@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.0](https://github.com/nickderobertis/onevcs/compare/v0.76.2...v0.77.0) - 2026-12-21
+
+### Added
+
+- *(host)* list a repository's named artifacts and a branch's commits with dates, authors and links ([#822](https://github.com/nickderobertis/onevcs/pull/822))
+
 ## [0.76.2](https://github.com/nickderobertis/onevcs/compare/v0.76.1...v0.76.2) - 2026-12-20
 
 ### Fixed
