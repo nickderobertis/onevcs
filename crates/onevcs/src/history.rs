@@ -28,6 +28,7 @@
 //!     pub fn is_shallow(repo: &Path) -> Result<bool>;
 //!     pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;
 //!     pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;
+//!     pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;
 //!
 //!     pub struct Snapshot { /* private */ }
 //!     impl Snapshot {
@@ -63,6 +64,7 @@ use std::path::{Path, PathBuf};
 use crate::error::{invalid, Error, Result};
 use crate::git::{self, Plain};
 use crate::host::Sha;
+use crate::host_query::{CommitFacts, CommitSha, Timestamp};
 
 /// One commit as the repository holds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,18 +222,23 @@ fn parse_commit(id: String, raw: &[u8]) -> Commit {
         .filter_map(|line| line.strip_prefix("parent "))
         .map(|parent| Sha(parent.trim().to_owned()))
         .collect();
-    let summary = message
+    Commit {
+        id: Sha(id),
+        parents,
+        summary: subject(message),
+    }
+}
+
+/// A commit message's subject as git's `%s` spells it — the first paragraph, its lines
+/// joined by a space — which a host's answer about the same commit is held to as well.
+pub(crate) fn subject(message: &str) -> String {
+    message
         .lines()
         .skip_while(|line| line.trim().is_empty())
         .take_while(|line| !line.trim().is_empty())
         .map(str::trim)
         .collect::<Vec<_>>()
-        .join(" ");
-    Commit {
-        id: Sha(id),
-        parents,
-        summary,
-    }
+        .join(" ")
 }
 
 /// Resolve any revision (`HEAD`, a branch, a full or abbreviated id) in `repo`.
@@ -365,6 +372,55 @@ fn parse_changes(listing: &[u8]) -> Result<Vec<Change>> {
 /// The commits reachable from `to` and not from `from` (`from..to`; `None` means all
 /// of `to`'s history), newest first, following only first parents when `first_parent`.
 pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>> {
+    listed(repo, from, to, first_parent, |id, raw| {
+        Ok(parse_commit(id, raw))
+    })
+}
+
+/// [`log`]'s commits as a host reports them: each one's parents, subject, author's
+/// name, commit time and page on the host its origin names. No request is made: the
+/// link is spelled from the origin URL, and is `None` where the origin names no host
+/// onevcs knows, or there is no origin. The author's e-mail address is never read.
+pub fn commit_facts(
+    repo: &Path,
+    from: Option<&Sha>,
+    to: &Sha,
+    first_parent: bool,
+) -> Result<Vec<CommitFacts>> {
+    let page = commit_page(repo)?;
+    listed(repo, from, to, first_parent, |id, raw| {
+        parse_facts(id, raw, page.as_deref())
+    })
+}
+
+/// `https://github.com/OWNER/NAME/commit/`, where `repo`'s origin is a GitHub
+/// repository; `None` for any other origin, and for none.
+fn commit_page(repo: &Path) -> Result<Option<String>> {
+    let args = ["config", "--get", "remote.origin.url"];
+    let output = run(repo, &args)?;
+    match output.status {
+        0 => {}
+        // git's answer for a key that is not set: a repository with no origin.
+        1 => return Ok(None),
+        // Anything else is a configuration git could not read, which is the read's refusal.
+        _ => return Err(failed(repo, &args, &output)),
+    }
+    // `slug` answers only for a `github.com/OWNER/NAME` identity, so a GitLab origin, a
+    // local path and anything else onevcs has no host for link nowhere.
+    Ok(
+        crate::gh::slug(&crate::store::normalize(&trimmed(&output)).key)
+            .map(|slug| format!("https://{}/{slug}/commit/", crate::gh::HOST)),
+    )
+}
+
+/// Read the commits `from..to` lists, newest first, each object handed to `read`.
+fn listed<T>(
+    repo: &Path,
+    from: Option<&Sha>,
+    to: &Sha,
+    first_parent: bool,
+    read: impl FnMut(String, &[u8]) -> Result<T>,
+) -> Result<Vec<T>> {
     require_repository(repo)?;
     let to = present(repo, to)?;
     let excluded = from
@@ -392,15 +448,91 @@ pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Res
     // that grows without bound, and no argument vector carries one.
     let input = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
     let batch = ["cat-file", "--batch"];
-    let read = run_given(repo, &batch, input.as_bytes())?;
-    if read.status != 0 {
-        return Err(failed(repo, &batch, &read));
+    let output = run_given(repo, &batch, input.as_bytes())?;
+    if output.status != 0 {
+        return Err(failed(repo, &batch, &output));
     }
-    parse_batch(&read.stdout, ids)
+    parse_batch(&output.stdout, ids, read)
+}
+
+/// A raw commit object as [`CommitFacts`]: its parents and subject as [`parse_commit`]
+/// reads them, the author's name without the address beside it, and the committer's
+/// time in UTC, as GitHub writes one.
+fn parse_facts(id: String, raw: &[u8], page: Option<&str>) -> Result<CommitFacts> {
+    let commit = parse_commit(id, raw);
+    let text = String::from_utf8_lossy(raw);
+    let headers = text.split_once("\n\n").map_or(text.as_ref(), |(h, _)| h);
+    let header = |name: &str| {
+        headers
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .ok_or_else(|| invalid(format!("commit {} has no {name}header", commit.id.0)))
+    };
+    // `Name <address> seconds offset`, with one `<` and one `>`, in that order: git
+    // writes no other identity, and the name is everything before the `<`. Anything else
+    // is refused, because a name read out of it could carry the address beside it.
+    let author = header("author ")?;
+    let author = author
+        .split_once('<')
+        .and_then(|(name, rest)| {
+            let (_, when) = rest.split_once('>')?;
+            let well_formed = !name.contains('>')
+                && !rest.contains('<')
+                && !when.contains('>')
+                && when
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|seconds| seconds.parse::<i64>().is_ok());
+            well_formed.then(|| name.trim().to_owned())
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "commit {}'s author is not `name <address> time zone`",
+                commit.id.0
+            ))
+        })?;
+    let committer = header("committer ")?;
+    let seconds = committer
+        .rsplit_once('>')
+        .and_then(|(_, when)| when.split_whitespace().next())
+        .and_then(|seconds| seconds.parse::<i64>().ok())
+        .ok_or_else(|| invalid(format!("commit {} has no committer time", commit.id.0)))?;
+    let committed_at = time::OffsetDateTime::from_unix_timestamp(seconds)
+        .ok()
+        .and_then(|at| {
+            at.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .and_then(|at| at.parse::<Timestamp>().ok())
+        .ok_or_else(|| {
+            invalid(format!(
+                "commit {} has a committer time no timestamp names: {seconds}",
+                commit.id.0
+            ))
+        })?;
+    let sha = |id: &Sha| {
+        id.0.parse::<CommitSha>().map_err(|reason| {
+            invalid(format!(
+                "{reason}: CommitFacts names SHA-1 commits, and this repository's are not"
+            ))
+        })
+    };
+    Ok(CommitFacts {
+        url: page.map(|page| format!("{page}{}", commit.id.0)),
+        sha: sha(&commit.id)?,
+        parents: commit.parents.iter().map(sha).collect::<Result<_>>()?,
+        summary: commit.summary,
+        author,
+        committed_at,
+    })
 }
 
 /// Read `cat-file --batch`: per object, `<id> <type> <size>\n`, the content, `\n`.
-fn parse_batch(mut bytes: &[u8], ids: Vec<String>) -> Result<Vec<Commit>> {
+fn parse_batch<T>(
+    mut bytes: &[u8],
+    ids: Vec<String>,
+    mut read: impl FnMut(String, &[u8]) -> Result<T>,
+) -> Result<Vec<T>> {
     let mut commits = Vec::with_capacity(ids.len());
     for id in ids {
         let end = bytes
@@ -428,7 +560,7 @@ fn parse_batch(mut bytes: &[u8], ids: Vec<String>) -> Result<Vec<Commit>> {
                 "git cat-file --batch did not end commit {id} where its size said"
             )));
         }
-        commits.push(parse_commit(id, &bytes[start..stop]));
+        commits.push(read(id, &bytes[start..stop])?);
         bytes = &bytes[stop + 1..];
     }
     Ok(commits)

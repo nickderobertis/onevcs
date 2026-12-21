@@ -1394,3 +1394,254 @@ fn a_snapshot_opened_from_a_linked_worktree_borrows_the_shared_store() {
     }
     scratch.assert_home_untouched();
 }
+
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] measured, not assumed:
+// the two journeys below run in 0.07s and 0.19s, the cost of the module's other journeys,
+// which they sit beside in `onevcs-e2e` because they drive the same `history` module over
+// the same scratch repositories.
+/// The committer time git recorded for `rev`, as `CommitFacts` writes it: RFC 3339 in UTC.
+fn committed_at(scratch: &Scratch, repo: &Path, rev: &str) -> String {
+    let seconds: i64 = scratch
+        .git(repo, &["log", "-1", "--format=%ct", rev])
+        .parse()
+        .expect("a commit time");
+    time::OffsetDateTime::from_unix_timestamp(seconds)
+        .expect("a time")
+        .format(&time::format_description::well_known::Rfc3339)
+        .expect("a stamp")
+}
+
+#[test]
+fn commit_facts_name_date_attribute_and_link_each_commit_with_no_address_anywhere() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("facts");
+    write(&repo, "a.txt", "one\n");
+    let root = scratch.commit(&repo, "root");
+    scratch.git(&repo, &["switch", "--quiet", "-c", "side"]);
+    write(&repo, "b.txt", "side\n");
+    scratch.git(&repo, &["add", "--all"]);
+    scratch.git(
+        &repo,
+        &[
+            "commit",
+            "--quiet",
+            "--author",
+            "Ada Lovelace <ada@private.example.invalid>",
+            "-m",
+            "feat: on the side\n\nA body naming nothing.",
+        ],
+    );
+    let side = Sha(scratch.git(&repo, &["rev-parse", "HEAD"]));
+    scratch.git(&repo, &["switch", "--quiet", "main"]);
+    write(&repo, "a.txt", "two\n");
+    let second = scratch.commit(&repo, "fix: on main");
+    scratch.git(
+        &repo,
+        &["merge", "--quiet", "--no-ff", "-m", "Merge side", "side"],
+    );
+    let merge = id_of(&repo, "HEAD");
+    scratch.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:budget-owner/budget-app.git",
+        ],
+    );
+
+    let facts = history::commit_facts(&repo, None, &merge, false).expect("the read answers");
+    let shas: Vec<&str> = facts.iter().map(|f| f.sha.as_str()).collect();
+    assert_eq!(shas.len(), 4, "every commit of the history: {facts:?}");
+    assert_eq!(shas[0], merge.0, "newest first");
+    let of = |sha: &Sha| {
+        facts
+            .iter()
+            .find(|f| f.sha.as_str() == sha.0)
+            .unwrap_or_else(|| panic!("{} is listed", sha.0))
+    };
+    let merged = of(&merge);
+    assert_eq!(
+        merged
+            .parents
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>(),
+        [second.0.as_str(), side.0.as_str()],
+        "a merge names both parents, in order"
+    );
+    assert_eq!(merged.summary, "Merge side");
+    assert_eq!(merged.author, "History Journey");
+    assert_eq!(
+        merged.committed_at.as_str(),
+        committed_at(&scratch, &repo, &merge.0)
+    );
+    assert_eq!(
+        merged.url.as_deref(),
+        Some(
+            format!(
+                "https://github.com/budget-owner/budget-app/commit/{}",
+                merge.0
+            )
+            .as_str()
+        )
+    );
+    let attributed = of(&side);
+    assert_eq!(
+        attributed.author, "Ada Lovelace",
+        "the author, not the committer"
+    );
+    assert_eq!(attributed.summary, "feat: on the side", "the subject alone");
+    assert!(of(&root).parents.is_empty(), "a root commit has no parents");
+    let answer = serde_json::to_string(&facts).expect("facts serialize");
+    for address in [
+        "@private.example.invalid",
+        "journey@example.invalid",
+        "ada@",
+    ] {
+        assert!(
+            !answer.contains(address),
+            "no address in the answer: {answer}"
+        );
+        assert!(!format!("{facts:?}").contains(address), "nor in its Debug");
+    }
+
+    // The same range from a base, first parents only.
+    let first_parent = history::commit_facts(&repo, Some(&root), &merge, true).expect("answers");
+    assert_eq!(
+        first_parent
+            .iter()
+            .map(|f| f.sha.as_str())
+            .collect::<Vec<_>>(),
+        [merge.0.as_str(), second.0.as_str()]
+    );
+
+    // An origin on a host onevcs knows nothing of links nowhere, and so does none.
+    scratch.git(
+        &repo,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://gitlab.com/budget-owner/budget-app.git",
+        ],
+    );
+    let unlinked = history::commit_facts(&repo, Some(&second), &merge, false).expect("answers");
+    assert!(unlinked.iter().all(|f| f.url.is_none()), "{unlinked:?}");
+    scratch.git(&repo, &["remote", "remove", "origin"]);
+    let unlinked = history::commit_facts(&repo, Some(&second), &merge, false).expect("answers");
+    assert!(unlinked.iter().all(|f| f.url.is_none()), "{unlinked:?}");
+    assert_eq!(unlinked.len(), 2, "the merge and the side commit");
+
+    // A commit the repository does not hold, and a directory that is no repository,
+    // are refused rather than answered empty.
+    let absent = Sha("0".repeat(40));
+    assert!(history::commit_facts(&repo, None, &absent, false).is_err());
+    let plain = scratch.path("plain");
+    std::fs::create_dir_all(&plain).expect("a directory");
+    assert!(history::commit_facts(&plain, None, &merge, false).is_err());
+    scratch.assert_home_untouched();
+}
+
+/// Write a commit object with exactly these headers, past git's own checks, as a
+/// repository can come to hold one.
+fn crafted(scratch: &Scratch, repo: &Path, headers: &str) -> Sha {
+    let tree = scratch.git(repo, &["write-tree"]);
+    let object = format!("tree {tree}\n{headers}\n\na crafted commit\n");
+    let source = scratch.path("crafted-object");
+    std::fs::write(&source, object).expect("the object's bytes");
+    Sha(scratch.git(
+        repo,
+        &[
+            "hash-object",
+            "-t",
+            "commit",
+            "--literally",
+            "-w",
+            source.to_str().expect("a UTF-8 scratch path"),
+        ],
+    ))
+}
+
+#[test]
+fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha256_one() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("crafted");
+    scratch.commit(&repo, "root");
+    for (headers, refusal) in [
+        (
+            "committer C <c@example.invalid> 1700000000 +0000",
+            "no author header",
+        ),
+        (
+            "author A <a@example.invalid> 1700000000 +0000",
+            "no committer header",
+        ),
+        (
+            "author Nobody 1700000000 +0000\ncommitter C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada <ada@example.invalid> extra < 1700000000 +0000\n\
+             committer C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada > <ada@example.invalid> 1700000000 +0000\n\
+             committer C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada <ada@example.invalid> > 1700000000 +0000\n\
+             committer C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author Ada <ada@example.invalid>\ncommitter C <c@example.invalid> 1700000000 +0000",
+            "author is not",
+        ),
+        (
+            "author A <a@example.invalid> 1700000000 +0000\ncommitter C <c@example.invalid>",
+            "no committer time",
+        ),
+        (
+            "author A <a@example.invalid> 1700000000 +0000\n\
+             committer C <c@example.invalid> 99999999999999 +0000",
+            "no timestamp names",
+        ),
+    ] {
+        let commit = crafted(&scratch, &repo, headers);
+        let error = history::commit_facts(&repo, None, &commit, false)
+            .expect_err("an unreadable commit is refused, never answered");
+        assert!(
+            error.to_string().contains(refusal),
+            "{headers:?} is refused naming {refusal:?}: {error}"
+        );
+    }
+
+    // A configuration git cannot read is the read's refusal, never an answer with no link.
+    let unreadable = scratch.init("unreadable-config");
+    let head = scratch.commit(&unreadable, "root");
+    let config = unreadable.join(".git").join("config");
+    let mut text = std::fs::read_to_string(&config).expect("the repository's config");
+    text.push_str("[remote \"origin\"\n\turl = never read\n");
+    std::fs::write(&config, text).expect("a config git cannot read");
+    let error = history::commit_facts(&unreadable, None, &head, false)
+        .expect_err("an unreadable configuration is refused");
+    assert!(
+        error
+            .to_string()
+            .contains("git config --get remote.origin.url failed"),
+        "the refusal is the link's read, before any commit is listed: {error}"
+    );
+
+    let sha256 = scratch.path("sha256");
+    std::fs::create_dir_all(&sha256).expect("a directory");
+    scratch.git(&sha256, &["init", "--quiet", "--object-format=sha256"]);
+    let head = scratch.commit(&sha256, "a SHA-256 commit");
+    let error = history::commit_facts(&sha256, None, &head, false)
+        .expect_err("a SHA-256 commit has no CommitSha");
+    assert!(error.to_string().contains("SHA-1"), "{error}");
+    scratch.assert_home_untouched();
+}
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

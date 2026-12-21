@@ -28,6 +28,8 @@ use serde_json::Value;
 
 use crate::support::onevcs;
 
+mod stand_in;
+
 const ONEPIPELINE: &str = "nickderobertis/onepipeline";
 /// v0.72.0's release commit: the annotated tag's target, and #919's merge commit.
 const RELEASE_COMMIT: &str = "d8d674f1f0b46fff580540ab70137ebc91e6b15b";
@@ -2055,14 +2057,14 @@ fn the_schema_command_prints_the_checked_in_versioned_schemas() {
         .expect("ran");
     assert!(output.status.success(), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).expect("JSON schemas");
-    let golden: Value = serde_json::from_str(include_str!("../golden/host-schema-v2.json"))
+    let golden: Value = serde_json::from_str(include_str!("../golden/host-schema-v3.json"))
         .expect("the golden is JSON");
     assert_eq!(
         printed, golden,
-        "re-make crates/onevcs/tests/golden/host-schema-v2.json — and move \
+        "re-make crates/onevcs/tests/golden/host-schema-v3.json — and move \
          the schema bundle version if its entries change"
     );
-    assert_eq!(printed["schema_version"], 2);
+    assert_eq!(printed["schema_version"], 3);
     for query in [
         "release-changes",
         "change-checks",
@@ -2071,6 +2073,9 @@ fn the_schema_command_prints_the_checked_in_versioned_schemas() {
         "runs",
         "run-artifacts",
         "artifact",
+        "artifacts",
+        "commits",
+        "merged-change",
         "standing-comment-request",
         "standing-comment",
         "standing-comment-outcome",

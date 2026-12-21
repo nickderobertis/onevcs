@@ -607,10 +607,171 @@ pub struct RunJobs {
     pub cost: QueryCost,
 }
 
-/// Version 2 of the query and standing-comment schema bundle, generated from their types.
+/// Every artifact of one name in a repository: `onevcs host artifacts`.
+// llmlint: ignore-block[invalid_states_unrepresentable] The plan's shared contract fixes these request fields: an artifact name is any name a workflow uploaded under and is matched by GitHub, and the revision is the opaque `ETag` an earlier answer gave. Both are validated before any request (non-empty; a sendable `ETag`), and a newtype would break the surface other tasks of the plan are written against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedArtifactsRequest {
+    /// The repository.
+    pub repo: RepositorySlug,
+    /// The artifact name, matched exactly.
+    pub name: String,
+    /// The newest artifact id an earlier answer held: the listing stops at the page
+    /// holding it and leaves out it and everything older.
+    pub after: Option<PositiveId>,
+    /// The `revision` an earlier answer to the same question gave: the newest page is
+    /// asked conditionally, so where it is unchanged the answer is
+    /// `newest_page_unchanged` and is not charged. Older pages are not asked again.
+    pub if_changed_from: Option<String>,
+    /// The most pages read; at least 1.
+    pub max_pages: u32,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// One artifact of a [`NamedArtifacts`] listing, with the run that uploaded it.
+// llmlint: ignore-block[invalid_states_unrepresentable] The plan's shared contract fixes these primitive answer fields, ids written as strings as `HostArtifact`'s are, and `same_repository` as a fact GitHub's ids decide. Each is decoded and checked from the host's response; a newtype would break the surface other tasks of the plan are written against.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct NamedArtifact {
+    /// The artifact id.
+    pub id: String,
+    /// The archive size in bytes.
+    pub size_bytes: u64,
+    /// Whether the archive has expired; an expired artifact is still listed.
+    pub expired: bool,
+    /// When it was uploaded.
+    pub created_at: Timestamp,
+    /// When it expires, where GitHub says.
+    pub expires_at: Option<Timestamp>,
+    /// The workflow run that uploaded it.
+    pub run_id: String,
+    /// That run's attempt, where the listing says; GitHub's listing does not.
+    pub run_attempt: Option<u64>,
+    /// The branch the run ran on, where GitHub reports one.
+    pub head_branch: Option<String>,
+    /// The commit the run ran at.
+    pub head_sha: CommitSha,
+    /// Whether the run's head is this repository's own: `false` for a fork's, whatever
+    /// its branch is called.
+    pub same_repository: bool,
+}
+
+/// What `onevcs host artifacts` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct NamedArtifacts {
+    /// Always 1.
+    pub schema_version: u32,
+    /// `OWNER/NAME`.
+    pub repository: String,
+    /// The artifact name asked about.
+    pub name: String,
+    /// The artifacts, newest first; `[]` when `newest_page_unchanged`.
+    pub artifacts: Vec<NamedArtifact>,
+    /// `false` only when `max_pages` ended the walk before the listing did.
+    pub complete: bool,
+    /// The mark to hand back as `if_changed_from`, opaque; `null` where the host gave
+    /// none.
+    pub revision: Option<String>,
+    /// Whether the host answered the newest page unchanged since `if_changed_from`
+    /// (304): no artifact was added to or removed from that page. Older pages are not
+    /// asked, so a change only there (one expiring, say) goes unseen; a caller that
+    /// needs those lists again without the revision.
+    pub newest_page_unchanged: bool,
+    /// The requests the host's allowance was charged for: a conditional request the
+    /// host answered unchanged is not.
+    pub charged: u32,
+    /// Every request sent, charged or not.
+    pub cost: QueryCost,
+}
+
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// A branch's commits on the host: `onevcs host commits`.
+// llmlint: ignore-block[invalid_states_unrepresentable] The plan's shared contract fixes these fields. A branch is any ref GitHub holds, percent-encoded into the query and refused empty before any request; one GitHub does not hold is the host's answer. A commit's summary and author are display text read from git or the host, with no closed vocabulary a newtype could check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitsRequest {
+    /// The repository.
+    pub repo: RepositorySlug,
+    /// The branch, or any ref GitHub resolves.
+    pub branch: String,
+    /// The newest commit an earlier answer held: the listing stops at the page holding
+    /// it and leaves out it and everything older.
+    pub after: Option<CommitSha>,
+    /// Only commits GitHub dates at or after this.
+    pub since: Option<Timestamp>,
+    /// The most pages read; at least 1.
+    pub max_pages: u32,
+}
+
+/// One commit, as the host or a checkout holds it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct CommitFacts {
+    /// The commit.
+    pub sha: CommitSha,
+    /// Its parents, in order.
+    pub parents: Vec<CommitSha>,
+    /// Its subject line, as git's `%s` spells it.
+    pub summary: String,
+    /// Its author's display name — never an e-mail address.
+    pub author: String,
+    /// When it was committed.
+    pub committed_at: Timestamp,
+    /// Its page on the host, where there is one.
+    pub url: Option<String>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// What `onevcs host commits` answers.
+// llmlint: ignore-block[invalid_states_unrepresentable] The plan's shared contract fixes these primitive answer fields, the repository and branch echoed as the caller wrote them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct HostCommits {
+    /// Always 1.
+    pub schema_version: u32,
+    /// `OWNER/NAME`.
+    pub repository: String,
+    /// The branch asked about.
+    pub branch: String,
+    /// Its commits, newest first.
+    pub commits: Vec<CommitFacts>,
+    /// `false` only when `max_pages` ended the walk before the listing did.
+    pub complete: bool,
+    /// Every request sent.
+    pub cost: QueryCost,
+}
+
+/// The change request whose merge made a commit: `onevcs host merged-change`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedChangeRequest {
+    /// The repository.
+    pub repo: RepositorySlug,
+    /// The commit.
+    pub commit: CommitSha,
+}
+
+/// What `onevcs host merged-change` answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct MergedChange {
+    /// Always 1.
+    pub schema_version: u32,
+    /// `OWNER/NAME`.
+    pub repository: String,
+    /// The commit asked about.
+    pub commit: CommitSha,
+    /// The merged change request whose merge commit it is; `null` where there is none,
+    /// and for one that merely contains it.
+    pub change: Option<Change>,
+    /// Every request sent.
+    pub cost: QueryCost,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// Version 3 of the query and standing-comment schema bundle, generated from their types.
 pub fn host_schema() -> Value {
     serde_json::json!({
-        "schema_version": 2,
+        "schema_version": 3,
         "release-changes": schemars::schema_for!(ReleaseChanges),
         "change-checks": schemars::schema_for!(ChangeChecks),
         "commit-runs": schemars::schema_for!(CommitRuns),
@@ -618,6 +779,9 @@ pub fn host_schema() -> Value {
         "runs": schemars::schema_for!(HostRuns),
         "run-artifacts": schemars::schema_for!(HostArtifacts),
         "artifact": schemars::schema_for!(ArtifactDownload),
+        "artifacts": schemars::schema_for!(NamedArtifacts),
+        "commits": schemars::schema_for!(HostCommits),
+        "merged-change": schemars::schema_for!(MergedChange),
         "standing-comment-request": schemars::schema_for!(crate::StandingCommentRequest),
         "standing-comment": schemars::schema_for!(crate::StandingComment),
         "standing-comment-outcome": schemars::schema_for!(crate::StandingCommentOutcome),
@@ -1045,6 +1209,160 @@ pub fn artifact(request: &ArtifactRequest) -> HostQueryResult<ArtifactDownload> 
     })
 }
 
+/// Every artifact of one name in a repository, newest first, each with the run that
+/// uploaded it — asked conditionally where the caller hands back a revision.
+pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts> {
+    let _running = crate::usage::running("host artifacts");
+    if request.name.trim().is_empty() {
+        return Err(failed("the artifact name must not be empty"));
+    }
+    bounded(request.max_pages)?;
+    let condition = match &request.if_changed_from {
+        Some(revision) => Some(Etag::parse(revision).ok_or_else(|| {
+            failed(format!(
+                "{revision:?} is not a revision an answer gives: expected the `revision` of \
+                 an earlier answer to the same question"
+            ))
+        })?),
+        None => None,
+    };
+    Reader::answer(&request.repo, |reader| {
+        let first = format!(
+            "repos/{}/actions/artifacts?name={}&per_page={PER_PAGE}",
+            request.repo.as_str(),
+            encode(&request.name)
+        );
+        let what = format!("the artifacts named {}", request.name);
+        let answer = |reader: &Reader,
+                      artifacts: Vec<NamedArtifact>,
+                      complete: bool,
+                      revision: Option<String>,
+                      newest_page_unchanged: bool| NamedArtifacts {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repo.as_str().to_owned(),
+            name: request.name.clone(),
+            artifacts,
+            complete,
+            revision,
+            newest_page_unchanged,
+            charged: reader.charged,
+            cost: reader.cost(),
+        };
+        let page = match reader.send(&first, &what, condition.as_ref())? {
+            // The revision the caller handed back is the answer's: GitHub's 304 names the
+            // same `ETag` in another spelling (its strong form of a weak one), and a caller
+            // comparing revisions must see no change where there was none.
+            Answered::NotModified => {
+                let revision = condition.map(Etag::into_string);
+                return Ok(answer(reader, Vec::new(), true, revision, true));
+            }
+            Answered::Page(page) => page,
+        };
+        let revision = page.revision.clone().map(Etag::into_string);
+        let after = request.after.map(PositiveId::get);
+        let mut artifacts = Vec::new();
+        let complete = reader.walk_from(page, &first, &what, request.max_pages, |body, path| {
+            for value in array(body, "artifacts", path)? {
+                if Some(integer(value, "id", path)?) == after {
+                    return Ok(Paging::Done);
+                }
+                // GitHub matches the name; every artifact is checked again.
+                if string(value, "name", path)? == request.name {
+                    artifacts.push(named_artifact(value, path)?);
+                }
+            }
+            Ok(Paging::More)
+        })?;
+        Ok(answer(reader, artifacts, complete, revision, false))
+    })
+}
+
+/// A branch's commits on the host, newest first, each with its parents, subject, author
+/// name, commit time and page.
+pub fn commits(request: &CommitsRequest) -> HostQueryResult<HostCommits> {
+    let _running = crate::usage::running("host commits");
+    if request.branch.trim().is_empty() {
+        return Err(failed("the branch must not be empty"));
+    }
+    bounded(request.max_pages)?;
+    Reader::answer(&request.repo, |reader| {
+        let since = request.since.as_ref().map_or_else(String::new, |since| {
+            format!("&since={}", encode(since.as_str()))
+        });
+        let first = format!(
+            "repos/{}/commits?sha={}&per_page={PER_PAGE}{since}",
+            request.repo.as_str(),
+            encode(&request.branch)
+        );
+        let what = format!("the commits of {}", request.branch);
+        let page = reader.get(&first, &what)?;
+        let mut commits = Vec::new();
+        let complete = reader.walk_from(page, &first, &what, request.max_pages, |body, path| {
+            for value in top_array(body, path)? {
+                let facts = host_commit(value, path)?;
+                if request.after.as_ref() == Some(&facts.sha) {
+                    return Ok(Paging::Done);
+                }
+                commits.push(facts);
+            }
+            Ok(Paging::More)
+        })?;
+        Ok(HostCommits {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repo.as_str().to_owned(),
+            branch: request.branch.clone(),
+            commits,
+            complete,
+            cost: reader.cost(),
+        })
+    })
+}
+
+/// The merged change request whose merge commit `commit` is. One that merely contains
+/// it — its head, or a commit squashed or rebased away — is not it.
+pub fn merged_change(request: &MergedChangeRequest) -> HostQueryResult<MergedChange> {
+    let _running = crate::usage::running("host merged-change");
+    Reader::answer(&request.repo, |reader| {
+        let mut found = None;
+        reader.walk(
+            format!(
+                "repos/{}/commits/{}/pulls?per_page={PER_PAGE}",
+                request.repo.as_str(),
+                request.commit.as_str()
+            ),
+            &format!("the commit {}", request.commit.as_str()),
+            |body, path| {
+                for pull in top_array(body, path)? {
+                    let change = change(pull, path)?;
+                    if change.merged_at.is_some()
+                        && change.merge_commit_sha.as_ref() == Some(&request.commit)
+                    {
+                        found = Some(change);
+                        return Ok(Paging::Done);
+                    }
+                }
+                Ok(Paging::More)
+            },
+        )?;
+        Ok(MergedChange {
+            schema_version: HOST_QUERY_SCHEMA_VERSION,
+            repository: request.repo.as_str().to_owned(),
+            commit: request.commit.clone(),
+            change: found,
+            cost: reader.cost(),
+        })
+    })
+}
+
+/// Refuse a page bound that would read nothing.
+fn bounded(max_pages: u32) -> HostQueryResult<()> {
+    if max_pages == 0 {
+        Err(failed("max_pages must be at least 1"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Every run at a commit, whole — of one event where `event` names it, which GitHub
 /// filters before paging and the caller still checks on every run it keeps.
 fn runs_at(reader: &mut Reader, sha: &CommitSha, event: Option<&str>) -> HostQueryResult<Vec<Run>> {
@@ -1209,6 +1527,48 @@ fn job(value: &Value, path: &str) -> HostQueryResult<Job> {
     })
 }
 
+fn named_artifact(value: &Value, path: &str) -> HostQueryResult<NamedArtifact> {
+    let run = field(value, "workflow_run", path)?;
+    // GitHub names a run's repository and its head's by id: a fork's head repository is
+    // another id, whatever its branch is called.
+    let same_repository =
+        integer(run, "repository_id", path)? == integer(run, "head_repository_id", path)?;
+    let run_attempt = match run.get("run_attempt") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(integer(run, "run_attempt", path)?),
+    };
+    Ok(NamedArtifact {
+        id: integer(value, "id", path)?.to_string(),
+        size_bytes: integer(value, "size_in_bytes", path)?,
+        expired: field(value, "expired", path)?
+            .as_bool()
+            .ok_or_else(|| missing("expired boolean", path))?,
+        created_at: timestamp(value, "created_at", path)?,
+        expires_at: nullable_timestamp(value, "expires_at", path)?,
+        run_id: integer(run, "id", path)?.to_string(),
+        run_attempt,
+        head_branch: nullable(run, "head_branch", path)?,
+        head_sha: sha(run, "head_sha", path)?,
+        same_repository,
+    })
+}
+
+fn host_commit(value: &Value, path: &str) -> HostQueryResult<CommitFacts> {
+    let commit = field(value, "commit", path)?;
+    Ok(CommitFacts {
+        sha: sha(value, "sha", path)?,
+        parents: array(value, "parents", path)?
+            .iter()
+            .map(|parent| sha(parent, "sha", path))
+            .collect::<HostQueryResult<_>>()?,
+        summary: crate::history::subject(&string(commit, "message", path)?),
+        // The git author's name, never the address beside it, nor the GitHub account.
+        author: string(field(commit, "author", path)?, "name", path)?,
+        committed_at: timestamp(field(commit, "committer", path)?, "date", path)?,
+        url: nullable(value, "html_url", path)?,
+    })
+}
+
 // llmlint: ignore-end[changed_behavior_has_e2e]
 
 /// The operating system the first label naming one names.
@@ -1253,10 +1613,40 @@ fn encode(text: &str) -> String {
     encoded
 }
 
-/// One page of a response: its JSON, and the next page's URL where `Link` names one.
+/// One page of a response: its JSON, the next page's URL where `Link` names one, and
+/// the `ETag` it was sent with, where it carried one this build can send back.
 struct Page {
     body: Value,
     next: Option<String>,
+    revision: Option<Etag>,
+}
+
+/// An `ETag` this build can send back as `If-None-Match`: only ever built by
+/// [`Etag::parse`], so an empty, control-carrying or oversized one cannot be held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Etag(String);
+
+impl Etag {
+    /// `value` as an `ETag`, where it is one `gh` can carry on its argument vector.
+    fn parse(value: &str) -> Option<Self> {
+        gh::sendable_etag(value).then(|| Self(value.to_owned()))
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The opaque revision an answer hands its caller.
+    fn into_string(self) -> String {
+        self.0
+    }
+}
+
+/// What a request that may have been conditional was answered with.
+enum Answered {
+    /// Nothing changed since the revision it named; GitHub does not charge for it.
+    NotModified,
+    Page(Page),
 }
 
 /// Whether a listing's reader wants the next page.
@@ -1270,6 +1660,8 @@ struct Reader {
     repository: String,
     token: String,
     requests: Vec<String>,
+    /// The responses the host's allowance was charged for: every one but a 304.
+    charged: u32,
 }
 
 impl Reader {
@@ -1288,6 +1680,7 @@ impl Reader {
             repository: repository.as_str().to_owned(),
             token,
             requests: Vec::new(),
+            charged: 0,
         })
     }
 
@@ -1350,16 +1743,67 @@ impl Reader {
         Ok(())
     }
 
-    /// Ask GitHub for one page: `request` is an API path, or a `Link` URL verbatim.
+    /// [`Reader::walk`], from a `first` page already read for `request`, reading at
+    /// most `max_pages` pages in all: whether the listing ended, or `visit` had what it
+    /// needed, before the bound did.
+    fn walk_from(
+        &mut self,
+        first: Page,
+        request: &str,
+        what: &str,
+        max_pages: u32,
+        mut visit: impl FnMut(&Value, &str) -> HostQueryResult<Paging>,
+    ) -> HostQueryResult<bool> {
+        let (mut page, mut path, mut read) = (first, path_of(request)?, 1);
+        loop {
+            let next = match visit(&page.body, &path)? {
+                Paging::More => page.next,
+                Paging::Done => None,
+            };
+            let Some(next) = next else {
+                return Ok(true);
+            };
+            if read >= max_pages {
+                return Ok(false);
+            }
+            page = self.get(&next, what)?;
+            path = path_of(&next)?;
+            read += 1;
+        }
+    }
+
+    /// Ask GitHub for one page: `request` is an API path, or a `Link` URL.
     /// `what` names the thing asked about, for a refusal.
     fn get(&mut self, request: &str, what: &str) -> HostQueryResult<Page> {
+        match self.send(request, what, None)? {
+            Answered::Page(page) => Ok(page),
+            // Only a conditional request is answered 304; one that was not is refused.
+            Answered::NotModified => Err(failed(format!(
+                "GitHub answered 304 for {} to a request that named no revision",
+                path_of(request)?
+            ))),
+        }
+    }
+
+    /// Ask GitHub for one page, conditionally where `revision` names the `ETag` of an
+    /// earlier answer. A followed `Link` is handed to `gh` as its path and query, which
+    /// `gh` sends to the host it addresses every other request to.
+    fn send(
+        &mut self,
+        request: &str,
+        what: &str,
+        revision: Option<&Etag>,
+    ) -> HostQueryResult<Answered> {
         let path = path_of(request)?;
         self.requests.push(path.clone());
-        let answer = gh::attempt_with_env(
-            &["api", "--include", "--method", "GET", request],
-            &[("GH_TOKEN", self.token.as_str())],
-        )
-        .map_err(|e| failed(format!("could not run gh for {path}: {e}")))?;
+        let condition = revision.map(|revision| format!("If-None-Match: {}", revision.as_str()));
+        let mut args = vec!["api", "--include", "--method", "GET"];
+        if let Some(condition) = &condition {
+            args.extend(["-H", condition]);
+        }
+        args.push(&path);
+        let answer = gh::attempt_with_env(&args, &[("GH_TOKEN", self.token.as_str())])
+            .map_err(|e| failed(format!("could not run gh for {path}: {e}")))?;
         let Some((status, headers, body)) = split_response(&answer.stdout) else {
             let detail = answer.detail();
             return Err(failed(format!(
@@ -1371,6 +1815,13 @@ impl Reader {
                 }
             )));
         };
+        if status != gh::NOT_MODIFIED {
+            self.charged += 1;
+        }
+        let sent_back = headers.get("etag").and_then(|etag| Etag::parse(etag));
+        if status == gh::NOT_MODIFIED && revision.is_some() {
+            return Ok(Answered::NotModified);
+        }
         if status == 404 {
             return Err(failed(format!(
                 "not found: {what} (GitHub answered 404 for {path})"
@@ -1403,7 +1854,11 @@ impl Reader {
             None => None,
         };
         // llmlint: ignore-end[changed_behavior_has_e2e]
-        Ok(Page { body, next })
+        Ok(Answered::Page(Page {
+            body,
+            next,
+            revision: sent_back,
+        }))
     }
 }
 

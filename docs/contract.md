@@ -7351,8 +7351,9 @@ onevcs host schema --json
   print the status line, the headers and the body as `gh` does, and exit non-zero with an
   error status. `gh` must be on `PATH` otherwise.
 - **Pagination.** Every list is read at `per_page=100`, following the `Link` header's
-  `rel="next"` URL verbatim, until it is whole or, where a query says so, until it has what
-  it needs.
+  `rel="next"` URL — its path and query handed to `gh` verbatim, so `gh` sends it to the
+  host it sends every other request to — until it is whole or, where a query says so, until
+  it has what it needs.
 - **Cost.** Every answer carries `cost`:
   `{"graphql_points": 0, "rest_requests": <integer>, "requests": [<request>, ...]}`, the
   shape of the review read's `ReadCost` plus the list. `requests` lists every REST request
@@ -7978,6 +7979,130 @@ apply. Each archive GET counts one GitHub REST request, including the REST redir
 the redirected object-store archive bytes are a separate transfer and do not count
 as another GitHub REST request. No new HTTP client or installed host CLI is added.
 
+
+## Amendment: the commit and artifact reads budget history needs
+
+Budget history is only useful if a person can see which commit moved a number, when, by
+whom, and open it — and find every saved result of a name without knowing a workflow id.
+These reads answer that through `onevcs` alone, from the host or from a checkout, so no
+consumer runs git or calls GitHub itself. Everything here is additive: no existing type
+gains a field and no existing answer changes. The three answers carry `schema_version: 1`;
+the schema bundle `host schema --json` prints moves to version **3**, adding `artifacts`,
+`commits` and `merged-change`, and `tests/golden/host-schema-v3.json` is its checked-in
+copy.
+
+```
+onevcs host artifacts --repo OWNER/NAME --name NAME [--after ID] [--if-changed-from REVISION] [--max-pages N] [--json]
+onevcs host commits --repo OWNER/NAME --branch REF [--after SHA] [--since TIMESTAMP] [--max-pages N] [--json]
+onevcs host merged-change --repo OWNER/NAME --commit SHA [--json]
+```
+
+```rust
+// onevcs::host_query — no registry, no state root, every request counted in `cost`.
+pub struct NamedArtifactsRequest { pub repo: RepositorySlug, pub name: String, pub after: Option<PositiveId>, pub if_changed_from: Option<String>, pub max_pages: u32 }
+pub struct NamedArtifact {
+    pub id: String, pub size_bytes: u64, pub expired: bool,
+    pub created_at: Timestamp, pub expires_at: Option<Timestamp>,
+    pub run_id: String, pub run_attempt: Option<u64>,
+    pub head_branch: Option<String>, pub head_sha: CommitSha,
+    pub same_repository: bool,          // false when the run's head is a fork's
+}
+pub struct NamedArtifacts { pub schema_version: u32, pub repository: String, pub name: String, pub artifacts: Vec<NamedArtifact>, pub complete: bool,
+    pub revision: Option<String>, pub newest_page_unchanged: bool, pub charged: u32, pub cost: QueryCost }
+pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts>;
+
+pub struct CommitsRequest { pub repo: RepositorySlug, pub branch: String, pub after: Option<CommitSha>, pub since: Option<Timestamp>, pub max_pages: u32 }
+pub struct CommitFacts { pub sha: CommitSha, pub parents: Vec<CommitSha>, pub summary: String, pub author: String, pub committed_at: Timestamp, pub url: Option<String> }
+pub struct HostCommits { pub schema_version: u32, pub repository: String, pub branch: String, pub commits: Vec<CommitFacts>, pub complete: bool, pub cost: QueryCost }
+pub fn commits(request: &CommitsRequest) -> HostQueryResult<HostCommits>;
+
+pub struct MergedChangeRequest { pub repo: RepositorySlug, pub commit: CommitSha }
+pub struct MergedChange { pub schema_version: u32, pub repository: String, pub commit: CommitSha, pub change: Option<Change>, pub cost: QueryCost }
+pub fn merged_change(request: &MergedChangeRequest) -> HostQueryResult<MergedChange>;
+
+// onevcs::history — the same facts for a local checkout, with no host request.
+pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;
+```
+
+The five answer structs — `NamedArtifact`, `NamedArtifacts`, `CommitFacts`, `HostCommits`
+and `MergedChange` — are `#[non_exhaustive]`, so a later field is not a break; the three
+requests are not, because a consumer builds them. Everything the section on read-only host
+queries says of the common output, the state root, authentication, the `gh` seam, cost, a
+failure's object and exit status holds for these three as well.
+
+- **`artifacts`** reads `actions/artifacts?name=<name>&per_page=100`, newest first as
+  GitHub lists them, and keeps only artifacts whose name is exactly `--name`. Each carries
+  the run that uploaded it, from the listing's `workflow_run`: `run_id`, `head_branch`
+  (`null` where GitHub reports none), `head_sha`, and `same_repository`, which is whether
+  the run's `repository_id` and `head_repository_id` are one id — so a fork whose branch is
+  also called `main` is told apart. `run_attempt` is `null` where the listing does not say,
+  which GitHub's does not. An expired artifact stays listed with `expired: true`.
+- **`commits`** reads `commits?sha=<branch>&per_page=100`, with `&since=<timestamp>` when
+  `--since` is given, newest first as GitHub lists them. A commit's `summary` is its subject
+  as git's `%s` spells it, `author` is the git author's display name — never an e-mail
+  address, nor the GitHub account — `committed_at` is the committer's date, and `url` is
+  its page on the host (`null` where GitHub gives none).
+- **`merged-change`** reads `commits/<sha>/pulls?per_page=100` and answers the merged pull
+  request whose `merge_commit_sha` is the commit, as a change object, and `null` where
+  there is none. A pull request that merely contains the commit — its head, an open one's
+  test merge, one squashed into another commit — is not it.
+- **`after` stops a listing early.** Given `--after`, a listing stops at the first page
+  holding that artifact id or commit and leaves out it and everything older, so asking again
+  for a repository where nothing is new costs one request. An id the listing never reaches
+  leaves the listing read to its end or its bound.
+- **A revision makes the repeat free, and vouches for the newest page only.** `revision` is
+  the listing's newest (first) page's `ETag`,
+  opaque to the caller and `null` where the host gave none. Asked with `--if-changed-from`
+  carrying the `revision` an earlier answer gave for the same question, the first page is
+  asked conditionally (`If-None-Match`); GitHub answers 304 and does not charge for it, and
+  the answer is `newest_page_unchanged: true` with `artifacts: []`, `charged: 0`, `complete: true` — no
+  bound ended a walk, since there was nothing to walk — and as its `revision` the one it was
+  asked with, byte for byte: GitHub's 304 names the same `ETag` in its strong spelling. A revision that is
+  not printable ASCII of at most 200 bytes is refused before any request. That 304 says
+  only that no artifact was added to or removed from the newest page, where every new
+  artifact appears; older pages are not asked again, so a change confined to them (an
+  artifact expiring, say) goes unseen, and a caller that needs those lists again without
+  the revision. *(The plan's contract block named this field `unchanged`; it is
+  `newest_page_unchanged` by the manager's ruling, since `unchanged` claimed the whole
+  listing, which one conditional request does not verify.)*
+- **Sent and charged are two counts.** `cost` keeps its meaning — every request sent,
+  charged or not — so a repeat whose newest page is unchanged is one request in `cost` and 0 in
+  `charged`.
+  `charged` counts the responses the host's allowance was charged for: every one but a 304.
+- **`complete` is false only when `--max-pages` ended the walk first.** The bound is at
+  least 1 (`0` is refused before any request) and is 10 pages, a thousand items, where the
+  command line does not name one. A page that failed is never a shorter list: it is an
+  exit 1 whose failure object carries every request made, the failing one included.
+
+`history::commit_facts` answers `history::log`'s commits — the same range, order and
+`first_parent` reading — as `CommitFacts`: parents and subject read off the commit object
+as `log` reads them, `author` the author's name without the address beside it, and
+`committed_at` the committer's time in UTC as GitHub writes one. `url` is the commit's page
+on the host the repository's `origin` names, spelled from the origin URL with no request,
+and `None` where the origin names no host `onevcs` knows (only GitHub today) or there is no
+origin. A SHA-256 repository's commits are refused, since `CommitSha` names a SHA-1 commit.
+Whether a clone is shallow, ancestry and how many commits lie between two are
+`is_shallow`, `is_ancestor` and the length of `log`'s answer.
+
+Every answer's keys, in the order an answer writes them, with the fields that may be `null`
+— held to the generated schema by
+`tests/contract.rs::the_history_reads_amendment_names_the_fields_the_schema_carries`:
+
+```json
+{
+  "artifacts": ["schema_version", "repository", "name", "artifacts", "complete", "revision", "newest_page_unchanged", "charged", "cost"],
+  "artifact": ["id", "size_bytes", "expired", "created_at", "expires_at", "run_id", "run_attempt", "head_branch", "head_sha", "same_repository"],
+  "commits": ["schema_version", "repository", "branch", "commits", "complete", "cost"],
+  "commit-facts": ["sha", "parents", "summary", "author", "committed_at", "url"],
+  "merged-change": ["schema_version", "repository", "commit", "change", "cost"],
+  "nullable": {
+    "artifacts": ["revision"],
+    "artifact": ["expires_at", "run_attempt", "head_branch"],
+    "commit-facts": ["url"],
+    "merged-change": ["change"]
+  }
+}
+```
 
 ## Amendment: sealed session placement and explicit tree release
 

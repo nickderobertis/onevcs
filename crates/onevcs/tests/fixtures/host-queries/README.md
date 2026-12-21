@@ -40,7 +40,19 @@ included) and its body, re-serialised without whitespace in its recorded key ord
   `nick-derobertis-site` pull request head whose Visual docs run failed to start, the only
   run with an empty job listing in the public repositories surveyed.
 
+- `recorded-for-the-stand-in/` — recorded on 2026-12-20, read-only, with `gh api --include
+  --method GET`, as the shapes `host_queries/stand_in.rs` writes its journeys' values over:
+  one `budget-results` artifact of the public `nickderobertis/onepipeline-ui` (`per_page=1`),
+  one commit of `nickderobertis/onevcs`'s `main` (`per_page=1`), and the pull request
+  GitHub associates with that commit. The stand-in serves no recording as it came; it
+  refuses to write any field a recording does not carry.
+
 ## Scrubbing
+
+Every e-mail address in `recorded-for-the-stand-in/` other than GitHub's `noreply` was
+replaced by `author@example.invalid`, in the commit's author and in the signed payload
+that repeats it.
+
 
 The public boundary refused one name in a few recordings: a private organisation's domain,
 in commit authors' e-mail addresses and commit messages. It was replaced by `example`,

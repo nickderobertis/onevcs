@@ -1,0 +1,104 @@
+{
+  "request": {
+    "method": "GET",
+    "url": "https://api.github.com/repos/nickderobertis/onevcs/commits?sha=main&per_page=1"
+  },
+  "status": 200,
+  "headers": {
+    "content-type": "application/json; charset=utf-8",
+    "date": "Sun, 20 Dec 2026 22:32:15 GMT",
+    "etag": "W/\"ac55906da06a45aa42f5400ec4cfa418a57524c0da799aa4767b1ce5774d4ded\"",
+    "last-modified": "Sun, 20 Dec 2026 15:17:04 GMT",
+    "link": "<https://api.github.com/repositories/1327351320/commits?sha=main&per_page=1&page=2>; rel=\"next\", <https://api.github.com/repositories/1327351320/commits?sha=main&per_page=1&page=404>; rel=\"last\"",
+    "x-github-api-version-selected": "2022-11-28",
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4977",
+    "x-ratelimit-reset": "1797808662",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "23"
+  },
+  "body": [
+    {
+      "sha": "b13c214d742bb7040efa7a6bafe3f01710ea5c82",
+      "node_id": "C_kwDOTx3GGNoAKGIxM2MyMTRkNzQyYmI3MDQwZWZhN2E2YmFmZTNmMDE3MTBlYTVjODI",
+      "commit": {
+        "author": {
+          "name": "Nick DeRobertis",
+          "email": "author@example.invalid",
+          "date": "2026-12-20T15:17:04Z"
+        },
+        "committer": {
+          "name": "GitHub",
+          "email": "noreply@github.com",
+          "date": "2026-12-20T15:17:04Z"
+        },
+        "message": "chore: release (#815)\n\n## 🤖 New release\n\n* `onevcs`: 0.76.0 -> 0.76.1 (✓ API compatible changes)\n* `onevcs-testing`: 0.23.13 -> 0.23.14\n\n<details><summary><i><b>Changelog</b></i></summary><p>\n\n## `onevcs`\n\n<blockquote>\n\n##\n[0.76.1](https://github.com/nickderobertis/onevcs/compare/v0.76.0...v0.76.1)\n- 2026-12-20\n\n### Added\n\n- *(usage)* add the github-usage action that keeps each CI job's GitHub\ncalls with that job\n([#814](https://github.com/nickderobertis/onevcs/pull/814))\n</blockquote>\n\n## `onevcs-testing`\n\n<blockquote>\n\n##\n[0.23.9](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.8...onevcs-testing-v0.23.9)\n- 2026-12-16\n\n### Added\n\n- reconcile merged changes and screen immutable publication heads\n([#801](https://github.com/nickderobertis/onevcs/pull/801))\n</blockquote>\n\n\n</p></details>\n\n---\nThis PR was generated with\n[release-plz](https://github.com/release-plz/release-plz/).\n\n---------\n\nCo-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+        "tree": {
+          "sha": "ed19384bcaa3cf096300256595c2fdbc7617ea13",
+          "url": "https://api.github.com/repos/nickderobertis/onevcs/git/trees/ed19384bcaa3cf096300256595c2fdbc7617ea13"
+        },
+        "url": "https://api.github.com/repos/nickderobertis/onevcs/git/commits/b13c214d742bb7040efa7a6bafe3f01710ea5c82",
+        "comment_count": 0,
+        "verification": {
+          "verified": true,
+          "reason": "valid",
+          "signature": "-----BEGIN PGP SIGNATURE-----\n\nwsFcBAABCAAQBQJrJ/FwCRC1aQ7uu5UhlAAAfgEQAISDTo/4Jjml9nUiQp9JOGy4\n7mqnHThcCGzhIFBnRNtQtAp0VGkQqAcKBSymbwPaWjeC1eLUfSlpDeG3ndkqY9r/\n3OgIPWFgL0NmKdUnN+HUdJFw0v6XRP1cRBM3oI1qlAGQgCRNUQ7XrO+GfziO4jHS\nNP9GxP2aFAIoKXpINzbPDogNYmtaOGmwOoRWh00GBO3DET9spWTR9GT0k2HPtWLc\n5Ye/BJW1Y0F0PSUe1rkwaJ6WMxU2/MXpPHkkANCy5KEGjHHHglpQwFB6L7Pe6UG7\nkXd7n9f0g1vGLfpCobWccsmNiqsx776YrzV2nfkOJIj6ieyGldXP7Ka/WLmGJ3xv\ne8rHWopKi95K9ZhKB89WdyFeQ2RUI6Fit3Q7f3MAiUhb7KacN6cZL9WePbROvMb8\nlrX3tl/8/n969AYY30ocq2P9HmzmKPXZu54nVyrKuyDGLx5t+vXmdCXbW9abqcZv\nPRVBXijJzfLa6G/bBny+v93K53BfV1XZCWl0bmyjQ3CJvY5Us9ad4Z+g4mhaOzm0\nyIpreb3hlHTCcKHxyeq80a37+DTua8EzXMlANPzcXguvsLajTDR4H0VJlioj6LoM\nfBi9up5mHULiO616kq/QYEwjtyOBnyvgiT+EDznkx5LB3R7B2WqiNAdEpwFG7W9H\nf0j4AfhBpOuaTdk0TlK1\n=wBTI\n-----END PGP SIGNATURE-----\n",
+          "payload": "tree ed19384bcaa3cf096300256595c2fdbc7617ea13\nparent 0a3456d90babd42afe9435a5f7c32efba38fbced\nauthor Nick DeRobertis <author@example.invalid> 1797779824 -0600\ncommitter GitHub <noreply@github.com> 1797779824 +0000\n\nchore: release (#815)\n\n## 🤖 New release\n\n* `onevcs`: 0.76.0 -> 0.76.1 (✓ API compatible changes)\n* `onevcs-testing`: 0.23.13 -> 0.23.14\n\n<details><summary><i><b>Changelog</b></i></summary><p>\n\n## `onevcs`\n\n<blockquote>\n\n##\n[0.76.1](https://github.com/nickderobertis/onevcs/compare/v0.76.0...v0.76.1)\n- 2026-12-20\n\n### Added\n\n- *(usage)* add the github-usage action that keeps each CI job's GitHub\ncalls with that job\n([#814](https://github.com/nickderobertis/onevcs/pull/814))\n</blockquote>\n\n## `onevcs-testing`\n\n<blockquote>\n\n##\n[0.23.9](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.8...onevcs-testing-v0.23.9)\n- 2026-12-16\n\n### Added\n\n- reconcile merged changes and screen immutable publication heads\n([#801](https://github.com/nickderobertis/onevcs/pull/801))\n</blockquote>\n\n\n</p></details>\n\n---\nThis PR was generated with\n[release-plz](https://github.com/release-plz/release-plz/).\n\n---------\n\nCo-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+          "verified_at": "2026-12-20T15:17:05Z"
+        }
+      },
+      "url": "https://api.github.com/repos/nickderobertis/onevcs/commits/b13c214d742bb7040efa7a6bafe3f01710ea5c82",
+      "html_url": "https://github.com/nickderobertis/onevcs/commit/b13c214d742bb7040efa7a6bafe3f01710ea5c82",
+      "comments_url": "https://api.github.com/repos/nickderobertis/onevcs/commits/b13c214d742bb7040efa7a6bafe3f01710ea5c82/comments",
+      "author": {
+        "login": "nickderobertis",
+        "id": 19440155,
+        "node_id": "MDQ6VXNlcjE5NDQwMTU1",
+        "avatar_url": "https://avatars.githubusercontent.com/u/19440155?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/nickderobertis",
+        "html_url": "https://github.com/nickderobertis",
+        "followers_url": "https://api.github.com/users/nickderobertis/followers",
+        "following_url": "https://api.github.com/users/nickderobertis/following{/other_user}",
+        "gists_url": "https://api.github.com/users/nickderobertis/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/nickderobertis/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/nickderobertis/subscriptions",
+        "organizations_url": "https://api.github.com/users/nickderobertis/orgs",
+        "repos_url": "https://api.github.com/users/nickderobertis/repos",
+        "events_url": "https://api.github.com/users/nickderobertis/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/nickderobertis/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "committer": {
+        "login": "web-flow",
+        "id": 19864447,
+        "node_id": "MDQ6VXNlcjE5ODY0NDQ3",
+        "avatar_url": "https://avatars.githubusercontent.com/u/19864447?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/web-flow",
+        "html_url": "https://github.com/web-flow",
+        "followers_url": "https://api.github.com/users/web-flow/followers",
+        "following_url": "https://api.github.com/users/web-flow/following{/other_user}",
+        "gists_url": "https://api.github.com/users/web-flow/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/web-flow/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/web-flow/subscriptions",
+        "organizations_url": "https://api.github.com/users/web-flow/orgs",
+        "repos_url": "https://api.github.com/users/web-flow/repos",
+        "events_url": "https://api.github.com/users/web-flow/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/web-flow/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "parents": [
+        {
+          "sha": "0a3456d90babd42afe9435a5f7c32efba38fbced",
+          "url": "https://api.github.com/repos/nickderobertis/onevcs/commits/0a3456d90babd42afe9435a5f7c32efba38fbced",
+          "html_url": "https://github.com/nickderobertis/onevcs/commit/0a3456d90babd42afe9435a5f7c32efba38fbced"
+        }
+      ]
+    }
+  ]
+}

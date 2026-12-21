@@ -3020,6 +3020,39 @@ fn spelled_flags(line: &str) -> BTreeSet<String> {
 }
 
 #[test]
+fn the_history_reads_amendment_spells_exactly_the_flags_each_host_verb_takes() {
+    // The gate above asks whether a documented flag exists on *some* command, and
+    // `--repo`, `--after` and `--max-pages` exist on several, so a flag dropped from one
+    // of these lines or added to one of these parsers would pass there. Budget nodes in
+    // other repositories name these command lines, so each is held to its own parser in
+    // both directions.
+    let usage = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs host artifacts "))
+        .expect("the history reads amendment spells the `host artifacts` usage");
+    let mut held = BTreeSet::new();
+    for line in usage.lines() {
+        let Some(rest) = line.strip_prefix("onevcs host ") else {
+            continue;
+        };
+        let verb = rest.split_whitespace().next().expect("a verb");
+        assert_eq!(
+            spelled_flags(line),
+            parser_flags(&["host", verb]),
+            "the amendment's `host {verb}` usage and the parser disagree about its flags"
+        );
+        held.insert(verb.to_owned());
+    }
+    assert_eq!(
+        held,
+        ["artifacts", "commits", "merged-change"]
+            .map(str::to_owned)
+            .into(),
+        "the block spells `host artifacts`, `host commits` and `host merged-change`"
+    );
+}
+
+#[test]
 fn the_labels_amendment_spells_exactly_the_flags_the_session_verbs_take() {
     // The gate above asks whether a documented flag exists on *some* command, and a
     // `--label` on one verb would answer for the other. The amendment that added
@@ -3967,6 +4000,15 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
             operation!(onevcs::host_query::run_artifacts),
         ),
         ("host artifact", operation!(onevcs::host_query::artifact)),
+        (
+            "host artifacts",
+            operation!(onevcs::host_query::named_artifacts),
+        ),
+        ("host commits", operation!(onevcs::host_query::commits)),
+        (
+            "host merged-change",
+            operation!(onevcs::host_query::merged_change),
+        ),
         ("host schema", operation!(onevcs::host_query::host_schema)),
         ("gh", operation!(onevcs::usage::pass_through)),
         ("usage report", operation!(onevcs::usage::report)),
@@ -4194,6 +4236,166 @@ fn the_host_query_amendment_names_the_fields_the_schema_carries() {
 }
 
 #[test]
+fn the_history_reads_amendment_names_the_fields_the_schema_carries() {
+    // The amendment states the three answers' shapes for the budget consumers that read
+    // them; each list is held to the generated schema, both ways and in order.
+    let block: serde_json::Value =
+        serde_json::from_str(&amendment_block_declaring("json", "\"commit-facts\""))
+            .expect("the history-reads amendment's field block is JSON");
+    let schema = onevcs::host_query::host_schema();
+    let list = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .map(|name| name.as_str().expect("a field name").to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let objects = [
+        ("artifacts", &schema["artifacts"]),
+        ("artifact", &schema["artifacts"]["$defs"]["NamedArtifact"]),
+        ("commits", &schema["commits"]),
+        ("commit-facts", &schema["commits"]["$defs"]["CommitFacts"]),
+        ("merged-change", &schema["merged-change"]),
+    ];
+    for (key, generated) in objects {
+        let (fields, null) = schema_fields(generated);
+        assert_eq!(list(&block[key]), fields, "docs/contract.md's {key} fields");
+        assert_eq!(
+            list(&block["nullable"][key]),
+            null,
+            "docs/contract.md's nullable {key} fields"
+        );
+    }
+    assert_eq!(
+        block.as_object().expect("an object").len(),
+        objects.len() + 1,
+        "every list the block states is checked"
+    );
+    assert_eq!(schema["schema_version"], 3);
+}
+
+#[test]
+fn the_history_reads_amendment_declares_the_operations_and_shapes_they_answer() {
+    use onevcs::host_query::*;
+    use onevcs::{Result, Sha};
+    use std::path::Path;
+    let _: fn(&NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts> = named_artifacts;
+    let _: fn(&CommitsRequest) -> HostQueryResult<HostCommits> = commits;
+    let _: fn(&MergedChangeRequest) -> HostQueryResult<MergedChange> = merged_change;
+    type Facts = fn(&Path, Option<&Sha>, &Sha, bool) -> Result<Vec<CommitFacts>>;
+    let _: Facts = onevcs::history::commit_facts;
+    // The requests are built by a consumer, field by field, as declared.
+    let repo: RepositorySlug = "owner/name".parse().expect("a slug");
+    let commit: CommitSha = "a".repeat(40).parse().expect("a commit");
+    let _ = NamedArtifactsRequest {
+        repo: repo.clone(),
+        name: String::new(),
+        after: None::<PositiveId>,
+        if_changed_from: None::<String>,
+        max_pages: 1,
+    };
+    let _ = CommitsRequest {
+        repo: repo.clone(),
+        branch: String::new(),
+        after: Some(commit.clone()),
+        since: None::<Timestamp>,
+        max_pages: 1,
+    };
+    let _ = MergedChangeRequest { repo, commit };
+    // Each answer's fields, by name and type; `#[non_exhaustive]` is what stops this
+    // file building one.
+    let _ = |a: NamedArtifact| -> (String, u64, bool, Timestamp, Option<Timestamp>) {
+        (a.id, a.size_bytes, a.expired, a.created_at, a.expires_at)
+    };
+    let _ = |a: NamedArtifact| -> (String, Option<u64>, Option<String>, CommitSha, bool) {
+        (
+            a.run_id,
+            a.run_attempt,
+            a.head_branch,
+            a.head_sha,
+            a.same_repository,
+        )
+    };
+    let _ = |a: NamedArtifacts| {
+        let _: (u32, String, String, Vec<NamedArtifact>, bool) = (
+            a.schema_version,
+            a.repository,
+            a.name,
+            a.artifacts,
+            a.complete,
+        );
+        let _: (Option<String>, bool, u32, QueryCost) =
+            (a.revision, a.newest_page_unchanged, a.charged, a.cost);
+    };
+    let _ = |c: CommitFacts| -> (
+        CommitSha,
+        Vec<CommitSha>,
+        String,
+        String,
+        Timestamp,
+        Option<String>,
+    ) { (c.sha, c.parents, c.summary, c.author, c.committed_at, c.url) };
+    let _ = |c: HostCommits| -> (u32, String, String, Vec<CommitFacts>, bool, QueryCost) {
+        (
+            c.schema_version,
+            c.repository,
+            c.branch,
+            c.commits,
+            c.complete,
+            c.cost,
+        )
+    };
+    let _ = |m: MergedChange| -> (u32, String, CommitSha, Option<Change>, QueryCost) {
+        (m.schema_version, m.repository, m.commit, m.change, m.cost)
+    };
+    // Every declaration the amendment's block makes, line for line: the closures above
+    // hold each field's name and type to the code, and this holds the text to them, so
+    // neither can move alone.
+    let declarations = amendment_declaring("pub fn named_artifacts(");
+    let stated: Vec<&str> = declarations
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .collect();
+    assert_eq!(
+        stated,
+        [
+            "pub struct NamedArtifactsRequest { pub repo: RepositorySlug, pub name: String, pub after: Option<PositiveId>, pub if_changed_from: Option<String>, pub max_pages: u32 }",
+            "pub struct NamedArtifact {",
+            "pub id: String, pub size_bytes: u64, pub expired: bool,",
+            "pub created_at: Timestamp, pub expires_at: Option<Timestamp>,",
+            "pub run_id: String, pub run_attempt: Option<u64>,",
+            "pub head_branch: Option<String>, pub head_sha: CommitSha,",
+            "pub same_repository: bool,          // false when the run's head is a fork's",
+            "}",
+            "pub struct NamedArtifacts { pub schema_version: u32, pub repository: String, pub name: String, pub artifacts: Vec<NamedArtifact>, pub complete: bool,",
+            "pub revision: Option<String>, pub newest_page_unchanged: bool, pub charged: u32, pub cost: QueryCost }",
+            "pub fn named_artifacts(request: &NamedArtifactsRequest) -> HostQueryResult<NamedArtifacts>;",
+            "pub struct CommitsRequest { pub repo: RepositorySlug, pub branch: String, pub after: Option<CommitSha>, pub since: Option<Timestamp>, pub max_pages: u32 }",
+            "pub struct CommitFacts { pub sha: CommitSha, pub parents: Vec<CommitSha>, pub summary: String, pub author: String, pub committed_at: Timestamp, pub url: Option<String> }",
+            "pub struct HostCommits { pub schema_version: u32, pub repository: String, pub branch: String, pub commits: Vec<CommitFacts>, pub complete: bool, pub cost: QueryCost }",
+            "pub fn commits(request: &CommitsRequest) -> HostQueryResult<HostCommits>;",
+            "pub struct MergedChangeRequest { pub repo: RepositorySlug, pub commit: CommitSha }",
+            "pub struct MergedChange { pub schema_version: u32, pub repository: String, pub commit: CommitSha, pub change: Option<Change>, pub cost: QueryCost }",
+            "pub fn merged_change(request: &MergedChangeRequest) -> HostQueryResult<MergedChange>;",
+            "pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;",
+        ],
+        "the history-reads amendment's declarations"
+    );
+    let rustdoc =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
+            .expect("the history module's source");
+    assert!(
+        rustdoc.contains("pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;"),
+        "the history module's rustdoc restates commit_facts as the amendment declares it"
+    );
+}
+
+#[test]
 fn the_readme_spells_the_host_queries_as_the_amendment_does() {
     // The README's tour of `onevcs host` restates the amendment's command lines, its
     // token order and permissions, its replay seam and its exit statuses. The
@@ -4283,7 +4485,7 @@ fn the_host_query_amendment_declares_the_operations_the_verbs_render() {
         );
     }
     assert_eq!(HOST_QUERY_SCHEMA_VERSION, 1);
-    assert_eq!(host_schema()["schema_version"], 2);
+    assert_eq!(host_schema()["schema_version"], 3);
 }
 
 #[test]
