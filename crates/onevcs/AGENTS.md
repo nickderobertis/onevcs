@@ -1069,6 +1069,12 @@ decides whether a stored failure would ever be consulted, and an unrelated proof
 write retires the generation the failure was stored under. So it asks one read,
 through the real `git::run` and real git, on both sides of the absence.
 
+`history.rs`'s `checkout_state_agrees` holds `history::checkout_state` to agree with what
+registration, `git::is_dirty` and `git::current_branch` answer for the same real checkout.
+The read promises exactly that agreement, and those three are private — so only a test
+inside the crate can ask both sides. What a consumer sees of the read is journeyed in
+`tests/e2e/history.rs` and `tests/e2e/refused_home.rs`.
+
 `tests/e2e/honesty.rs`, `tests/e2e/seam.rs`, and `tests/e2e/library.rs` are the
 modules that do not spawn the binary, and the reason is the thing they test: the
 library surface — `run_with`, and the typed entry points beside it — is reached by
@@ -1095,9 +1101,11 @@ public registries this repository publishes to. It is in this binary because thi
 is the tier allowed to reach the network at all, and a check that quietly needed a
 registry would stop `just check` being offline.
 
-**A Linux host running this suite needs `fuse3`**, because two journeys mount a
+**A Linux host running this suite needs `fuse3`**, because journeys mount a
 filesystem of their own: one to make a real removal fail, one to count the lookups a
-repository's resolution makes. `just bootstrap` provisions the package; without it
+repository's resolution makes, and one to be a state root that refuses and records every
+request, which is how `refused_home.rs` sees a touch the registry's lenient loader would
+swallow. `just bootstrap` provisions the package; without it
 those journeys refuse rather than skip, since one that passed without building its
 own premise would prove nothing.
 

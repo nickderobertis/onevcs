@@ -2201,8 +2201,19 @@ pub fn common_dir(cwd: &Path) -> Result<PathBuf> {
 pub fn remote_url(cwd: &Path, remote: &str) -> Result<String> {
     let value = match crate::native_refs::remote_url(cwd, remote) {
         Some(value) => value,
-        None => checked(&["remote", "get-url", remote], Some(cwd))?.trimmed(),
+        None => checked(&remote_url_question(remote), Some(cwd))?.trimmed(),
     };
+    usable_remote(remote, value)
+}
+
+/// What git is asked for a remote's URL where nothing in-process answers: the URL as
+/// git would fetch from it, `url.<base>.insteadOf` applied.
+pub(crate) fn remote_url_question(remote: &str) -> [&str; 3] {
+    ["remote", "get-url", remote]
+}
+
+/// A remote's URL as read, refused where it is not one [`is_usable_remote`] accepts.
+pub(crate) fn usable_remote(remote: &str, value: String) -> Result<String> {
     if !is_usable_remote(&value) {
         return Err(Error::Invalid {
             reason: format!("git remote {remote:?} returned an unusable URL"),
@@ -3244,10 +3255,16 @@ pub fn detach_head(cwd: &Path) -> Result<()> {
     checked(&["update-ref", "--no-deref", "HEAD", &head], Some(cwd)).map(|_| ())
 }
 
-/// The checked-out branch, or `HEAD` when the worktree is detached.
+/// The checked-out branch, or [`DETACHED`] when the worktree is detached.
 pub fn current_branch(cwd: &Path) -> Result<String> {
-    Ok(checked(&["rev-parse", "--abbrev-ref", "HEAD"], Some(cwd))?.trimmed())
+    Ok(checked(&CURRENT_BRANCH, Some(cwd))?.trimmed())
 }
+
+/// What [`current_branch`] asks git.
+pub(crate) const CURRENT_BRANCH: [&str; 3] = ["rev-parse", "--abbrev-ref", "HEAD"];
+
+/// What [`current_branch`] answers for a worktree whose `HEAD` names no branch.
+pub(crate) const DETACHED: &str = "HEAD";
 
 /// The branch a worktree has checked out, or `HEAD` when it is detached — read off
 /// its own `HEAD` file where the layout is the one git writes, and asked of git past
@@ -3951,9 +3968,16 @@ pub fn is_valid_branch_name(branch: &str) -> bool {
 
 /// Whether the worktree has staged or unstaged changes.
 pub fn is_dirty(cwd: &Path) -> Result<bool> {
-    Ok(!status_unwritten(&["status", "--porcelain"], cwd)?
-        .trimmed()
-        .is_empty())
+    Ok(lists_changes(&status_unwritten(&DIRTY_STATUS, cwd)?.stdout))
+}
+
+/// What [`is_dirty`] asks git, under [`status_env`].
+pub(crate) const DIRTY_STATUS: [&str; 2] = ["status", "--porcelain"];
+
+/// Whether [`DIRTY_STATUS`]'s answer lists anything: a modified, staged, deleted or
+/// untracked path, which is what makes a worktree dirty.
+pub(crate) fn lists_changes(porcelain: &str) -> bool {
+    !porcelain.trim().is_empty()
 }
 
 /// A `git status` that leaves the index as it found it, which is what every question
@@ -3970,11 +3994,15 @@ pub fn is_dirty(cwd: &Path) -> Result<bool> {
 /// may refresh an index is their setting. A refresh it then makes is a write like any
 /// other, which a kept answer's stamps see and are not kept under.
 pub(crate) fn status_unwritten(args: &[&str], cwd: &Path) -> Result<Output> {
-    let env = match std::env::var_os("GIT_OPTIONAL_LOCKS") {
+    checked_with_env(args, Some(cwd), &status_env())
+}
+
+/// The environment [`status_unwritten`] runs `git status` under.
+pub(crate) fn status_env() -> Vec<(String, String)> {
+    match std::env::var_os("GIT_OPTIONAL_LOCKS") {
         Some(_) => Vec::new(),
         None => vec![("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned())],
-    };
-    checked_with_env(args, Some(cwd), &env)
+    }
 }
 
 /// Stage everything in the worktree.

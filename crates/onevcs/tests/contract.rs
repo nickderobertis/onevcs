@@ -4613,6 +4613,50 @@ fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
     }
 }
 
+#[test]
+fn the_amendment_declares_the_checkout_state_read_beside_the_history_module() {
+    // The history provider `onebudgetspec` reaches git through is written against these.
+    use onevcs::history::{self, CheckoutState, HeadRef};
+    use onevcs::{Result, Sha};
+    use std::path::Path;
+
+    let _: fn(&Path) -> Result<CheckoutState> = history::checkout_state;
+    let state = |s: CheckoutState| -> (Option<String>, Sha, HeadRef, bool) {
+        (s.identity, s.head, s.head_ref, s.clean)
+    };
+    let _ = state;
+    let head_ref = |h: HeadRef| -> Option<String> {
+        match h {
+            HeadRef::Branch(name) => Some(name),
+            HeadRef::Detached => None,
+        }
+    };
+    let _ = head_ref;
+
+    let declarations = amendment_declaring("pub fn checkout_state");
+    let rustdoc =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
+            .expect("the history module's source");
+    for declared in [
+        "pub fn checkout_state(repo: &Path) -> Result<CheckoutState>;",
+        "pub enum HeadRef { Branch(String), Detached }",
+        "pub struct CheckoutState {",
+        "pub identity: Option<String>,",
+        "pub head: Sha,",
+        "pub head_ref: HeadRef,",
+        "pub clean: bool,",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the checkout-state amendment no longer declares {declared:?}: {declarations}"
+        );
+        assert!(
+            rustdoc.contains(declared),
+            "the history module's rustdoc no longer states {declared:?}"
+        );
+    }
+}
+
 /// The envelope fixture as a value, with the labels the contract stamps on it.
 fn envelope(source: &str, kind: &str) -> Envelope {
     serde_json::from_value(envelope_fixture(source, kind)).expect("the fixture deserializes")

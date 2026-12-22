@@ -55,7 +55,7 @@ globset = { workspace = true }
 clap = { workspace = true }
 filetime = { workspace = true }
 fs4 = { workspace = true }
-git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.22.0", default-features = false, features = ["vendored-libgit2"] }
 icu_normalizer = { workspace = true }
 icu_properties = { workspace = true }
 minijinja = { workspace = true }

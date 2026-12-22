@@ -366,6 +366,9 @@ mod publication_watch;
 // in full, and the one journey that uses it is gated the same way.
 #[cfg(target_os = "linux")]
 mod refusing_fs;
+// Linux only: it mounts a filesystem of its own, as `refusing_fs` does.
+#[cfg(target_os = "linux")]
+mod refused_home;
 #[cfg(unix)]
 mod registry;
 // Unix only: a required context the host declares and has not started, published
