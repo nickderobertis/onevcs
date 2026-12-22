@@ -15,6 +15,14 @@
 //! Linux only, and refused rather than skipped where it cannot mount, for the reasons
 //! `refusing_fs` gives.
 
+// llmlint: ignore-file[e2e_not_mocked] nothing under test is substituted: the read is
+// the real `history::checkout_state` over a real git checkout made with real `git`.
+// `Refusing` is not a stand-in for any layer the read uses; it is the state root the
+// read promises never to reach, mounted through the real kernel FUSE driver, and its
+// record of requests is the instrument. A real directory cannot be that instrument —
+// the registry's loader reads an unreadable document as an empty registry, so a touch
+// of an ordinary directory, even one refusing access by mode, would go unseen.
+
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
