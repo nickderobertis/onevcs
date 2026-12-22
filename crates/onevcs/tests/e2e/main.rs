@@ -366,12 +366,8 @@ mod publication_watch;
 // in full, and the one journey that uses it is gated the same way.
 #[cfg(target_os = "linux")]
 mod refusing_fs;
-// Linux only: `onevcs::history::checkout_state` is a library read with no command, so it
-// is called in process, with `ONEVCS_HOME` a FUSE mount of this suite's own that refuses
-// and records every request — the one way to see a touch the registry's lenient loader
-// would otherwise swallow. Its own header carries the reason in full.
+// Linux only: it mounts a filesystem of its own, as `refusing_fs` does.
 #[cfg(target_os = "linux")]
-// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod refused_home;
 #[cfg(unix)]
 mod registry;

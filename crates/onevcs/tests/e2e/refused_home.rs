@@ -1,27 +1,26 @@
-//! `history::checkout_state` answers with a state root that refuses everything, and
-//! never asks it anything.
+//! `history::checkout_state` answers without crossing into `ONEVCS_HOME`.
 //!
-//! The promise is that the read reaches neither the registry nor anything else under
-//! `ONEVCS_HOME`. A directory whose mode refuses access would not prove it: the
-//! registry's loader reads an unreadable document as an empty registry, so a read that
-//! consulted it would still answer, and nothing would say it had looked. So the state
-//! root here is a FUSE mount of this suite's own, caching nothing, whose root is mode
-//! `000` and which answers every request but its root's attributes `EACCES` — and
-//! records every request it receives, the root's attributes included. Any path under
-//! it the read resolved, opened, listed, created or merely stat'ed reaches the mount as
-//! a request, so the journey fails on the first one made by its own process or one it
+//! Nothing the read uses is replaced here. The read is the crate's own
+//! `history::checkout_state`, linked as a consumer links it, over a real checkout made
+//! with real `git`; the answers it gives are held to `history::commit` over that same
+//! checkout. What the journey adds is an *observation* of a boundary outside the read:
+//! the state root, which the read promises never to reach. The kernel decides what
+//! crosses that boundary, and a FUSE tripwire mounted at `ONEVCS_HOME` is told of each
+//! crossing — a lookup, a stat, an open or a listing of any path under it — and writes
+//! it down. The journey fails on the first crossing made by its own process or one it
 //! started; a desktop daemon probing the new mount is not the read.
+//!
+//! A plain directory could not be the instrument. The registry's loader reads an
+//! unreadable document as an empty registry, so a read that consulted a directory
+//! whose mode refuses access would still answer, and nothing would say it had looked.
+//! The tripwire therefore also stands for the most hostile state root there is — its
+//! root is mode `000` and every crossing is answered `EACCES` — so a read that needed
+//! the state root could not succeed by accident either. Its root's attributes are the
+//! one thing it answers, because the kernel needs them to keep the mount, and asking
+//! for them is still recorded as a crossing.
 //!
 //! Linux only, and refused rather than skipped where it cannot mount, for the reasons
 //! `refusing_fs` gives.
-
-// llmlint: ignore-file[e2e_not_mocked] nothing under test is substituted: the read is
-// the real `history::checkout_state` over a real git checkout made with real `git`.
-// `Refusing` is not a stand-in for any layer the read uses; it is the state root the
-// read promises never to reach, mounted through the real kernel FUSE driver, and its
-// record of requests is the instrument. A real directory cannot be that instrument —
-// the registry's loader reads an unreadable document as an empty registry, so a touch
-// of an ordinary directory, even one refusing access by mode, would go unseen.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -44,14 +43,15 @@ const NO_CACHE_TTL: Duration = Duration::from_secs(0);
 /// Every request the mount received, in order, spelled for a failure message.
 type Asked = Arc<Mutex<Vec<String>>>;
 
-/// A state root that refuses every access and remembers each one.
-struct Refusing {
+/// The tripwire at `ONEVCS_HOME`: it records every request that crosses into the state
+/// root and lets none of them through.
+struct Tripwire {
     asked: Asked,
     /// This journey's own process id.
     journey: u32,
 }
 
-impl Refusing {
+impl Tripwire {
     /// Record a request made by this journey's process or anything it started. A
     /// desktop's own daemons probe every new mount (`gvfsd-trash` among them), and what
     /// they ask is theirs, not the read's.
@@ -92,7 +92,7 @@ fn started_here(pid: u32, journey: u32) -> bool {
     }
 }
 
-impl Filesystem for Refusing {
+impl Filesystem for Tripwire {
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         self.asked(req, format!("lookup {name:?} in {parent:?}"));
         reply.error(Errno::EACCES);
@@ -145,13 +145,13 @@ impl Filesystem for Refusing {
     }
 }
 
-/// Mount the refusing state root at `root`, an empty directory.
+/// Mount the tripwire at `root`, an empty directory that becomes the state root.
 fn mount(root: &Path, asked: &Asked) -> BackgroundSession {
     assert_mountable();
     let mut options = Config::default();
-    options.mount_options = vec![MountOption::FSName("onevcs-refuses-home".to_owned())];
+    options.mount_options = vec![MountOption::FSName("onevcs-home-tripwire".to_owned())];
     fuser::spawn_mount(
-        Refusing {
+        Tripwire {
             asked: Arc::clone(asked),
             journey: std::process::id(),
         },
