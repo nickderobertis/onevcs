@@ -9,7 +9,8 @@
 //! `000` and which answers every request but its root's attributes `EACCES` — and
 //! records every request it receives, the root's attributes included. Any path under
 //! it the read resolved, opened, listed, created or merely stat'ed reaches the mount as
-//! a request, so the journey fails on the first one.
+//! a request, so the journey fails on the first one made by its own process or one it
+//! started; a desktop daemon probing the new mount is not the read.
 //!
 //! Linux only, and refused rather than skipped where it cannot mount, for the reasons
 //! `refusing_fs` gives.
@@ -30,7 +31,7 @@ use onevcs::history::{self, HeadRef};
 use crate::refusing_fs::{assert_mountable, entry};
 
 /// Nothing is cached, so every request the read makes reaches this filesystem.
-const NOW: Duration = Duration::from_secs(0);
+const NO_CACHE_TTL: Duration = Duration::from_secs(0);
 
 /// Every request the mount received, in order, spelled for a failure message.
 type Asked = Arc<Mutex<Vec<String>>>;
@@ -38,27 +39,64 @@ type Asked = Arc<Mutex<Vec<String>>>;
 /// A state root that refuses every access and remembers each one.
 struct Refusing {
     asked: Asked,
+    /// This journey's own process id.
+    journey: u32,
 }
 
 impl Refusing {
-    fn asked(&self, request: String) {
-        self.asked.lock().expect("the record").push(request);
+    /// Record a request made by this journey's process or anything it started. A
+    /// desktop's own daemons probe every new mount (`gvfsd-trash` among them), and what
+    /// they ask is theirs, not the read's.
+    fn asked(&self, req: &Request, request: String) {
+        if started_here(req.pid(), self.journey) {
+            self.asked
+                .lock()
+                .expect("the record")
+                .push(format!("{request} by {}", req.pid()));
+        }
+    }
+}
+
+/// Whether the thread `pid` belongs to `journey` or to a process descended from it,
+/// read off `/proc`. One that is already gone cannot be ruled out, so it counts.
+fn started_here(pid: u32, journey: u32) -> bool {
+    let field = |status: &str, name: &str| -> Option<u32> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|value| value.trim().parse().ok())
+    };
+    let mut at = pid;
+    loop {
+        let Ok(status) = std::fs::read_to_string(format!("/proc/{at}/status")) else {
+            return true;
+        };
+        let (Some(tgid), Some(parent)) = (field(&status, "Tgid:"), field(&status, "PPid:")) else {
+            return true;
+        };
+        if tgid == journey {
+            return true;
+        }
+        if parent <= 1 {
+            return false;
+        }
+        at = parent;
     }
 }
 
 impl Filesystem for Refusing {
-    fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        self.asked(format!("lookup {name:?} in {parent:?}"));
+    fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        self.asked(req, format!("lookup {name:?} in {parent:?}"));
         reply.error(Errno::EACCES);
     }
 
     // The root's attributes are answered, as the kernel needs them to keep the mount;
     // asking for them is still recorded, since a stat of the state root is a touch of it.
-    fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
-        self.asked(format!("getattr {ino:?}"));
+    fn getattr(&self, req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        self.asked(req, format!("getattr {ino:?}"));
         if ino == INodeNo::ROOT {
             reply.attr(
-                &NOW,
+                &NO_CACHE_TTL,
                 &entry(INodeNo::ROOT, SystemTime::now(), FileType::Directory, 0o000),
             );
         } else {
@@ -66,35 +104,35 @@ impl Filesystem for Refusing {
         }
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
-        self.asked(format!("open {ino:?}"));
+    fn open(&self, req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        self.asked(req, format!("open {ino:?}"));
         reply.error(Errno::EACCES);
     }
 
-    fn opendir(&self, _req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
-        self.asked(format!("opendir {ino:?}"));
+    fn opendir(&self, req: &Request, ino: INodeNo, _flags: OpenFlags, reply: ReplyOpen) {
+        self.asked(req, format!("opendir {ino:?}"));
         reply.error(Errno::EACCES);
     }
 
     fn readdir(
         &self,
-        _req: &Request,
+        req: &Request,
         ino: INodeNo,
         _fh: FileHandle,
         _offset: u64,
         reply: ReplyDirectory,
     ) {
-        self.asked(format!("readdir {ino:?}"));
+        self.asked(req, format!("readdir {ino:?}"));
         reply.error(Errno::EACCES);
     }
 
-    fn access(&self, _req: &Request, ino: INodeNo, _mask: AccessFlags, reply: ReplyEmpty) {
-        self.asked(format!("access {ino:?}"));
+    fn access(&self, req: &Request, ino: INodeNo, _mask: AccessFlags, reply: ReplyEmpty) {
+        self.asked(req, format!("access {ino:?}"));
         reply.error(Errno::EACCES);
     }
 
-    fn statfs(&self, _req: &Request, ino: INodeNo, reply: ReplyStatfs) {
-        self.asked(format!("statfs {ino:?}"));
+    fn statfs(&self, req: &Request, ino: INodeNo, reply: ReplyStatfs) {
+        self.asked(req, format!("statfs {ino:?}"));
         reply.error(Errno::EACCES);
     }
 }
@@ -107,6 +145,7 @@ fn mount(root: &Path, asked: &Asked) -> BackgroundSession {
     fuser::spawn_mount(
         Refusing {
             asked: Arc::clone(asked),
+            journey: std::process::id(),
         },
         root,
         &options,

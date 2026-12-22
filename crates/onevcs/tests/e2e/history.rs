@@ -1722,3 +1722,40 @@ fn a_checkouts_state_leaves_an_empty_state_root_empty_and_refuses_what_is_no_che
     );
     scratch.assert_home_untouched();
 }
+
+#[test]
+fn a_checkouts_state_leaves_its_index_unwritten_and_refuses_one_git_cannot_read() {
+    let scratch = Scratch::new();
+    // A host that sets nothing about optional locks, whatever this one's shell exports:
+    // that is the host on which git would otherwise refresh the index. The process is
+    // this test's alone under nextest.
+    std::env::remove_var("GIT_OPTIONAL_LOCKS");
+    let (repo, _) = stated_checkout(&scratch);
+    // The same bytes, with a modification time the index did not record: its stat data
+    // is stale, which is what an ordinary `git status` rewrites the index to refresh. An
+    // hour earlier rather than later, since an entry newer than the index is racy and
+    // git leaves it unrefreshed either way.
+    let tracked = repo.join("tracked.txt");
+    write(&repo, "tracked.txt", "tracked\n");
+    std::fs::File::options()
+        .write(true)
+        .open(&tracked)
+        .expect("the tracked file")
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .expect("an earlier modification time");
+    let index = repo.join(".git").join("index");
+    let before = std::fs::read(&index).expect("the index");
+
+    let state = history::checkout_state(&repo).expect("the read answers");
+    assert!(state.clean, "the same bytes are no change");
+    assert_eq!(
+        std::fs::read(&index).expect("the index"),
+        before,
+        "the read rewrote the index"
+    );
+
+    std::fs::write(&index, b"not an index").expect("a corrupt index");
+    let error = history::checkout_state(&repo).expect_err("an unreadable index is refused");
+    assert!(error.to_string().contains("git status"), "{error}");
+    scratch.assert_home_untouched();
+}
