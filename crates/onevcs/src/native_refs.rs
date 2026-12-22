@@ -1123,7 +1123,7 @@ fn snapshot_keeping(at: &Path, keeping: bool) -> Option<Snapshot> {
     let primary = common.parent()?.to_owned();
     let mut worktrees = vec![(primary, checked_out(&common.join("HEAD"))?)];
     for name in repo.worktrees().ok()?.iter() {
-        let name = name.ok()??;
+        let name = name.ok()?;
         let worktree = repo.find_worktree(name).ok()?;
         let path = worktree.path();
         path.to_str()?;
