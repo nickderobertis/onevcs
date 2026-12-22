@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use onevcs::history::{self, Change, Snapshot};
+use onevcs::history::{self, Change, HeadRef, Snapshot};
 use onevcs::Sha;
 
 /// One scratch directory per journey, with the state root a host with no onevcs
@@ -1645,3 +1645,80 @@ fn commit_facts_refuse_a_commit_whose_author_or_time_they_cannot_read_and_a_sha2
     scratch.assert_home_untouched();
 }
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+
+/// A checkout on `feature/state`, its origin GitHub in its SSH spelling, holding one
+/// committed file.
+fn stated_checkout(scratch: &Scratch) -> (PathBuf, Sha) {
+    let repo = scratch.init("stated");
+    write(&repo, "tracked.txt", "tracked\n");
+    let head = scratch.commit(&repo, "seed");
+    scratch.git(&repo, &["checkout", "--quiet", "-b", "feature/state"]);
+    scratch.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "git@github.com:acme-corp/widget.git",
+        ],
+    );
+    (repo, head)
+}
+
+#[test]
+fn a_checkouts_state_is_read_with_no_state_root_at_all() {
+    let scratch = Scratch::new();
+    std::env::remove_var("ONEVCS_HOME");
+    let (repo, head) = stated_checkout(&scratch);
+
+    let state = history::checkout_state(&repo).expect("the read answers");
+    assert_eq!(
+        state.identity.as_deref(),
+        Some("github.com/acme-corp/widget")
+    );
+    assert_eq!(state.head, head);
+    assert_eq!(state.head_ref, HeadRef::Branch("feature/state".to_owned()));
+    assert!(state.clean);
+
+    // Asked from a subdirectory, it is the same checkout's state.
+    std::fs::create_dir(repo.join("nested")).expect("a subdirectory");
+    assert_eq!(
+        history::checkout_state(&repo.join("nested")).expect("the read answers"),
+        state
+    );
+
+    std::env::set_var("ONEVCS_HOME", "");
+    write(&repo, "untracked.txt", "untracked\n");
+    let state = history::checkout_state(&repo).expect("the read answers");
+    assert!(!state.clean, "an untracked file is uncommitted work");
+}
+
+#[test]
+fn a_checkouts_state_leaves_an_empty_state_root_empty_and_refuses_what_is_no_checkout() {
+    let scratch = Scratch::new();
+    let (repo, head) = stated_checkout(&scratch);
+    scratch.git(&repo, &["remote", "remove", "origin"]);
+    scratch.git(&repo, &["checkout", "--quiet", "--detach"]);
+    write(&repo, "tracked.txt", "modified\n");
+
+    let state = history::checkout_state(&repo).expect("the read answers");
+    assert_eq!(state.identity, None);
+    assert_eq!(state.head, head);
+    assert_eq!(state.head_ref, HeadRef::Detached);
+    assert!(!state.clean);
+
+    let nowhere = scratch.path("no-checkout");
+    std::fs::create_dir(&nowhere).expect("a plain directory");
+    let error = history::checkout_state(&nowhere).expect_err("a plain directory is refused");
+    assert!(
+        error.to_string().contains("is not a git repository"),
+        "{error}"
+    );
+    let unborn = scratch.init("unborn");
+    let error = history::checkout_state(&unborn).expect_err("an unborn HEAD is refused");
+    assert!(
+        error.to_string().contains("has no commit checked out"),
+        "{error}"
+    );
+    scratch.assert_home_untouched();
+}

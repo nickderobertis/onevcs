@@ -30,6 +30,16 @@
 //!     pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;
 //!     pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;
 //!
+//!     pub enum HeadRef { Branch(String), Detached }
+//!     #[non_exhaustive]
+//!     pub struct CheckoutState {
+//!         pub identity: Option<String>,  // the normalized origin; None with no origin
+//!         pub head: Sha,
+//!         pub head_ref: HeadRef,
+//!         pub clean: bool,               // nothing modified, staged or untracked
+//!     }
+//!     pub fn checkout_state(repo: &Path) -> Result<CheckoutState>;
+//!
 //!     pub struct Snapshot { /* private */ }
 //!     impl Snapshot {
 //!         pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot>;
@@ -283,6 +293,93 @@ pub fn is_shallow(repo: &Path) -> Result<bool> {
     }
 }
 
+/// Where a checkout's `HEAD` stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadRef {
+    /// `HEAD` names this branch: its short name, e.g. `main` or `feature/x`.
+    Branch(String),
+    /// `HEAD` names a commit and no branch.
+    Detached,
+}
+
+/// What a checkout stands on, read off the checkout alone: no registry and no state
+/// root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CheckoutState {
+    /// The repository identity its `origin` normalizes to — `github.com/owner/name`
+    /// for a hosted origin in any spelling, the origin's path for a local one — which
+    /// is the key registering this checkout would record it under. `None` where it has
+    /// no `origin`.
+    pub identity: Option<String>,
+    /// The commit `HEAD` resolves to.
+    pub head: Sha,
+    /// The branch `HEAD` names, or that it is detached.
+    pub head_ref: HeadRef,
+    /// Whether the worktree holds nothing uncommitted: no modified, staged, deleted or
+    /// untracked path, by the rule every onevcs verb that refuses a dirty worktree
+    /// applies.
+    pub clean: bool,
+}
+
+/// The state `repo`'s checkout stands in: its identity, head commit, head ref and
+/// whether its worktree is clean.
+///
+/// Each answer is reached the way the rest of onevcs reaches it — the identity by
+/// normalizing the URL git fetches `origin` from, the branch and cleanliness by the
+/// questions every verb asks of a worktree — so this read and those verbs agree. A
+/// checkout whose `HEAD` names no commit yet (an unborn branch) is refused as
+/// `Invalid`, as is an `origin` whose URL is blank, and `repo` not being a git
+/// checkout.
+pub fn checkout_state(repo: &Path) -> Result<CheckoutState> {
+    require_repository(repo)?;
+    let head = resolve(repo, "HEAD")?
+        .ok_or_else(|| invalid(format!("{} has no commit checked out", repo.display())))?;
+    let branch = trimmed(&checked(repo, &git::CURRENT_BRANCH)?);
+    let head_ref = if branch == git::DETACHED {
+        HeadRef::Detached
+    } else {
+        HeadRef::Branch(branch)
+    };
+    let mut env = read_env();
+    env.extend(git::status_env());
+    let status = git::plain(&git::DIRTY_STATUS, repo, &env, None)?;
+    if status.status != 0 {
+        return Err(failed(repo, &git::DIRTY_STATUS, &status));
+    }
+    let clean = !git::lists_changes(&String::from_utf8_lossy(&status.stdout));
+    let identity = match configured_origin(repo)? {
+        None => None,
+        Some(_) => {
+            let fetched = trimmed(&checked(repo, &git::remote_url_question(ORIGIN))?);
+            Some(crate::store::normalize(&git::usable_remote(ORIGIN, fetched)?).key)
+        }
+    };
+    Ok(CheckoutState {
+        identity,
+        head: Sha(head),
+        head_ref,
+        clean,
+    })
+}
+
+/// The remote a checkout's identity is read from.
+const ORIGIN: &str = "origin";
+
+/// `remote.origin.url` as `repo`'s configuration spells it, or `None` where it sets
+/// none: a repository with no origin.
+fn configured_origin(repo: &Path) -> Result<Option<String>> {
+    let args = ["config", "--get", "remote.origin.url"];
+    let output = run(repo, &args)?;
+    match output.status {
+        0 => Ok(Some(trimmed(&output))),
+        // git's answer for a key that is not set: a repository with no origin.
+        1 => Ok(None),
+        // Anything else is a configuration git could not read, which is the read's refusal.
+        _ => Err(failed(repo, &args, &output)),
+    }
+}
+
 /// The empty tree's id in `repo`'s object format, computed rather than spelled, so a
 /// SHA-256 repository is answered as well as a SHA-1 one. Nothing is written.
 fn empty_tree(repo: &Path) -> Result<String> {
@@ -396,21 +493,12 @@ pub fn commit_facts(
 /// `https://github.com/OWNER/NAME/commit/`, where `repo`'s origin is a GitHub
 /// repository; `None` for any other origin, and for none.
 fn commit_page(repo: &Path) -> Result<Option<String>> {
-    let args = ["config", "--get", "remote.origin.url"];
-    let output = run(repo, &args)?;
-    match output.status {
-        0 => {}
-        // git's answer for a key that is not set: a repository with no origin.
-        1 => return Ok(None),
-        // Anything else is a configuration git could not read, which is the read's refusal.
-        _ => return Err(failed(repo, &args, &output)),
-    }
     // `slug` answers only for a `github.com/OWNER/NAME` identity, so a GitLab origin, a
     // local path and anything else onevcs has no host for link nowhere.
-    Ok(
-        crate::gh::slug(&crate::store::normalize(&trimmed(&output)).key)
-            .map(|slug| format!("https://{}/{slug}/commit/", crate::gh::HOST)),
-    )
+    Ok(configured_origin(repo)?.and_then(|origin| {
+        crate::gh::slug(&crate::store::normalize(&origin).key)
+            .map(|slug| format!("https://{}/{slug}/commit/", crate::gh::HOST))
+    }))
 }
 
 /// Read the commits `from..to` lists, newest first, each object handed to `read`.
@@ -994,5 +1082,223 @@ fn writable(path: &Path) {
             permissions.set_readonly(false);
             let _ = std::fs::set_permissions(path, permissions);
         }
+    }
+}
+
+/// [`checkout_state`] over real checkouts, each answer held to what the rest of onevcs
+/// answers for the same checkout: the identity registering it records, and the branch
+/// and cleanliness every verb that inspects a worktree reads.
+#[cfg(test)]
+mod checkout_state_agrees {
+    use super::*;
+    use std::process::Command;
+
+    fn git(repo: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .current_dir(repo)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .output()
+            .expect("git starts");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// A checkout with one committed file on `main`, and a state root of its own for
+    /// the comparisons — which read through onevcs's registered-repository machinery —
+    /// to keep what they record.
+    fn checkout() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        // Each test runs in its own process under nextest, so this is the test's alone.
+        std::env::set_var("ONEVCS_HOME", dir.path().join("onevcs-home"));
+        let repo = dir.path().join("checkout");
+        std::fs::create_dir(&repo).expect("a checkout directory");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("tracked.txt"), "tracked\n").expect("a file");
+        git(&repo, &["add", "tracked.txt"]);
+        git(&repo, &["commit", "-q", "-m", "seed"]);
+        (dir, repo)
+    }
+
+    /// The identity registering `repo` records, the way `onevcs register` does it.
+    fn registered_identity(repo: &Path) -> String {
+        crate::store::register(repo, None)
+            .expect("the checkout registers")
+            .key
+    }
+
+    fn assert_cleanliness_agrees(repo: &Path, clean: bool) {
+        let state = checkout_state(repo).expect("the read answers");
+        assert_eq!(state.clean, clean, "{}", repo.display());
+        assert_eq!(
+            state.clean,
+            !git::is_dirty(repo).expect("onevcs's own cleanliness answers"),
+            "the read and onevcs's own cleanliness disagree"
+        );
+    }
+
+    #[test]
+    fn every_origin_spelling_names_the_identity_registering_it_records() {
+        let (dir, repo) = checkout();
+        let local = dir.path().join("origin.git");
+        std::fs::create_dir(&local).expect("a local origin");
+        git(&local, &["init", "-q", "--bare"]);
+        let local_key = std::fs::canonicalize(&local)
+            .expect("the origin exists")
+            .to_string_lossy()
+            .trim_end_matches(".git")
+            .to_owned();
+        let file_url = format!("file://{}", local.display());
+        let local_path = local.display().to_string();
+        let hosted = "github.com/acme-corp/widget";
+        let spellings: Vec<(&str, &str)> = vec![
+            ("https://github.com/acme-corp/widget.git", hosted),
+            ("https://github.com/acme-corp/widget", hosted),
+            ("https://github.com/acme-corp/widget/", hosted),
+            ("http://github.com/acme-corp/widget", hosted),
+            ("https://token@github.com/acme-corp/widget.git", hosted),
+            ("ssh://git@github.com/acme-corp/widget.git", hosted),
+            ("ssh://git@github.com:22/acme-corp/widget.git", hosted),
+            ("git@github.com:acme-corp/widget.git", hosted),
+            ("git@github.com:acme-corp/widget", hosted),
+            ("github.com/acme-corp/widget", hosted),
+            (
+                "https://gitlab.com/group/project.git",
+                "gitlab.com/group/project",
+            ),
+            (&local_path, &local_key),
+            (&file_url, &local_key),
+        ];
+        git(&repo, &["remote", "add", "origin", "placeholder"]);
+        for (url, identity) in spellings {
+            git(&repo, &["remote", "set-url", "origin", url]);
+            let state = checkout_state(&repo).expect("the read answers");
+            assert_eq!(state.identity.as_deref(), Some(identity), "origin {url}");
+            assert_eq!(
+                state.identity,
+                Some(registered_identity(&repo)),
+                "origin {url}: the read and registration disagree"
+            );
+        }
+
+        // A URL git rewrites is the URL it fetches from, which is what registration
+        // normalizes too.
+        git(
+            &repo,
+            &["remote", "set-url", "origin", "gh:acme-corp/widget"],
+        );
+        git(
+            &repo,
+            &["config", "url.https://github.com/.insteadOf", "gh:"],
+        );
+        let state = checkout_state(&repo).expect("the read answers");
+        assert_eq!(state.identity.as_deref(), Some(hosted));
+        assert_eq!(state.identity, Some(registered_identity(&repo)));
+    }
+
+    #[test]
+    fn no_origin_is_no_identity_and_a_blank_one_is_refused() {
+        let (_dir, repo) = checkout();
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "https://github.com/acme-corp/up",
+            ],
+        );
+        let state = checkout_state(&repo).expect("the read answers");
+        assert_eq!(state.identity, None);
+        assert!(!git::has_remote(&repo, "origin"));
+        assert!(
+            crate::store::register(&repo, None).is_err(),
+            "registration has no identity to record either"
+        );
+
+        git(&repo, &["config", "remote.origin.url", " "]);
+        let refused = checkout_state(&repo).expect_err("a blank origin is no identity");
+        assert!(refused.to_string().contains("unusable URL"), "{refused}");
+    }
+
+    #[test]
+    fn a_branch_is_named_and_a_detached_head_is_detached() {
+        let (_dir, repo) = checkout();
+        git(&repo, &["checkout", "-q", "-b", "feature/x"]);
+        let head = git(&repo, &["rev-parse", "HEAD"]);
+        let state = checkout_state(&repo).expect("the read answers");
+        assert_eq!(state.head, Sha(head.clone()));
+        assert_eq!(state.head_ref, HeadRef::Branch("feature/x".to_owned()));
+        assert_eq!(git::current_branch(&repo).expect("the branch"), "feature/x");
+
+        git(&repo, &["checkout", "-q", "--detach"]);
+        let state = checkout_state(&repo).expect("the read answers");
+        assert_eq!(state.head, Sha(head));
+        assert_eq!(state.head_ref, HeadRef::Detached);
+        assert_eq!(
+            git::current_branch(&repo).expect("the branch"),
+            git::DETACHED
+        );
+    }
+
+    #[test]
+    fn a_clean_worktree_is_clean_and_each_kind_of_change_makes_it_dirty() {
+        let (_dir, repo) = checkout();
+        // Ignored files are not uncommitted work, by either rule.
+        std::fs::write(repo.join(".git/info/exclude"), "ignored.txt\n").expect("an exclude");
+        std::fs::write(repo.join("ignored.txt"), "ignored\n").expect("an ignored file");
+        assert_cleanliness_agrees(&repo, true);
+
+        std::fs::write(repo.join("tracked.txt"), "modified\n").expect("a modification");
+        assert_cleanliness_agrees(&repo, false);
+        git(&repo, &["checkout", "-q", "--", "tracked.txt"]);
+        assert_cleanliness_agrees(&repo, true);
+
+        std::fs::write(repo.join("staged.txt"), "staged\n").expect("a new file");
+        git(&repo, &["add", "staged.txt"]);
+        assert_cleanliness_agrees(&repo, false);
+        git(&repo, &["rm", "-q", "--cached", "staged.txt"]);
+        // Unstaged again, it is untracked, which is dirty too.
+        assert_cleanliness_agrees(&repo, false);
+        std::fs::remove_file(repo.join("staged.txt")).expect("its removal");
+        assert_cleanliness_agrees(&repo, true);
+
+        std::fs::write(repo.join("untracked.txt"), "untracked\n").expect("an untracked file");
+        assert_cleanliness_agrees(&repo, false);
+        std::fs::remove_file(repo.join("untracked.txt")).expect("its removal");
+
+        std::fs::remove_file(repo.join("tracked.txt")).expect("a deletion");
+        assert_cleanliness_agrees(&repo, false);
+    }
+
+    #[test]
+    fn an_unborn_head_and_a_directory_that_is_no_checkout_are_refused() {
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let refused = checkout_state(dir.path()).expect_err("not a checkout");
+        assert!(
+            refused.to_string().contains("is not a git repository"),
+            "{refused}"
+        );
+
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        let refused = checkout_state(dir.path()).expect_err("nothing is checked out");
+        assert!(
+            refused.to_string().contains("has no commit checked out"),
+            "{refused}"
+        );
     }
 }

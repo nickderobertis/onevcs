@@ -8975,6 +8975,43 @@ be done, and never fails the job. What a job's tools send without `gh`, `onevcs`
 
 Event kinds added: none.
 
+## Amendment: a checkout's state, read through onevcs with no registry
+
+A consumer that reaches git only through `onevcs` — `onebudgetspec`'s history provider is
+the first — has to say which repository a checkout is, what it has checked out and whether
+it holds uncommitted work, and the history reads above answer none of the three. They are
+answered beside them, as one read of a checkout by its path. Additive: no existing type or
+answer changes.
+
+```rust
+// onevcs::history — a checkout's state, from the checkout alone.
+pub enum HeadRef { Branch(String), Detached }
+#[non_exhaustive]
+pub struct CheckoutState {
+    pub identity: Option<String>,  // the normalized origin; None with no origin
+    pub head: Sha,
+    pub head_ref: HeadRef,
+    pub clean: bool,               // nothing modified, staged or untracked
+}
+pub fn checkout_state(repo: &Path) -> Result<CheckoutState>;
+```
+
+- **Every answer is the one the rest of `onevcs` gives for the same checkout.** `identity`
+  is the URL git fetches `origin` from (`url.<base>.insteadOf` applied) normalized as
+  registration normalizes it — `github.com/owner/name` for any HTTPS, SSH or scp spelling,
+  the canonical path for a local one — so it is the key `onevcs register` would record;
+  `None` where no `origin` is configured, and a blank one is refused. `head_ref` is the
+  branch's short name, or `Detached`. `clean` is false for any modified, staged, deleted or
+  untracked path and true otherwise, ignored paths aside: the rule every verb that refuses
+  a dirty worktree applies, asked without refreshing the index.
+- **Nothing in it reads the registry or anything else under `ONEVCS_HOME`**, as for the
+  history reads above, so it answers on a host with no onevcs state and leaves a state root
+  exactly as it found it.
+- **What is not a checkout is refused as `Invalid`**: a path outside any git repository,
+  and a checkout whose `HEAD` names no commit yet.
+
+Event kinds added: none.
+
 ---
 
 ### Shared event envelope (the shape is `onemessagebus`'s; the words in it are this crate's)
