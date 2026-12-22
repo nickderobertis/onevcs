@@ -297,6 +297,7 @@ pub fn is_shallow(repo: &Path) -> Result<bool> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeadRef {
     /// `HEAD` names this branch: its short name, e.g. `main` or `feature/x`.
+    // llmlint: ignore[invalid_states_unrepresentable] git's own answer for the branch it has checked out, never a caller's input, and a branch is a `String` on every other public type of this crate (`Session::branch`, `SessionRecord::branch`).
     Branch(String),
     /// `HEAD` names a commit and no branch.
     Detached,
@@ -311,6 +312,7 @@ pub struct CheckoutState {
     /// for a hosted origin in any spelling, the origin's path for a local one — which
     /// is the key registering this checkout would record it under. `None` where it has
     /// no `origin`.
+    // llmlint: ignore[invalid_states_unrepresentable] made here by `store::normalize` and never taken from a caller, and an identity is a `String` on every other public type of this crate (`Registration::identity`, `SessionRecord::identity`).
     pub identity: Option<String>,
     /// The commit `HEAD` resolves to.
     pub head: Sha,
