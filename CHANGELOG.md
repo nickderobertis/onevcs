@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.1](https://github.com/nickderobertis/onevcs/compare/v0.77.0...v0.77.1) - 2026-12-22
+
+### Added
+
+- *(history)* read a checkout's origin, head, branch and cleanliness without the registry ([#829](https://github.com/nickderobertis/onevcs/pull/829))
+
 ## [0.77.0](https://github.com/nickderobertis/onevcs/compare/v0.76.2...v0.77.0) - 2026-12-21
 
 ### Added
