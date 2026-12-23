@@ -896,6 +896,19 @@ fn the_latency_program_refuses_what_it_cannot_use() {
             "is not a label value",
         ),
         (
+            vec![
+                "--launcher",
+                "x",
+                "--calls",
+                "1",
+                "--mode",
+                "warm",
+                "--retain-kib",
+                "0",
+            ],
+            "is not a count from 1 to",
+        ),
+        (
             vec!["--calls", "1", "--mode", "warm"],
             "--launcher is required",
         ),
@@ -969,12 +982,41 @@ fn the_latency_program_refuses_what_it_cannot_use() {
     }
 }
 
-/// A long-lived caller repeats this read for hours, so one process making it two
-/// hundred times holds its threads and its memory where the first reads left them:
-/// every repository a read opens is closed inside that read, and no work is left
-/// behind for a later one.
-#[test]
-fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
+/// Reads made before any window is measured. Resident memory climbs steeply through
+/// them while the allocator fills its per-thread arenas, which is not retention.
+const WARM_UP_READS: usize = 200;
+/// Reads in each of the equal windows after the warm-up.
+const WINDOW_READS: usize = 50;
+const WINDOWS: usize = 5;
+/// What a read must add in every window to count as retaining. Not zero, because the
+/// arenas still creep after the warm-up: over ten healthy processes of 1,000 to 1,800
+/// reads, the slowest of any four consecutive steps was at most 7 KiB a read, and with
+/// a single arena resident memory was flat.
+const RETAINED_KIB_PER_READ: u64 = 32;
+
+/// The median resident memory of each window after the warm-up.
+fn resident_windows(resident_kib: &[u64]) -> Vec<u64> {
+    resident_kib[WARM_UP_READS..]
+        .chunks_exact(WINDOW_READS)
+        .map(|window| {
+            let mut window = window.to_vec();
+            window.sort_unstable();
+            window[WINDOW_READS / 2]
+        })
+        .collect()
+}
+
+/// Whether memory kept rising: every window above the one before it by what a
+/// retaining read adds. Settling, however large its steps, has a window that does not.
+fn keeps_rising(windows: &[u64]) -> bool {
+    // llmlint: ignore[tests_hold_no_nonfunctional_thresholds] The repeated-read check detects a leak (resident memory that keeps rising across equal windows after warm-up), a behaviour of the recovery read rather than a cost budget.
+    let step = RETAINED_KIB_PER_READ * WINDOW_READS as u64;
+    windows.windows(2).all(|pair| pair[1] >= pair[0] + step)
+}
+
+/// Repeats the warm read in one process given `extra` arguments, and answers what the
+/// repeated reads left behind, or nothing where they left nothing.
+fn left_by_repeated_reads(extra: &[&str]) -> Option<String> {
     let _exclusive = exclusive();
     let scratch = std::env::var_os("ONEPIPELINE_NODE_SCRATCH_DIR")
         .map(std::path::PathBuf::from)
@@ -990,20 +1032,16 @@ fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
         "the in-process timing program {} is missing: `just recoverable-journeys` builds it",
         program.display()
     );
+    let reads = WARM_UP_READS + WINDOWS * WINDOW_READS;
     let output = std::process::Command::new(&program)
         .env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())
         .env("HOME", &fixture.root)
         .env("ONEVCS_HOME", &fixture.home)
         .current_dir(&fixture.root)
-        .args([
-            "--launcher",
-            &fixture.launcher,
-            "--calls",
-            "200",
-            "--mode",
-            "warm",
-        ])
+        .args(["--launcher", &fixture.launcher, "--mode", "warm"])
+        .args(["--calls", &reads.to_string()])
+        .args(extra)
         .output()
         .expect("the timing program runs");
     assert!(
@@ -1023,7 +1061,7 @@ fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
         1,
         "every repeated read answers the same rows"
     );
-    let held: Vec<(u64, u64)> = report["resources"]
+    let (resident, threads): (Vec<u64>, Vec<u64>) = report["resources"]
         .as_array()
         .expect("resources")
         .iter()
@@ -1033,34 +1071,66 @@ fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
                 after["threads"].as_u64().expect("thread count"),
             )
         })
-        .collect();
-    assert_eq!(held.len(), 200, "every read reported what it left");
-    let threads: std::collections::BTreeSet<u64> =
-        held.iter().map(|(_, threads)| *threads).collect();
+        .unzip();
+    assert_eq!(resident.len(), reads, "every read reported what it left");
+    let threads: std::collections::BTreeSet<u64> = threads.into_iter().collect();
     assert_eq!(
         threads.len(),
         1,
         "no read leaves a thread behind: {threads:?}"
     );
-    // The first reads settle the allocator; after them, a read that kept anything it
-    // opened would grow the process by what it kept, two hundred times over.
-    let settled = held[..50]
-        .iter()
-        .map(|(rss, _)| *rss)
-        .max()
-        .expect("early reads");
-    let last = held[150..]
-        .iter()
-        .map(|(rss, _)| *rss)
-        .max()
-        .expect("late reads");
-    eprintln!(
-        "200 reads in one process: resident {settled} KiB after the first 50, at most {last} KiB over the last 50; threads {threads:?}"
+    let windows = resident_windows(&resident);
+    assert_eq!(windows.len(), WINDOWS, "every window was read");
+    let figures = format!(
+        "{reads} reads in one process: median resident KiB per {WINDOW_READS} reads after {WARM_UP_READS} warm-up reads {windows:?}; threads {threads:?}"
     );
-    assert!(
-        last <= settled + 8 * 1024,
-        "resident memory grew with the number of reads: {settled} KiB after 50, {last} KiB by 200"
-    );
+    eprintln!("{figures}");
     drop(fixture);
     root.close().expect("required fixture cleanup");
+    keeps_rising(&windows).then_some(figures)
+}
+
+/// A long-lived caller repeats this read for hours, so one process making it hundreds
+/// of times holds its threads and, once warm, its memory: every repository a read opens
+/// is closed inside that read, and no work is left behind for a later one.
+#[test]
+fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
+    let left = left_by_repeated_reads(&[]);
+    assert!(
+        left.is_none(),
+        "resident memory rose in every window: {left:?}"
+    );
+}
+
+/// The check above, over a process that does retain memory on every read.
+#[test]
+fn a_process_retaining_memory_on_every_read_is_caught() {
+    let retained = (2 * RETAINED_KIB_PER_READ).to_string();
+    let left = left_by_repeated_reads(&["--retain-kib", &retained]);
+    assert!(
+        left.is_some(),
+        "{retained} KiB retained on every read was not caught"
+    );
+}
+
+#[test]
+fn memory_that_settles_is_not_retention_and_memory_that_keeps_rising_is() {
+    let reads = WARM_UP_READS + WINDOWS * WINDOW_READS;
+    // The rise that failed a healthy process when the baseline was its first reads,
+    // then one more arena filling long after the warm-up.
+    let settling: Vec<u64> = (0..reads)
+        .map(|read| match read {
+            0..WARM_UP_READS => 60_088 + 44 * read as u64,
+            _ if read < WARM_UP_READS + 2 * WINDOW_READS => 68_872,
+            _ => 68_872 + 3 * 1024,
+        })
+        .collect();
+    assert!(!keeps_rising(&resident_windows(&settling)));
+
+    let retaining: Vec<u64> = settling
+        .iter()
+        .enumerate()
+        .map(|(read, resident)| resident + RETAINED_KIB_PER_READ * read as u64)
+        .collect();
+    assert!(keeps_rising(&resident_windows(&retaining)));
 }
