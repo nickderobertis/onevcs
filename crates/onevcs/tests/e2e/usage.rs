@@ -364,13 +364,22 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     let shim = desk
         .shims()
         .join(if cfg!(windows) { "gh.cmd" } else { "gh" });
-    let calls = desk.gh.calls().len();
-    for override_ in [
+    let mut overrides = vec![
         relative,
         desk.path("nothing-here"),
         desk.path("stale"),
         shim,
-    ] {
+    ];
+    // A drive is no root outside Windows: `C:/gh` is the real gh below where the shim runs.
+    #[cfg(unix)]
+    {
+        std::fs::create_dir(desk.path("C:")).expect("a directory named like a drive");
+        std::os::unix::fs::symlink(desk.gh.program(), desk.path("C:").join("gh"))
+            .expect("the real gh under it");
+        overrides.push(PathBuf::from("C:/gh"));
+    }
+    let calls = desk.gh.calls().len();
+    for override_ in overrides {
         let refused = through_naming(&path(&[desk.shims(), desk.gh.bin()]), Some(&override_));
         assert_eq!(
             refused.status.code(),

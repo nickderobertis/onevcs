@@ -46,6 +46,7 @@ impl Script {
                 POSIX
                     .replace("@MARK@", MARK)
                     .replace("@LONGEST@", &(LONGEST + 1).to_string())
+                    .replace("@ABSOLUTE@", ABSOLUTE)
                     .replace("@ONEVCS@", &path)
             }
             Self::Batch => BATCH
@@ -55,6 +56,15 @@ impl Script {
         }
     }
 }
+
+/// The `case` patterns an absolute path matches in [`POSIX`]. A drive is one only where the
+/// script runs under Git for Windows: on any other host `C:/tools/gh` names a directory `C:`
+/// below wherever the shim was started, which is a relative path like any other.
+const ABSOLUTE: &str = if cfg!(windows) {
+    r"/* | [A-Za-z]:[\\/]*"
+} else {
+    "/*"
+};
 
 /// The shim for a POSIX shell. While the `onevcs` that installed it is there it records through
 /// it; once that is gone it runs the first `gh` on `PATH` that is neither in its own directory
@@ -82,7 +92,7 @@ ours() {
 }
 if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
     case $ONEVCS_USAGE_REAL_GH in
-    /* | [A-Za-z]:[\\/]*)
+    @ABSOLUTE@)
         if [ -f "$ONEVCS_USAGE_REAL_GH" ] && [ -x "$ONEVCS_USAGE_REAL_GH" ] && ! ours "$ONEVCS_USAGE_REAL_GH"; then
             exec "$ONEVCS_USAGE_REAL_GH" "$@"
         fi
