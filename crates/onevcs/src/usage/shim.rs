@@ -43,7 +43,10 @@ impl Script {
                 } else {
                     path
                 };
-                POSIX.replace("@MARK@", MARK).replace("@ONEVCS@", &path)
+                POSIX
+                    .replace("@MARK@", MARK)
+                    .replace("@LONGEST@", &(LONGEST + 1).to_string())
+                    .replace("@ONEVCS@", &path)
             }
             Self::Batch => BATCH
                 .replace("@MARK@", MARK)
@@ -59,13 +62,24 @@ impl Script {
 /// `ONEVCS_USAGE_REAL_GH` names that `gh` here as it does to `onevcs gh`. Only the shell's own
 /// builtins are used past that point, because a `PATH` holding nothing but this directory has
 /// no `grep` to run, and a mark check that could not run would hand this script itself back.
+/// `ours` is [`is_shim`] in those builtins: the mark on any line of a file of at most
+/// [`LONGEST`] bytes, read no further than that, so the real `gh` costs one long line at most.
 const POSIX: &str = r##"#!/bin/sh
 # @MARK@
 onevcs='@ONEVCS@'
 if [ -f "$onevcs" ] && [ -x "$onevcs" ]; then
     exec "$onevcs" gh "$@"
 fi
-ours() { { IFS= read -r first && IFS= read -r second; } <"$1" 2>/dev/null && [ "$second" = "# @MARK@" ]; }
+ours() {
+    [ -r "$1" ] || return 1
+    size=0 found=
+    while IFS= read -r line || [ -n "$line" ]; do
+        size=$((size + ${#line} + 1))
+        [ "$size" -le @LONGEST@ ] || return 1
+        case $line in *"@MARK@"*) found=1 ;; esac
+    done <"$1" 2>/dev/null
+    [ -n "$found" ]
+}
 if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
     case $ONEVCS_USAGE_REAL_GH in
     /* | [A-Za-z]:[\\/]*)

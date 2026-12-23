@@ -222,6 +222,27 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
+        // A gh that carries the mark below a line of its own is a shim all the same, as
+        // `onevcs usage shim remove` reads one, and is passed over rather than run.
+        let mark = std::fs::read_to_string(desk.shims().join("gh"))
+            .expect("the shim")
+            .lines()
+            .find(|line| line.contains("onevcs usage shim"))
+            .expect("its mark")
+            .to_owned();
+        let relabelled = desk.path("relabelled");
+        std::fs::create_dir(&relabelled).expect("a directory");
+        std::fs::write(
+            relabelled.join("gh"),
+            format!("#!/bin/sh\n# a line somebody added first\n{mark}\necho ran >&2\nexit 9\n"),
+        )
+        .expect("a marked gh");
+        std::fs::set_permissions(
+            relabelled.join("gh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("executable");
+        before_the_real_gh.push(relabelled);
         let not_runnable = desk.path("not-runnable");
         std::fs::create_dir(&not_runnable).expect("a directory");
         std::fs::write(not_runnable.join("gh"), "#!/bin/sh\nexit 9\n").expect("a gh");
