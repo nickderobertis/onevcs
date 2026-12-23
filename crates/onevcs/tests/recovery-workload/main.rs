@@ -1008,8 +1008,8 @@ fn resident_windows(resident_kib: &[u64]) -> Vec<u64> {
 
 /// Whether memory kept rising: every window above the one before it by what a
 /// retaining read adds. Settling, however large its steps, has a window that does not.
+/// This detects a leak, a behaviour of the recovery read, and is no budget on its cost.
 fn keeps_rising(windows: &[u64]) -> bool {
-    // llmlint: ignore[tests_hold_no_nonfunctional_thresholds] The repeated-read check detects a leak (resident memory that keeps rising across equal windows after warm-up), a behaviour of the recovery read rather than a cost budget.
     let step = RETAINED_KIB_PER_READ * WINDOW_READS as u64;
     windows.windows(2).all(|pair| pair[1] >= pair[0] + step)
 }
