@@ -4297,6 +4297,14 @@ jobs:
             "is conditioned on outputs of \"changes\"",
         ),
         (
+            "a condition on outputs of a job calling a reusable workflow",
+            workflow(
+                "name: ci\non: [pull_request]\njobs:\n  changes:\n    uses: ./.github/workflows/filter.yml\n    with: {state: changes}\n  test:\n    needs: changes\n    if: needs.changes.outputs.src == 'true'\n    runs-on: ubuntu-latest\n    steps: [{run: make test}]\n",
+            ),
+            as_it_is,
+            "\"changes\" calls a reusable workflow whose outputs this does not read",
+        ),
+        (
             "a job that is not a mapping",
             workflow("name: ci\non: [pull_request]\njobs: {test: ~}\n"),
             as_it_is,

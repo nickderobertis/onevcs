@@ -2959,13 +2959,13 @@ fn onto_the_resolved_base(
         })?;
     stream.emit(
         EventKind::ChangeRetargeted,
-        object(json!({
-            "change_url": change.url.to_string(),
-            "from": change.base,
-            "to": base,
-            "outcome": "retargeted",
-            "body_written": context.body.is_some(),
-        })),
+        object(crate::standings::retargeted_payload(
+            &change.url,
+            &change.base,
+            base,
+            crate::standings::RetargetOutcome::Retargeted,
+            context.body.is_some(),
+        )),
     );
     Ok(ChangeRequest {
         base: base.to_owned(),

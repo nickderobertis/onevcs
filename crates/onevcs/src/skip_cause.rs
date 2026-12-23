@@ -129,6 +129,16 @@ fn workflow_skip(check: &str, path: &str, text: &str) -> Result<Skip, String> {
     {
         for job in &chain {
             let definition = &jobs[job.as_str()];
+            // A job that calls a reusable workflow sets its outputs in a file this does
+            // not read, from inputs it may hand that file — the draft state among them.
+            if definition.get("uses").is_some() {
+                return Ok(Skip::NotRun {
+                    because: format!(
+                        "job {key:?} is conditioned on outputs, and {job:?} calls a reusable \
+                         workflow whose outputs this does not read"
+                    ),
+                });
+            }
             let read = ["outputs", "steps"]
                 .iter()
                 .filter_map(|field| definition.get(*field))
