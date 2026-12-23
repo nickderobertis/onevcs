@@ -2243,6 +2243,46 @@ fn actions_run<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'li
     segments.get(4).copied()
 }
 
+/// One workflow run's record as a skip's classification reads it: the workflow file it
+/// ran from, and whether it completed successfully — what the host said of it where not.
+#[derive(Clone)]
+enum RunRead {
+    Succeeded { path: String },
+    Unsuccessful { path: String, reported: String },
+}
+
+impl RunRead {
+    /// `record` as a run on commit `sha`, or `None` where it ran against another commit
+    /// or names no workflow file.
+    fn of(record: &serde_json::Value, sha: &str) -> Result<Option<Self>> {
+        let on_the_head = reported_sha(record, "head_sha")?.is_some_and(|at| at.0 == sha);
+        let Some(path) = record
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .filter(|path| on_the_head && !path.is_empty())
+        else {
+            return Ok(None);
+        };
+        let path = path.to_owned();
+        let conclusion = record.get("conclusion").and_then(serde_json::Value::as_str);
+        Ok(Some(match (is_completed(record), conclusion) {
+            (true, Some("success")) => RunRead::Succeeded { path },
+            (completed, conclusion) => RunRead::Unsuccessful {
+                path,
+                reported: format!(
+                    "{}, {}",
+                    if completed {
+                        "completed"
+                    } else {
+                        "not completed"
+                    },
+                    conclusion.unwrap_or("with no conclusion")
+                ),
+            },
+        }))
+    }
+}
+
 /// One workflow job, as the Actions API reports it.
 struct Job {
     /// The job's name, which is the name GitHub posts its check run under.
@@ -3091,7 +3131,7 @@ impl RemoteHost for GitHub {
         checks: &[Check],
     ) -> Result<Vec<Option<SkippedCheckSource>>> {
         let sha = commit(&cr.head_sha)?;
-        let mut runs: BTreeMap<String, Option<(String, bool, Option<String>)>> = BTreeMap::new();
+        let mut runs: BTreeMap<String, Option<RunRead>> = BTreeMap::new();
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         let mut answers = Vec::new();
         for check in checks {
@@ -3105,51 +3145,28 @@ impl RemoteHost for GitHub {
             };
             if !runs.contains_key(run) {
                 let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
-                let on_the_head = reported_sha(&record, "head_sha")?.is_some_and(|at| at.0 == sha);
-                let path = record
-                    .get("path")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|path| !path.is_empty());
-                let read = match (on_the_head, path) {
-                    (true, Some(path)) => Some((
-                        path.to_owned(),
-                        is_completed(&record),
-                        record
-                            .get("conclusion")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_owned),
-                    )),
-                    _ => None,
-                };
-                runs.insert(run.to_owned(), read);
+                runs.insert(run.to_owned(), RunRead::of(&record, sha)?);
             }
-            let Some((path, completed, conclusion)) = runs.get(run).cloned().flatten() else {
-                answers.push(None);
-                continue;
+            let answer = match runs.get(run).cloned().flatten() {
+                None => None,
+                Some(RunRead::Unsuccessful { path, reported }) => {
+                    Some(SkippedCheckSource::Unsuccessful {
+                        workflow_path: path,
+                        reported,
+                    })
+                }
+                Some(RunRead::Succeeded { path }) => {
+                    if !files.contains_key(&path) {
+                        files.insert(path.clone(), self.workflow_file(&path, sha)?);
+                    }
+                    let workflow = files.get(&path).cloned().unwrap_or_default();
+                    Some(SkippedCheckSource::Succeeded {
+                        workflow_path: path,
+                        workflow,
+                    })
+                }
             };
-            if !(completed && conclusion.as_deref() == Some("success")) {
-                let status = if completed {
-                    "completed"
-                } else {
-                    "not completed"
-                };
-                answers.push(Some(SkippedCheckSource::Unsuccessful {
-                    workflow_path: path,
-                    reported: format!(
-                        "{status}, {}",
-                        conclusion.as_deref().unwrap_or("with no conclusion")
-                    ),
-                }));
-                continue;
-            }
-            if !files.contains_key(&path) {
-                files.insert(path.clone(), self.workflow_file(&path, sha)?);
-            }
-            let workflow = files.get(&path).cloned().unwrap_or_default();
-            answers.push(Some(SkippedCheckSource::Succeeded {
-                workflow_path: path,
-                workflow,
-            }));
+            answers.push(answer);
         }
         Ok(answers)
     }
