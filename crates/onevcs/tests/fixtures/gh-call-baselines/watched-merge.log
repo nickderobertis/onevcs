@@ -1,6 +1,6 @@
 api repos/acme-corp/direct --include 
 api user --include 
-api repos/acme-corp/direct/pulls?head=acme-corp%3Afeature%2Fdirect&base=main&state=open&per_page=100 --include 
+api repos/acme-corp/direct/pulls?head=acme-corp%3Afeature%2Fdirect&state=open&per_page=100 --include 
 pr create --repo acme-corp/direct --head feature/direct --base main --title feat: land it directly --body  --draft 
 api repos/acme-corp/direct/pulls/1 --include 
 api repos/acme-corp/direct/rules/branches/main 

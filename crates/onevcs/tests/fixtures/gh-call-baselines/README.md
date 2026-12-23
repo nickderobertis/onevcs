@@ -81,3 +81,10 @@ its last read is refused rather than merged. It is the same one request with one
 argument, asked as often as before; the head is a commit hash, which the comparison
 writes as `{sha}`, so the recorded value is a placeholder. Edited deliberately with that
 change, and nothing else moved.
+
+The publication's listing of its change request — the third line of each log — now names
+no base: `gh api repos/…/pulls?head=<owner>:<branch>&state=open` (onevcs#790), because one
+head has one open change request whatever its base, and a lookup that also matched the base
+opened a second one once a draft's parent moved. It is the same one REST request, asked as
+often as before, with one query parameter fewer. `late-merge-status.log`'s later listing is
+`status`'s and keeps its base. Edited deliberately with that change, and nothing else moved.

@@ -1,6 +1,6 @@
 api repos/acme-corp/hosted --include 
 api user --include 
-api repos/acme-corp/hosted/pulls?head=acme-corp%3Afeature%2Fclosed-in-history&base=main&state=open&per_page=100 --include 
+api repos/acme-corp/hosted/pulls?head=acme-corp%3Afeature%2Fclosed-in-history&state=open&per_page=100 --include 
 pr create --repo acme-corp/hosted --head feature/closed-in-history --base main --title feat: close two issues --body  --draft 
 api repos/acme-corp/hosted/pulls/1 --include 
 api repos/acme-corp/hosted/rules/branches/main 
