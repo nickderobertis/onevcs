@@ -1133,12 +1133,24 @@ fn a_staged_gitlink_declared_with_no_url_or_an_empty_one_is_refused_by_name() {
     nested_repository(world, &worktree, "vendor/nourl");
     nested_repository(world, &worktree, "vendor/emptyurl");
     nested_repository(world, &worktree, "vendor/declared");
+    nested_repository(world, &worktree, "vendor/blankurl");
+    nested_repository(world, &worktree, "vendor/emptiedurl");
+    nested_repository(world, &worktree, "vendor/redeclared");
+    // As git reads a repeated key, the last value is the one that counts: a URL a later
+    // line empties declares nothing, and one a later line supplies declares the path.
     declare(
         &worktree,
         "[submodule \"nourl\"]\n\tpath = vendor/nourl\n\
          [submodule \"emptyurl\"]\n\tpath = vendor/emptyurl\n\turl =\n\
          [submodule \"declared\"]\n\tpath = vendor/declared\n\
-         \turl = https://example.invalid/declared.git\n",
+         \turl = https://example.invalid/declared.git\n\
+         [submodule \"blankurl\"]\n\tpath = vendor/blankurl\n\turl = \"   \"\n\
+         [submodule \"emptiedurl\"]\n\tpath = vendor/emptiedurl\n\
+         \turl = https://example.invalid/emptied.git\n\
+         [submodule \"emptiedurl\"]\n\turl =\n\
+         [submodule \"redeclared\"]\n\tpath = vendor/elsewhere\n\turl =\n\
+         [submodule \"redeclared\"]\n\tpath = vendor/redeclared\n\
+         \turl = https://example.invalid/redeclared.git\n",
     );
     let files = [&WORK_FILES[..], &[".gitmodules"]].concat();
     let before = standing(world, &worktree, &files);
@@ -1148,8 +1160,20 @@ fn a_staged_gitlink_declared_with_no_url_or_an_empty_one_is_refused_by_name() {
     assert!(said.contains("\"vendor/nourl\""), "{said}");
     assert!(said.contains("\"vendor/emptyurl\""), "{said}");
     assert!(
+        said.contains("\"vendor/blankurl\""),
+        "a URL of only whitespace declares nothing: {said}"
+    );
+    assert!(
+        said.contains("\"vendor/emptiedurl\""),
+        "a URL a later line empties declares nothing: {said}"
+    );
+    assert!(
         !said.contains("\"vendor/declared\""),
         "a submodule declared with its URL is not named: {said}"
+    );
+    assert!(
+        !said.contains("\"vendor/redeclared\""),
+        "the path and URL the last lines give are the declaration: {said}"
     );
     assert_eq!(standing(world, &worktree, &files), before);
 }
@@ -1437,7 +1461,7 @@ fn a_failed_staging_over_no_index_leaves_none_and_an_index_it_cannot_remove_is_r
 }
 
 #[test]
-fn work_that_empties_the_index_is_preserved_and_a_quoted_listing_git_refuses_restores_it() {
+fn work_that_empties_the_index_is_preserved_and_an_unreadable_quoted_listing_restores_it() {
     use crate::gitlinks::{standing, AtGit};
 
     let fixture = Fixture::local(&local_direct());
@@ -1458,17 +1482,19 @@ fn work_that_empties_the_index_is_preserved_and_a_quoted_listing_git_refuses_res
     let files: Vec<&str> = tracked.iter().map(String::as_str).collect();
     let before = standing(world, &worktree, &files);
 
+    // As the quoted listing is asked for, the index is overwritten with bytes git cannot
+    // read, so git itself refuses the listing; the copy is then put back over them.
     let moment = AtGit::new(
         world,
         "ls-files --stage",
-        "echo 'fatal: the quoted listing was refused' >&2\nexit 128\n",
+        "printf 'not an index' >\"$INDEX\"\n",
     );
     let mut close = close_session(world, &token);
     moment.around(&mut close);
     close
         .assert()
         .failure()
-        .stderr(predicate::str::contains("the quoted listing was refused"));
+        .stderr(predicate::str::contains("index file"));
     assert!(moment.reached(), "the quoted listing was asked for");
     assert_eq!(standing(world, &worktree, &files), before);
     assert!(world.events_of(&token, "commit-preserved").is_empty());
