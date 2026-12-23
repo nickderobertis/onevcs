@@ -1105,7 +1105,9 @@ fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
 /// The check above, over a process that does retain memory on every read.
 #[test]
 fn a_process_retaining_memory_on_every_read_is_caught() {
-    let retained = (2 * RETAINED_KIB_PER_READ).to_string();
+    // Past the size malloc serves from its arenas, whose already resident free memory
+    // would hide the first of what is kept.
+    let retained = (8 * RETAINED_KIB_PER_READ).to_string();
     let left = left_by_repeated_reads(&["--retain-kib", &retained]);
     assert!(
         left.is_some(),
