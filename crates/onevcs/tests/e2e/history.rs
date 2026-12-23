@@ -1852,6 +1852,11 @@ fn a_paths_working_tree_root_is_its_repositorys_linked_worktrees_or_submodules_a
         history::worktree_root(&repo.join(".git")).expect("the read answers"),
         None
     );
+    // A repository git cannot read is a fault, never "inside no working tree".
+    let broken = scratch.init("broken");
+    std::fs::write(broken.join(".git/config"), "[core\n").expect("a config git cannot parse");
+    let error = history::worktree_root(&broken).expect_err("an unreadable repository");
+    assert!(error.to_string().contains("rev-parse"), "{error}");
     let error = history::worktree_root(&scratch.path("nowhere")).expect_err("no such path");
     assert!(error.to_string().contains("nowhere"), "{error}");
     scratch.assert_home_untouched();
@@ -2515,5 +2520,40 @@ fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
             ),
         ]
     );
+    scratch.assert_home_untouched();
+}
+
+/// More change requests in one call than one listing names: every one is answered, in
+/// order, from the listings of each batch together.
+#[test]
+fn a_call_for_more_change_requests_than_one_listing_names_answers_every_one() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    scratch.git(
+        &hosted.author,
+        &["push", "--quiet", host, "main:refs/pull/150/head"],
+    );
+    let main = id_of(&hosted.author, "main");
+    let asked: Vec<_> = (1..=150).rev().map(change).collect();
+    let fetched = history::fetch_changes(&hosted.checkout, &asked).expect("the fetch answers");
+    let expected: Vec<_> = (1..=150u64)
+        .rev()
+        .map(|number| {
+            let outcome = match number {
+                1 => ChangeFetch::Available {
+                    head: hosted.first.clone(),
+                },
+                2 => ChangeFetch::Available {
+                    head: hosted.second.clone(),
+                },
+                150 => ChangeFetch::Available { head: main.clone() },
+                _ => ChangeFetch::NotOnHost,
+            };
+            (number, outcome)
+        })
+        .collect();
+    assert_eq!(outcomes(&fetched), expected);
     scratch.assert_home_untouched();
 }
