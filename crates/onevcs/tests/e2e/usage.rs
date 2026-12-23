@@ -317,7 +317,22 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         gh
     };
 
-    // A gh that is a batch file is found as the recorder finds one: `gh.cmd` before `gh.bat` in
+    // A gh short enough to be read for the mark, and without it, is run: found on PATH, or named
+    // where PATH holds none.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let wrapper = desk.path("wrapper");
+        let gh = wrapper.join("gh");
+        std::fs::create_dir(&wrapper).expect("a directory");
+        let forwards = format!("#!/bin/sh\nexec '{}' \"$@\"\n", desk.gh.program().display());
+        std::fs::write(&gh, forwards).expect("a gh");
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        passes(&path(&[desk.shims(), wrapper]), None);
+        passes(&path(&[desk.shims()]), Some(&gh));
+    }
+
+    // One that is a batch file is found as the recorder finds one: `gh.cmd` before `gh.bat` in
     // one directory, and either passes what it was given, and its exit status, through.
     #[cfg(windows)]
     {
@@ -326,11 +341,13 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         std::fs::create_dir(&both).expect("a directory");
         std::fs::write(both.join("gh.cmd"), &forwards).expect("a gh.cmd");
         std::fs::write(both.join("gh.bat"), "@echo ran>&2\r\n@exit /b 9\r\n").expect("a gh.bat");
-        passes(&path(&[desk.shims(), both, desk.gh.bin()]), None);
+        passes(&path(&[desk.shims(), both.clone(), desk.gh.bin()]), None);
+        passes(&path(&[desk.shims()]), Some(&both.join("gh.cmd")));
         let batch = desk.path("batch");
         std::fs::create_dir(&batch).expect("a directory");
         std::fs::write(batch.join("gh.bat"), &forwards).expect("a gh.bat");
-        passes(&path(&[desk.shims(), batch, desk.gh.bin()]), None);
+        passes(&path(&[desk.shims(), batch.clone(), desk.gh.bin()]), None);
+        passes(&path(&[desk.shims()]), Some(&batch.join("gh.bat")));
 
         // One whose mark cannot be looked for is never the gh: it is passed over on PATH, and
         // refused where it is named. Nothing can read a file held open unshared, and a Windows
