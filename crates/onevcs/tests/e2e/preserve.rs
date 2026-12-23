@@ -1435,3 +1435,49 @@ fn a_failed_staging_over_no_index_leaves_none_and_an_index_it_cannot_remove_is_r
     assert!(moment.reached());
     assert!(world.events_of(&token, "commit-preserved").is_empty());
 }
+
+#[test]
+fn work_that_empties_the_index_is_preserved_and_a_quoted_listing_git_refuses_restores_it() {
+    use crate::gitlinks::{standing, AtGit};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/everything-removed";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    // The work removes every tracked file, so the staged index lists nothing at all —
+    // the one answer an unreadable listing is held to git's quoted listing over.
+    world.git(&worktree, &["rm", "-rq", "--cached", "."]);
+    let tracked: Vec<String> = world
+        .git(&fixture.checkout, &["ls-files"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    for file in &tracked {
+        std::fs::remove_file(worktree.join(file)).expect("a tracked file removed");
+    }
+    let files: Vec<&str> = tracked.iter().map(String::as_str).collect();
+    let before = standing(world, &worktree, &files);
+
+    let moment = AtGit::new(
+        world,
+        "ls-files --stage",
+        "echo 'fatal: the quoted listing was refused' >&2\nexit 128\n",
+    );
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+    close
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("the quoted listing was refused"));
+    assert!(moment.reached(), "the quoted listing was asked for");
+    assert_eq!(standing(world, &worktree, &files), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+
+    // Answered, an index that is truly empty holds no gitlink, and the removal is
+    // preserved as the work it is.
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.git(&fixture.checkout, &["ls-tree", "-r", "--name-only", branch]),
+        ""
+    );
+}

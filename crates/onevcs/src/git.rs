@@ -4102,7 +4102,7 @@ pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
 /// `core.quotePath` keeps ASCII whatever the paths' bytes, and a pipe that failed is
 /// never whole.
 fn staged_listing_whole(cwd: &Path, listed: &Output) -> Result<bool> {
-    if !listed.read_failures.is_empty() {
+    if !arrived_whole(listed) {
         return Ok(false);
     }
     if !listed.stdout.is_empty() {
@@ -4112,7 +4112,19 @@ fn staged_listing_whole(cwd: &Path, listed: &Output) -> Result<bool> {
         &["-c", "core.quotePath=true", "ls-files", "--stage"],
         Some(cwd),
     )?;
-    Ok(quoted.read_failures.is_empty() && quoted.stdout.is_empty())
+    Ok(arrived_whole(&quoted) && quoted.stdout.is_empty())
+}
+
+/// Whether git's answer was read to its end, rather than up to a pipe that failed.
+///
+/// No journey arranges the other answer, and the cost is why: a pipe read failing under
+/// a git that exited cleanly is an I/O fault real git over a real pipe cannot be made to
+/// produce, and faking one means substituting the collector under test. What proves the
+/// refusal instead is that it is the one `Err` every unreadable listing takes, whose
+/// restoration of the index the undecodable-listing journey in `tests/e2e/preserve.rs`
+/// drives through the binary.
+fn arrived_whole(output: &Output) -> bool {
+    output.read_failures.is_empty()
 }
 
 /// The paths a `ls-files --stage -z` answer holds as gitlinks (mode `160000`), each
@@ -4137,6 +4149,18 @@ fn declared_submodules(cwd: &Path) -> Result<BTreeSet<String>> {
         &["config", "-z", "--blob", ":.gitmodules", "--list"],
         Some(cwd),
     )?;
+    // A declaration read in part could keep a URL a later entry emptied, so only a whole
+    // one declares anything.
+    if !arrived_whole(&listed) {
+        return Err(Error::Invalid {
+            reason: format!(
+                "the staged .gitmodules of {} could not be read whole: {}. Nothing was \
+                 committed; ask again",
+                cwd.display(),
+                listed.read_failures.join("; ")
+            ),
+        });
+    }
     let mut paths: HashMap<String, String> = HashMap::new();
     let mut urls: HashMap<String, String> = HashMap::new();
     for entry in listed.stdout.split('\0').filter(|entry| !entry.is_empty()) {

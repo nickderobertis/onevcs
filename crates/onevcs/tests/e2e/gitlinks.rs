@@ -146,7 +146,8 @@ pub fn index_backup(world: &World, worktree: &Path) -> PathBuf {
 /// A `git` on the binary's `PATH` that, the first time it is asked for a command ending in `args`,
 /// runs `script` under `sh` in the directory it was run in — with `INDEX` and `BACKUP`
 /// set to the worktree's index and its staging copy — and then runs the real git with
-/// those arguments. Every other command, and that one itself, is the real git.
+/// those arguments. A script that fails is that command failing, with what it wrote to
+/// stderr, as a git refusing it would. Every other command, and that one itself, is the real git.
 ///
 /// It is how a journey makes the filesystem refuse at one named moment of a staging,
 /// which no wait could arrange.
@@ -177,7 +178,7 @@ if [ "$asked" = 1 ] && [ -f "$AT_GIT_ARMED" ]; then
   INDEX="$("$REAL_GIT" rev-parse --path-format=absolute --git-path index)"
   BACKUP="$INDEX.onevcs-before-staging"
   export INDEX BACKUP
-  sh "$AT_GIT_SCRIPT" >/dev/null 2>&1
+  sh "$AT_GIT_SCRIPT" >/dev/null || exit $?
 fi
 exec "$REAL_GIT" "$@"
 "#,
