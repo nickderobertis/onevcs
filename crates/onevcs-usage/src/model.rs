@@ -177,7 +177,8 @@ pub enum CostUnit {
 pub enum CostBasis {
     /// A REST request: 1.
     Counted,
-    /// `GET /rate_limit`, which GitHub documents as not counting: 0.
+    /// `GET /rate_limit`, or an authenticated REST request answered 304 Not Modified, both of
+    /// which GitHub documents as not counting against the primary rate limit: 0.
     Uncharged,
     /// The `rateLimit.cost` a GraphQL response carried.
     Reported,

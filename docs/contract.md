@@ -8614,7 +8614,14 @@ them. Nothing is summed across owners or windows.
   `reset`'s highest reading is then given with its fingerprints. A `GET /rate_limit`
   reading sets no total, window or exhaustion, and is given beside the window.
 - Recorded spend is the sum of `cost.amount`, in points for `graphql` and requests
-  otherwise, and "at least" where a cost is a `lower-bound`.
+  otherwise, and "at least" where a cost is a `lower-bound`. Each record's cost is decided
+  by its basis: `not-run` (a `rate-limited` refusal or a `cached` answer) is 0; `uncharged`
+  is 0, and is a `GET /rate_limit` or an authenticated REST request answered `304 Not
+  Modified`, neither of which GitHub's documentation counts against the primary limit
+  (its conditional-request documentation says so of the second); `counted` is any other
+  REST request, unauthenticated `304`s included, at 1; `reported` is the `rateLimit.cost` a
+  GraphQL response carried; and `lower-bound` is a GraphQL request that carried none, at
+  1, its documented minimum.
 - The remainder is the total less the recorded spend, never below 0, "at most" where the
   spend is "at least": spend the report did not read, attributed to nobody. Where other
   owners may be the same account it runs from the lowest to the highest remainder over
