@@ -198,12 +198,7 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     let not_a_file = desk.path("not-a-file");
     std::fs::create_dir_all(not_a_file.join(named_gh)).expect("a directory named gh");
     let path = |directories: &[PathBuf]| std::env::join_paths(directories).expect("a PATH");
-    let through_naming = |path: &std::ffi::OsStr, real: Option<&Path>| {
-        let mut command = desk.shim(&["api", "repos/acme/alpha/merges", "--input", "-"]);
-        command.env("PATH", path);
-        if let Some(real) = real {
-            command.env("ONEVCS_USAGE_REAL_GH", real);
-        }
+    let fed = |mut command: std::process::Command| {
         let mut running = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -216,6 +211,15 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         drop(stdin);
         running.wait_with_output().expect("it ends")
     };
+    let naming = |path: &std::ffi::OsStr, real: Option<&Path>| {
+        let mut command = desk.shim(&["api", "repos/acme/alpha/merges", "--input", "-"]);
+        command.env("PATH", path);
+        if let Some(real) = real {
+            command.env("ONEVCS_USAGE_REAL_GH", real);
+        }
+        command
+    };
+    let through_naming = |path: &std::ffi::OsStr, real: Option<&Path>| fed(naming(path, real));
     let through = |path: &std::ffi::OsStr| through_naming(path, None);
     let asked = "api repos/acme/alpha/merges --input -";
     #[cfg(not(unix))]
@@ -272,9 +276,9 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     };
     let to_the_real_gh = path(&[before_the_real_gh, vec![desk.gh.bin()]].concat());
     // Whatever runs, the real gh was told exactly what the shim was, once, and said the same.
-    let passes = |path: &std::ffi::OsStr, real: Option<&Path>| {
+    let passes_running = |command: std::process::Command| {
         let calls_before = desk.gh.calls().len();
-        let passed = through_naming(path, real);
+        let passed = fed(command);
         assert_eq!(text(&passed.stdout), "merged\n", "{passed:?}");
         assert_eq!(text(&passed.stderr), "gh: it is not mergeable\n");
         assert_eq!(passed.status.code(), Some(4));
@@ -285,6 +289,7 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         );
         assert_eq!(desk.records(), [Value::Null; 0], "and nothing was recorded");
     };
+    let passes = |path: &std::ffi::OsStr, real: Option<&Path>| passes_running(naming(path, real));
 
     // While its onevcs is there, the shim records through it.
     let recorded = through(&to_the_real_gh);
@@ -307,19 +312,55 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         let both = desk.path("both");
         std::fs::create_dir(&both).expect("a directory");
         std::fs::write(both.join("gh.cmd"), &forwards).expect("a gh.cmd");
-        std::fs::write(both.join("gh.bat"), "@echo ran 1>&2\r\n@exit /b 9\r\n").expect("a gh.bat");
+        std::fs::write(both.join("gh.bat"), "@echo ran>&2\r\n@exit /b 9\r\n").expect("a gh.bat");
         passes(&path(&[desk.shims(), both, desk.gh.bin()]), None);
         let batch = desk.path("batch");
         std::fs::create_dir(&batch).expect("a directory");
         std::fs::write(batch.join("gh.bat"), &forwards).expect("a gh.bat");
         passes(&path(&[desk.shims(), batch, desk.gh.bin()]), None);
+
+        // One whose mark cannot be looked for is never the gh: it is passed over on PATH, and
+        // refused where it is named. Nothing can read a file held open unshared, and a Windows
+        // with no `findstr` where `SystemRoot` says it is can read none.
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let unread = desk.path("unread");
+        std::fs::create_dir(&unread).expect("a directory");
+        let unread_gh = unread.join("gh.cmd");
+        std::fs::write(&unread_gh, "@echo ran>&2\r\n@exit /b 9\r\n").expect("a gh.cmd");
+        let on_path = path(&[desk.shims(), unread, desk.gh.bin()]);
+        let refuses = |command: std::process::Command| {
+            let calls = desk.gh.calls().len();
+            let refused = fed(command);
+            assert_eq!(refused.status.code(), Some(127), "{refused:?}");
+            let said = text(&refused.stderr);
+            assert!(said.contains(&unread_gh.display().to_string()), "{said}");
+            assert!(said.contains("not the GitHub CLI"), "{said}");
+            assert_eq!(desk.gh.calls().len(), calls, "nor was PATH searched");
+            assert_eq!(desk.records(), [Value::Null; 0]);
+        };
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&unread_gh)
+            .expect("held open");
+        passes(&on_path, None);
+        refuses(naming(&on_path, Some(&unread_gh)));
+        drop(held);
+        for real in [None, Some(unread_gh.as_path())] {
+            let mut without_findstr = naming(&on_path, real);
+            without_findstr.env("SystemRoot", desk.path("no-windows"));
+            match real {
+                None => passes_running(without_findstr),
+                Some(_) => refuses(without_findstr),
+            }
+        }
     }
 
     // A marked file is a shim up to the longest a shim is, byte for byte, with or without a last
     // newline; one byte past it, whatever it says, it is the gh that runs. `onevcs usage shim
     // remove` reads each the same way, so the script's recognizer and the binary's agree.
     let (name, comment, newline, body) = if cfg!(windows) {
-        ("gh.cmd", "rem ", "\r\n", "@echo ran 1>&2\r\n@exit /b 9\r\n")
+        ("gh.cmd", "rem ", "\r\n", "@echo ran>&2\r\n@exit /b 9\r\n")
     } else {
         ("gh", "# ", "\n", "#!/bin/sh\necho ran >&2\nexit 9\n")
     };
@@ -358,7 +399,11 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         } else {
             let calls = desk.gh.calls().len();
             let ran = through(&through_it);
-            assert_eq!(text(&ran.stderr), "ran\n", "{size} {terminated}: {ran:?}");
+            assert_eq!(
+                text(&ran.stderr),
+                format!("ran{newline}"),
+                "{size} {terminated}: {ran:?}"
+            );
             assert_eq!(ran.status.code(), Some(9));
             assert_eq!(
                 desk.gh.calls().len(),
@@ -378,7 +423,11 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         );
     }
 
-    // A file left where it was that can no longer run is gone just the same.
+    // What is left where it was and cannot run is gone just the same: a directory, or a file
+    // that is no program any more.
+    std::fs::create_dir(&doomed).expect("a directory in its place");
+    passes(&to_the_real_gh, None);
+    std::fs::remove_dir(&doomed).expect("the directory is taken back");
     #[cfg(unix)]
     {
         std::fs::write(&doomed, "not a program any more").expect("a file in its place");
@@ -402,6 +451,25 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     // The real gh named for it is the one it runs, as it is for `onevcs gh`.
     let shims_only = path(&[desk.shims()]);
     passes(&shims_only, Some(&desk.gh.program()));
+    // Windows reads either separator in it, and there the shim for Git's shell, which finds `gh`
+    // rather than `gh.cmd`, takes both as well.
+    #[cfg(windows)]
+    {
+        let forward = PathBuf::from(desk.gh.program().display().to_string().replace('\\', "/"));
+        passes(&shims_only, Some(&forward));
+        let inherited = std::env::var_os("PATH").expect("a PATH");
+        let directories: Vec<PathBuf> = std::iter::once(desk.shims())
+            .chain(std::env::split_paths(&inherited))
+            .collect();
+        for real in [desk.gh.program(), forward] {
+            let mut shell = desk.command("bash");
+            shell
+                .args(["-c", &format!("gh {asked}")])
+                .env("PATH", path(&directories))
+                .env("ONEVCS_USAGE_REAL_GH", real);
+            passes_running(shell);
+        }
+    }
     // And one that is not the GitHub CLI is refused, never searched past: a relative path,
     // though from where the shim runs it names the real gh, nothing, a directory, and a shim.
     let relative = desk

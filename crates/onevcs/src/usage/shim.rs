@@ -47,6 +47,7 @@ impl Script {
                     .replace("@MARK@", MARK)
                     .replace("@LONGEST@", &LONGEST.to_string())
                     .replace("@ABSOLUTE@", ABSOLUTE)
+                    .replace("@SLASHED@", SLASHED)
                     .replace("@ONEVCS@", &path)
             }
             Self::Batch => BATCH
@@ -65,6 +66,15 @@ const ABSOLUTE: &str = if cfg!(windows) {
     r"/* | [A-Za-z]:[\\/]*"
 } else {
     "/*"
+};
+
+/// Git for Windows' shell looks a name with no `/` in it up on `PATH`, `C:\tools\gh.exe` too, so
+/// there [`POSIX`] writes the last separator of an override as one.
+const SLASHED: &str = if cfg!(windows) {
+    r"
+case $real in *\\*) real=${real%\\*}/${real##*\\} ;; esac"
+} else {
+    ""
 };
 
 /// The shim for a POSIX shell. While the `onevcs` that installed it is there it records through
@@ -100,11 +110,12 @@ ours() (
     done <"$1" 2>/dev/null
     [ -n "$found" ]
 )
-if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
-    case $ONEVCS_USAGE_REAL_GH in
+real=${ONEVCS_USAGE_REAL_GH:-}@SLASHED@
+if [ -n "$real" ]; then
+    case $real in
     @ABSOLUTE@)
-        if [ -f "$ONEVCS_USAGE_REAL_GH" ] && [ -x "$ONEVCS_USAGE_REAL_GH" ] && ! ours "$ONEVCS_USAGE_REAL_GH"; then
-            exec "$ONEVCS_USAGE_REAL_GH" "$@"
+        if [ -f "$real" ] && [ -x "$real" ] && ! ours "$real"; then
+            exec "$real" "$@"
         fi
         ;;
     esac
@@ -128,18 +139,24 @@ exit 127
 
 /// The same for `cmd.exe`: `findstr`, by its own path for the reason above, reads a candidate
 /// for the mark, and the directory the script is in (`%~dp0`) is passed over. An override is
-/// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim. Either is
-/// run where it is longer than [`LONGEST`] bytes, unread, as [`is_shim`] takes it, and otherwise
-/// only where `findstr` read it through and found no mark (it answers 1): a mark (0) and a file
-/// it could not read (2) alike are not the GitHub CLI. The names are [`real_gh`]'s, in its
-/// order within each directory, so a `gh` that is a `gh.cmd` or `gh.bat` wrapper still runs. It
-/// is run without `call`, which would expand a `%` or a `^` in its arguments a second time: a
-/// batch file then takes this one's place and ends it, with its own exit status. An executable's
-/// status is handed on by `exit /b %errorlevel%`, on a line of its own so it is expanded after the
-/// command ran: a bare `exit /b` does not reliably give it to the `cmd /c` that started the script.
+/// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim. Its first
+/// characters say whether it is absolute, as `%%~f` would spell a short name (`PROGRA~1`) out and
+/// differ from it. A share's (`\\`) has no journey: one needs a file share, which only an
+/// administrator can make, to reach the comparison a drive's journeys already drive.
+///
+/// Either is run where it is longer than [`LONGEST`] bytes, unread, as [`is_shim`] takes it, and
+/// otherwise only where `findstr` finds no mark in it and then finds a line in it: `findstr`
+/// answers 1 for a file it could not open as it does for one without the mark, so only the second
+/// says that the file was read. The names are [`real_gh`]'s, in its order within each directory,
+/// so a `gh` that is a `gh.cmd` or `gh.bat` wrapper still runs. It is run without `call`, which
+/// would expand a `%` or a `^` in its arguments a second time: a batch file then takes this one's
+/// place and ends it, with its own exit status. An executable's status is handed on by
+/// `exit /b %errorlevel%`, on a line of its own so it is expanded after the command ran: a bare
+/// `exit /b` does not reliably give it to the `cmd /c` that started the script.
 const BATCH: &str = r##"@echo off
 rem @MARK@
 if not exist "@ONEVCS@" goto gone
+if exist "@ONEVCS@\*" goto gone
 "@ONEVCS@" gh %*
 exit /b %errorlevel%
 :gone
@@ -147,12 +164,12 @@ setlocal
 set "findstr=%SystemRoot%\System32\findstr.exe"
 set "real=%ONEVCS_USAGE_REAL_GH%"
 if not defined real goto search
-for %%R in ("%real%") do if /i not "%%~fR"=="%%~R" goto refused
+if not "%real:~1,2%"==":\" if not "%real:~1,2%"==":/" if not "%real:~0,2%"=="\\" goto refused
 if not exist "%real%" goto refused
 if exist "%real%\*" goto refused
 for %%F in ("%real%") do if %%~zF gtr @LONGEST@ goto run
-"%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul
-if %errorlevel% equ 1 goto run
+"%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul && goto refused
+"%findstr%" /m /r "^" "%real%" >nul 2>nul && goto run
 :refused
 echo gh: "@ONEVCS@", which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ("%real%") is not the GitHub CLI 1>&2
 exit /b 127
@@ -166,8 +183,8 @@ endlocal & "%real%" %*
 exit /b %errorlevel%
 :consider
 if %~z1 gtr @LONGEST@ goto take
-"%findstr%" /m /c:"@MARK@" %1 >nul 2>nul
-if %errorlevel% equ 1 goto take
+"%findstr%" /m /c:"@MARK@" %1 >nul 2>nul && exit /b
+"%findstr%" /m /r "^" %1 >nul 2>nul && goto take
 exit /b
 :take
 set "real=%~1"
