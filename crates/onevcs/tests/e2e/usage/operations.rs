@@ -173,7 +173,7 @@ fn finding_a_change_request_and_reading_its_comments_are_labelled_the_same() {
     let url = "https://github.com/acme/alpha/pull/7";
     let change = json!([{
         "number": 7, "html_url": url, "title": "feat: a thing", "body": null, "draft": true,
-        "head": {"sha": "1".repeat(40), "ref": working.branch},
+        "head": {"sha": "1".repeat(40), "ref": working.branch}, "base": {"ref": "main"},
     }]);
     let listing = desk
         .captured("rest-query")
