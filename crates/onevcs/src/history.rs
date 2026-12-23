@@ -1520,6 +1520,11 @@ fn shallow_boundary(repo: &Path) -> Result<Vec<Sha>> {
 }
 
 /// A commit id git printed or recorded, refused where it is not one.
+///
+/// No journey reaches the refusal: git parses a host's advertisement and its own shallow
+/// record before this does, and fails on a malformed one itself, so only a fabricated git
+/// could print one. A stand-in for git would cost more than it proves here;
+/// `text_that_is_no_commit_id_is_refused` holds the refusal directly instead.
 fn commit_id(text: &str) -> Result<Sha> {
     let id = Sha(text.trim().to_owned());
     object_name(&id)?;
@@ -1577,17 +1582,11 @@ fn refspec(change: ChangeNumber) -> String {
     )
 }
 
-/// The answer for a change request git has just fetched: the head its ref now holds.
+/// The answer for a change request git has just fetched: the commit its ref now holds. A
+/// host whose ref names something other than a commit is a fault.
 fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
-    let kept = checked(
-        repo,
-        &[
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            &local_change_ref(change),
-        ],
-    )?;
+    let head = format!("{}^{{commit}}", local_change_ref(change));
+    let kept = checked(repo, &["rev-parse", "--verify", &head])?;
     Ok(ChangeFetch::Available {
         head: commit_id(&trimmed(&kept))?,
     })
@@ -2043,6 +2042,19 @@ mod change_fetch_classification {
             kind("error: cannot lock ref 'refs/onevcs/changes/7/head'"),
             "unclassified"
         );
+    }
+
+    #[test]
+    fn text_that_is_no_commit_id_is_refused() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            commit_id(&format!("{id}\n")).expect("a commit id").0,
+            id.to_owned()
+        );
+        for text in ["", "no-commit", "012"] {
+            let error = commit_id(text).expect_err("no commit id");
+            assert!(error.to_string().contains("is not a commit id"), "{error}");
+        }
     }
 
     #[test]

@@ -2534,8 +2534,7 @@ fn an_origin_git_rewrites_to_github_is_fetched_from_github() {
 /// `command` names by its opening arguments: a window milliseconds wide, so it is arranged
 /// rather than waited for, the way `racing.rs` arranges its windows. `git` becomes a shim
 /// that runs `action` there once and then the real git, which `action` may call as
-/// `"$real"`; an `action` that exits answers in git's place. The path answered exists once
-/// the action has run.
+/// `"$real"`. The path answered exists once the action has run.
 #[cfg(unix)]
 fn before_the_first(scratch: &Scratch, command: &str, action: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -2921,23 +2920,21 @@ fn a_clone_unshallowed_while_its_boundary_is_read_is_an_error_and_then_answers()
     scratch.assert_home_untouched();
 }
 
-/// A listing that names something other than a commit for a change request is a fault, and
-/// nothing is kept from it.
-#[cfg(unix)]
+/// The host's ref for a change request names a file's contents rather than a commit: a
+/// fault, and no head is answered for it afterwards.
 #[test]
-fn a_listing_that_names_no_commit_for_a_change_request_is_an_error() {
+fn a_change_request_whose_ref_on_the_host_names_no_commit_is_an_error() {
     let scratch = Scratch::new();
     let hosted = hosted(&scratch);
-    let fired = before_the_first(
-        &scratch,
-        "ls-remote",
-        "printf 'no-commit\\trefs/pull/1/head\\n'; exit 0",
+    let blob = scratch.git(&hosted.host, &["rev-parse", "main:base.txt"]);
+    scratch.git(&hosted.host, &["update-ref", "refs/pull/5/head", &blob]);
+    let error = history::fetch_changes(&hosted.checkout, &[change(5)]).expect_err("no commit");
+    assert!(
+        error.to_string().contains("refs/onevcs/changes/5/head"),
+        "{error}"
     );
-    let error = history::fetch_changes(&hosted.checkout, &[change(1)]).expect_err("no commit id");
-    assert!(fired.exists(), "the listing was answered in git's place");
-    assert!(error.to_string().contains("is not a commit id"), "{error}");
     assert_eq!(
-        history::change_head(&hosted.checkout, change(1)).expect("the read answers"),
+        history::change_head(&hosted.checkout, change(5)).expect("the read answers"),
         None
     );
     scratch.assert_home_untouched();
