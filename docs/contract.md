@@ -8380,7 +8380,8 @@ existing item or answer changes. Seven things about how they hold:
   the others are fetched in one fetch; where that fetch fails, each change request is
   fetched on its own and answered for itself, so one the host stopped serving since it
   was listed stops none of the others.
-- **A failure is classified from git's own words, refusal first.** Git follows a
+- **A failure is classified from git's own words, refusal first.** Git is run untranslated
+  (`LC_ALL=C`) wherever its words decide the answer, whatever the host's locale. It follows a
   refusal with the same "Could not read from remote repository" it prints for a host
   it never reached, so a refusal is asked first: authentication failed, a repository
   the host hides ("Repository not found", or an HTTP 401, 403 or 404), a public key

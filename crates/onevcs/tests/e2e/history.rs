@@ -2348,7 +2348,6 @@ fn change_requests_are_fetched_from_github_kept_offline_and_nothing_else_moves()
         None
     );
 
-    // A number asked twice is answered twice, in place.
     let fetched = history::fetch_changes(checkout, &[change(1), change(2), change(1)])
         .expect("the fetch answers");
     assert_eq!(
@@ -2492,6 +2491,153 @@ fn a_change_request_fetch_git_fails_in_words_it_cannot_classify_is_an_error() {
     assert_eq!(
         history::change_head(&hosted.checkout, change(1)).expect("the read answers"),
         None
+    );
+    scratch.assert_home_untouched();
+}
+
+/// Point the hosted checkout's origin at `url` and drop the rewrite to the local stand-in,
+/// so what answers is the double the caller puts at the host boundary.
+fn without_its_stand_in(scratch: &Scratch, hosted: &Hosted, url: &str) {
+    let base = onevcs::Url::from_directory_path(&hosted.hosts).expect("a file URL");
+    let rewrite = format!("url.{base}.insteadOf");
+    scratch.git(&hosted.checkout, &["config", "--unset", &rewrite]);
+    scratch.git(&hosted.checkout, &["remote", "set-url", "origin", url]);
+}
+
+/// Every change request asked for is `Denied` in git's own words, every one of `reasons`
+/// among them, and the refusal leaves no copy and moves nothing.
+fn assert_denied(scratch: &Scratch, checkout: &Path, reasons: &[&str]) {
+    use history::ChangeFetch;
+    let before = untouchable(scratch, checkout);
+    let fetched =
+        history::fetch_changes(checkout, &[change(2), change(1)]).expect("the fetch answers");
+    let numbers: Vec<u64> = fetched.iter().map(|answer| answer.change.0.get()).collect();
+    assert_eq!(numbers, vec![2, 1]);
+    for answer in &fetched {
+        let ChangeFetch::Denied { detail } = &answer.outcome else {
+            panic!("a refusal is Denied: {answer:?}");
+        };
+        for reason in reasons {
+            assert!(detail.contains(reason), "{reason:?} is not in {detail:?}");
+        }
+        assert!(!detail.contains(TURNED_DOWN), "{detail}");
+        assert_eq!(
+            history::change_head(checkout, answer.change).expect("the read answers"),
+            None
+        );
+    }
+    assert_eq!(untouchable(scratch, checkout), before);
+}
+
+/// The password the HTTP host turns down.
+const TURNED_DOWN: &str = "turned-down";
+
+/// Serve GitHub's HTTP refusals on a loopback port until the test's process ends: `401`
+/// to a caller with no credential, as GitHub first answers git, and `refusal` (a status
+/// line and GitHub's words for it) to one with any.
+fn refusing_http_host(refusal: (&'static str, &'static str)) -> std::net::SocketAddr {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("the port bound");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("git connects");
+            let request: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(|line| line.expect("a request line"))
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let authorized = request
+                .iter()
+                .any(|line| line.to_lowercase().starts_with("authorization:"));
+            let (status, body) = if authorized {
+                refusal
+            } else {
+                ("401 Unauthorized", "")
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+                 WWW-Authenticate: Basic realm=\"GitHub\"\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("git reads the refusal");
+        }
+    });
+    address
+}
+
+#[test]
+fn a_change_request_fetch_github_refuses_over_https_is_denied_with_gits_reason() {
+    let refusals: [((&str, &str), &[&str]); 2] = [
+        (
+            (
+                "401 Unauthorized",
+                "Invalid username or token. Password authentication is not supported for \
+                 Git operations.",
+            ),
+            &["Invalid username or token", "Authentication failed"],
+        ),
+        (
+            ("404 Not Found", "Repository not found."),
+            &["Repository not found.", "/acme-corp/widget.git/' not found"],
+        ),
+    ];
+    for (refusal, reasons) in refusals {
+        let scratch = Scratch::new();
+        let hosted = hosted(&scratch);
+        without_its_stand_in(&scratch, &hosted, "https://github.com/acme-corp/widget.git");
+        let address = refusing_http_host(refusal);
+        let rewrite = format!("url.http://journey:{TURNED_DOWN}@{address}/.insteadOf");
+        for (key, value) in [
+            (rewrite.as_str(), "https://github.com/"),
+            // This host's proxy and credential helpers have no part in the answer.
+            ("http.proxy", ""),
+            ("credential.helper", ""),
+        ] {
+            scratch.git(&hosted.checkout, &["config", key, value]);
+        }
+        assert_denied(&scratch, &hosted.checkout, reasons);
+        scratch.assert_home_untouched();
+    }
+}
+
+#[test]
+fn a_change_request_fetch_github_refuses_over_ssh_is_denied_with_gits_reason() {
+    let scratch = Scratch::new();
+    // It would take the place of the command configured below.
+    std::env::remove_var("GIT_SSH_COMMAND");
+    std::env::set_var("LC_ALL", "de_DE.UTF-8");
+    let hosted = hosted(&scratch);
+    without_its_stand_in(&scratch, &hosted, "git@github.com:acme-corp/widget.git");
+    let ssh = scratch.path("ssh");
+    // Refuses the key only when asked, as git asks ssh, for this repository on GitHub, and
+    // by a git told to speak untranslated: its words are what the answer is read from, and
+    // this host may have no translation of them for a missing one to show itself by.
+    std::fs::write(
+        &ssh,
+        "case \"$LC_ALL $*\" in\n\
+         \"C \"*\"git@github.com git-upload-pack 'acme-corp/widget.git'\")\n\
+         echo 'git@github.com: Permission denied (publickey).' >&2;;\n\
+         *) echo \"not what git asks ssh: $LC_ALL $*\" >&2;;\n\
+         esac\n\
+         exit 255\n",
+    )
+    .expect("the ssh command");
+    let ssh = ssh.to_str().expect("a UTF-8 path").replace('\\', "/");
+    for (key, value) in [
+        ("core.sshCommand", format!("sh '{ssh}'").as_str()),
+        ("ssh.variant", "ssh"),
+    ] {
+        scratch.git(&hosted.checkout, &["config", key, value]);
+    }
+    assert_denied(
+        &scratch,
+        &hosted.checkout,
+        &[
+            "Permission denied (publickey)",
+            "Could not read from remote repository",
+        ],
     );
     scratch.assert_home_untouched();
 }

@@ -163,6 +163,13 @@ fn run(repo: &Path, args: &[&str]) -> Result<Plain> {
     git::plain(args, repo, &read_env(), None)
 }
 
+/// [`run`] for a failure told apart by git's words, which a host's locale translates.
+fn run_untranslated(repo: &Path, args: &[&str]) -> Result<Plain> {
+    let mut env = read_env();
+    env.push(("LC_ALL".to_owned(), "C".to_owned()));
+    git::plain(args, repo, &env, None)
+}
+
 fn run_given(repo: &Path, args: &[&str], input: &[u8]) -> Result<Plain> {
     git::plain(args, repo, &read_env(), Some(input))
 }
@@ -1137,7 +1144,7 @@ pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>> {
         _ => &resolved,
     };
     let args = ["rev-parse", "--show-toplevel"];
-    let output = run(directory, &args)?;
+    let output = run_untranslated(directory, &args)?;
     if output.status == 0 {
         return Ok(Some(path_of(printed_path(&output))));
     }
@@ -1337,7 +1344,7 @@ fn github_change_ref(change: ChangeNumber) -> String {
     format!("refs/pull/{}/head", change.0)
 }
 
-/// How many refs one `ls-remote` names on its argument vector.
+/// Bounds the argument vector, which `ls-remote` offers no `--stdin` to avoid.
 const ADVERTISED_BATCH: usize = 64;
 
 /// The head of change request `change` as `repo` already holds it, read with no network
@@ -1358,10 +1365,10 @@ pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>> {
 /// remote-tracking ref, a tag, HEAD, `FETCH_HEAD`, the index, the working tree or
 /// config. A shallow clone gets the commits below its boundary too and stays shallow:
 /// they are held under `refs/onevcs/changes/ancestors/`, and [`commit`] and
-/// [`Snapshot::open`] read them by id. GitHub is the one host it fetches from: any other origin answers
-/// `UnsupportedHost`. One answer per requested change, in order; a change the host
-/// cannot provide never stops the others. A failure git reports in words this build
-/// cannot classify, or `repo` not being a repository, is an `Err`.
+/// [`Snapshot::open`] read them by id. GitHub is the one host it fetches from: any other
+/// origin answers `UnsupportedHost`. One answer per requested change, in order; a change
+/// the host cannot provide never stops the others. A failure git reports in words this
+/// build cannot classify, or `repo` not being a repository, is an `Err`.
 pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>> {
     require_repository(repo)?;
     let every = |outcome: ChangeFetch| -> Vec<FetchedChange> {
@@ -1582,8 +1589,8 @@ fn refspec(change: ChangeNumber) -> String {
     )
 }
 
-/// The answer for a change request git has just fetched: the commit its ref now holds. A
-/// host whose ref names something other than a commit is a fault.
+/// Peeled to a commit, because the host's ref may name another kind of object, which is a
+/// fault and never a head.
 fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
     let head = format!("{}^{{commit}}", local_change_ref(change));
     let kept = checked(repo, &["rev-parse", "--verify", &head])?;
@@ -1592,13 +1599,14 @@ fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
     })
 }
 
-/// Fetch one change request on its own, answering for it alone.
+/// What a change request is asked with once a fetch of several has failed, since git's
+/// refusal there does not say which of them it was about.
 fn fetch_one(repo: &Path, change: ChangeNumber, negotiation: Negotiation) -> Result<ChangeFetch> {
     let spec = refspec(change);
     let mut args = fetch_args(negotiation);
     args.push(ORIGIN);
     args.push(&spec);
-    let output = run(repo, &args)?;
+    let output = run_untranslated(repo, &args)?;
     if output.status == 0 {
         return available(repo, change);
     }
@@ -1608,8 +1616,8 @@ fn fetch_one(repo: &Path, change: ChangeNumber, negotiation: Negotiation) -> Res
     classify(&output.stderr).ok_or_else(|| failed(repo, &args, &output))
 }
 
-/// The head the host advertises for each of `wanted` it has, or the host's refusal of the whole
-/// question, which is every change request's answer.
+/// A change request missing from the map is one the host lacks. The inner `Err` is the
+/// host's refusal of the whole question, which is every change request's answer.
 fn advertised(
     repo: &Path,
     wanted: &[ChangeNumber],
@@ -1622,7 +1630,7 @@ fn advertised(
             .collect();
         let mut args = vec!["ls-remote", "--refs", ORIGIN];
         args.extend(names.iter().map(String::as_str));
-        let output = run(repo, &args)?;
+        let output = run_untranslated(repo, &args)?;
         if output.status != 0 {
             return match classify(&output.stderr) {
                 Some(outcome) => Ok(Err(outcome)),
@@ -1932,13 +1940,13 @@ mod checkout_state_agrees {
     }
 }
 
-/// [`classify`] held to the words git really prints when GitHub refuses or cannot be
-/// reached. A journey cannot reach these: a real refusal needs GitHub itself and a
-/// credential it turns down, which no offline tier has, and the stand-in host the
-/// journeys fetch from is a local path that never refuses. So git's words are asked of
-/// the private classifier they decide through. The HTTPS refusals of a bad credential, a
-/// hidden repository and no credential, and the SSH refusal of a key, are as git 2.43
-/// printed them for `github.com`, with only the repository's name changed.
+/// [`classify`] held to git's words for more ways a host refuses or cannot be reached than
+/// the journeys drive. `tests/e2e/history.rs` holds one refusal of each kind through real
+/// git; most of the rest need a name server, a route or an SSH host that fails to order,
+/// which no offline tier can arrange portably, and each is only another spelling of the
+/// same two answers. The HTTPS refusals of a bad credential, a hidden repository and no
+/// credential, and the SSH refusal of a key, are as git 2.43 printed them for `github.com`,
+/// with only the repository's name changed.
 #[cfg(test)]
 mod change_fetch_classification {
     use super::*;
