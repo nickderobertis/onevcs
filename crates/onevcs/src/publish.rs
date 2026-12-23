@@ -2932,6 +2932,12 @@ fn onto_the_resolved_base(
     if change.base == base {
         return Ok(change);
     }
+    // llmlint: ignore[changed_behavior_has_e2e] a cancellation that lands between the
+    // listing and this write has no instant a journey can arrange through the binary, and
+    // waiting for one would make the journey a race. It is the rule every effect of a
+    // publication follows (ask immediately before it), which the cancellation journeys in
+    // `tests/e2e/publication_watch.rs` drive at the push; this applies it to the one
+    // other write this path makes.
     if context.cancellation.is_cancelled() {
         return Err(cancelled_while(&format!(
             "its publishing push ran and {:?} is on origin, and {} was not moved from {:?} \

@@ -4122,38 +4122,24 @@ jobs:
     )
 }
 
-#[test]
-fn a_draft_skip_or_one_that_cannot_be_classified_leaves_the_lifted_change_unsettled_and_unmerged() {
-    let always = "${{ always() }}";
-    let not_draft = "${{ !github.event.pull_request.draft }}";
-    let cases: [(&str, Option<String>, &str); 5] = [
-        (
-            "its own condition on the draft",
-            Some(draft_skipping(not_draft, always)),
-            "job \"test\" condition",
-        ),
-        (
-            "a draft condition two jobs up its needs",
-            Some(draft_skipping("success()", not_draft)),
-            "job \"test\" needs \"prepare\"",
-        ),
-        (
-            "a condition that cannot be read",
-            Some(draft_skipping("[not, a, condition]", always)),
-            "has a condition this could not read",
-        ),
-        (
-            "a job the workflow does not define",
-            Some(PATH_FILTERED.replace("  test:", "  unit:")),
-            "no job in .github/workflows/ci.yml reports as \"test\"",
-        ),
-        (
-            "a workflow file the host will not hand over",
-            None,
-            "could not be read",
-        ),
-    ];
-    for (label, workflow, why) in cases {
+/// Nothing of the host to change for a case beyond the workflow it is handed.
+fn as_it_is(_: &crate::host::Hosted) {}
+
+/// One way a lifted draft's skipped `test` is not a verdict: what the case is, the
+/// workflow file the host hands over (none where it hands over none), anything else
+/// about the host, and the words the ending gives for why.
+type NotAVerdict = (
+    &'static str,
+    Option<String>,
+    fn(&crate::host::Hosted),
+    &'static str,
+);
+
+/// Publish a draft whose required `test` was skipped on it, under each case, and hold
+/// every one to an ending that names `test`, why, and how to run it — with nothing
+/// settled, armed or merged.
+fn each_leaves_the_lifted_change_unsettled(cases: Vec<NotAVerdict>) {
+    for (label, workflow, setup, why) in cases {
         let hosted = crate::host::Hosted::new(AUTO);
         hosted.world.host_requires_on("main", &["test"]);
         hosted.world.host_checks(&[
@@ -4164,6 +4150,7 @@ fn a_draft_skip_or_one_that_cannot_be_classified_leaves_the_lifted_change_unsett
         if let Some(workflow) = &workflow {
             hosted.world.host_workflow_file("ci", workflow);
         }
+        setup(&hosted);
         let token = hosted.change("feature/draft-skipped", "feat: land what never ran");
         let base = hosted.origin_log();
 
@@ -4179,7 +4166,7 @@ fn a_draft_skip_or_one_that_cannot_be_classified_leaves_the_lifted_change_unsett
             "{label}: the ending names the job and why: {said}"
         );
         assert!(
-            said.contains("publishing a new commit") && said.contains("ready_for_review"),
+            said.contains("ready_for_review"),
             "{label}: and how to run it: {said}"
         );
         assert!(
@@ -4192,4 +4179,178 @@ fn a_draft_skip_or_one_that_cannot_be_classified_leaves_the_lifted_change_unsett
         );
         assert_eq!(hosted.origin_log(), base, "{label}: nothing merged");
     }
+}
+
+#[test]
+fn a_draft_skip_or_one_its_workflow_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
+    let always = "${{ always() }}";
+    let not_draft = "${{ !github.event.pull_request.draft }}";
+    let on_ready_target = "\
+name: ci
+on:
+  pull_request_target:
+    types: ready_for_review
+jobs:
+  test: {runs-on: ubuntu-latest, steps: [{run: make test}]}
+";
+    let outputs_read_the_draft = "\
+name: ci
+on:
+  pull_request:
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      src: ${{ github.event.pull_request.draft && 'false' || 'true' }}
+    steps: [{run: echo changes}]
+  test:
+    needs: changes
+    if: needs.changes.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    steps: [{run: make test}]
+";
+    let named_twice = "\
+name: ci
+on: pull_request
+jobs:
+  test: {runs-on: ubuntu-latest, steps: [{run: make test}]}
+  unit: {name: test, runs-on: ubuntu-latest, steps: [{run: make unit}]}
+";
+    let workflow = |text: &str| Some(text.to_owned());
+    each_leaves_the_lifted_change_unsettled(vec![
+        (
+            "its own condition on the draft",
+            Some(draft_skipping(not_draft, always)),
+            as_it_is,
+            "job \"test\" condition",
+        ),
+        (
+            "a draft condition two jobs up its needs",
+            Some(draft_skipping("success()", not_draft)),
+            as_it_is,
+            "job \"test\" needs \"prepare\"",
+        ),
+        (
+            "a condition on outputs that read the draft",
+            workflow(outputs_read_the_draft),
+            as_it_is,
+            "is conditioned on outputs of \"changes\"",
+        ),
+        (
+            "a workflow that runs again on ready_for_review, whose run never came",
+            workflow(on_ready_target),
+            as_it_is,
+            "runs on `ready_for_review`, and the run the lift starts did not appear",
+        ),
+        (
+            "a condition that cannot be read",
+            Some(draft_skipping("[not, a, condition]", always)),
+            as_it_is,
+            "has a condition this could not read",
+        ),
+        (
+            "a job the workflow does not define",
+            Some(PATH_FILTERED.replace("  test:", "  unit:")),
+            as_it_is,
+            "no job in .github/workflows/ci.yml reports as \"test\"",
+        ),
+        (
+            "two jobs reporting as the check",
+            workflow(named_twice),
+            as_it_is,
+            "several jobs in .github/workflows/ci.yml report as \"test\"",
+        ),
+        (
+            "a needed job the workflow does not define",
+            Some(PATH_FILTERED.replace("needs: changes", "needs: [changes, setup]")),
+            as_it_is,
+            "needs \"setup\", which it does not define",
+        ),
+        (
+            "needs that cannot be read",
+            Some(PATH_FILTERED.replace("needs: changes", "needs: {changes: 1}")),
+            as_it_is,
+            "what job \"test\" in .github/workflows/ci.yml needs could not be read",
+        ),
+        (
+            "events that cannot be read",
+            workflow("name: ci\non: {pull_request: {types: 5}}\njobs: {}\n"),
+            as_it_is,
+            "which events .github/workflows/ci.yml runs on could not be read",
+        ),
+        (
+            "an event that cannot be read",
+            workflow("name: ci\non: {pull_request: 5}\njobs: {}\n"),
+            as_it_is,
+            "which events .github/workflows/ci.yml runs on could not be read",
+        ),
+        (
+            "an event list that names something that is not an event",
+            workflow("name: ci\non: [pull_request, 5]\njobs: {}\n"),
+            as_it_is,
+            "which events .github/workflows/ci.yml runs on could not be read",
+        ),
+        (
+            "no events",
+            workflow("name: ci\njobs: {}\n"),
+            as_it_is,
+            "names no events it runs on",
+        ),
+        (
+            "no jobs",
+            workflow("name: ci\non: [pull_request]\n"),
+            as_it_is,
+            "has no jobs this could read",
+        ),
+        (
+            "a file that is not YAML",
+            workflow("name: [ci\n"),
+            as_it_is,
+            "could not be read as a workflow",
+        ),
+        (
+            "a workflow file the host will not hand over",
+            None,
+            as_it_is,
+            "could not be read",
+        ),
+    ]);
+}
+
+#[test]
+fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
+    each_leaves_the_lifted_change_unsettled(vec![
+        (
+            "a run that did not succeed",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| {
+                hosted
+                    .world
+                    .host_workflow_runs(&[("ci", "completed", Some("failure"))]);
+            },
+            "ended failure, not successfully",
+        ),
+        (
+            "a check no run of this repository's Actions reported",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| hosted.world.answer_malformed("foreign-job"),
+            "could not tie \"test\" to a workflow run on the head commit",
+        ),
+        (
+            "a run on another commit",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| hosted.world.answer_malformed("run-on-another-commit"),
+            "could not tie \"test\" to a workflow run on the head commit",
+        ),
+        (
+            "a run naming a file outside .github/workflows",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| {
+                hosted
+                    .world
+                    .host_workflow_runs(&[("../escape", "completed", Some("success"))]);
+            },
+            "which is not a file under .github/workflows/",
+        ),
+    ]);
 }

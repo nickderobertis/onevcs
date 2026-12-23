@@ -2205,3 +2205,29 @@ fn a_sessions_change_moved_onto_another_base_is_still_the_one_it_reads_and_descr
     assert_eq!(hosted.world.change_request_body(1), EVIDENCE);
     assert_eq!(hosted.world.change_request_body(2), "");
 }
+
+#[test]
+fn a_listing_that_does_not_say_which_base_a_change_is_into_is_refused_rather_than_guessed() {
+    let hosted = Hosted::new(REVIEWED);
+    let token = hosted.change("feature/baseless", "feat: add the baseless thing");
+    hosted
+        .world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    hosted.world.answer_malformed("no-base");
+
+    let output = hosted
+        .world
+        .onevcs()
+        .args(["change", "show", &token])
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(
+        said.contains("GitHub listed change request 1 with no base branch"),
+        "{said}"
+    );
+}

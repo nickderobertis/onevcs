@@ -752,6 +752,22 @@ fn work_a_closed_change_request_left_unmerged_is_never_retired_by_a_sweep() {
     assert!(crate::retire::events(world, "branch-retired").is_empty());
 }
 
+#[test]
+fn work_whose_change_request_was_moved_onto_another_base_is_kept_open_by_a_sweep() {
+    // Somebody moved the change request onto another base on the host. It is still the
+    // branch's open change request, never one closed without merging.
+    let estate = slotted();
+    let world = estate.world();
+    let moved = estate.opened("feature/moved");
+    world.person_retargets(moved.number, "release");
+    let before = estate.holders(&moved.branch);
+    let entry = estate.sweep(None)[&moved.branch].clone();
+    assert_eq!(entry["class"], "keep", "{entry}");
+    assert_eq!(entry["reason"], "open-change-request", "{entry}");
+    assert_eq!(estate.holders(&moved.branch), before);
+    assert!(crate::retire::events(world, "branch-retired").is_empty());
+}
+
 /// The one answer the host-answers directory of `world` holds, and where.
 fn stored_answer(world: &World) -> (PathBuf, Value) {
     let mut files: Vec<PathBuf> = std::fs::read_dir(world.home().join("host-answers"))

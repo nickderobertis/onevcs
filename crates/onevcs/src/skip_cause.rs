@@ -255,36 +255,32 @@ fn mentions_draft(text: &str) -> bool {
 }
 
 /// Every check's classification, by name, from the host's answer about them: `answer`
-/// is one source per check in `checks`' order, or the reason none could be read.
+/// is one source per check in `checks`' order — a check it holds no source for is one
+/// the host could not tie to a run — or the reason none could be read.
 pub(crate) fn classify_all(
     checks: &[crate::host::Check],
     answer: Result<Vec<Option<SkippedCheckSource>>, String>,
 ) -> BTreeMap<String, Skip> {
     match answer {
-        Ok(sources) if sources.len() == checks.len() => checks
+        Ok(sources) => checks
             .iter()
-            .zip(&sources)
-            .map(|(check, source)| (check.name.clone(), classify(&check.name, source.as_ref())))
+            .enumerate()
+            .map(|(at, check)| {
+                let source = sources.get(at).and_then(Option::as_ref);
+                (check.name.clone(), classify(&check.name, source))
+            })
             .collect(),
-        Ok(_) => unread(
-            checks,
-            "the host answered about a different number of checks",
-        ),
-        Err(because) => unread(checks, &because),
+        Err(because) => checks
+            .iter()
+            .map(|check| {
+                (
+                    check.name.clone(),
+                    not_run(format!(
+                        "where {:?} came from could not be read: {because}",
+                        check.name
+                    )),
+                )
+            })
+            .collect(),
     }
-}
-
-fn unread(checks: &[crate::host::Check], because: &str) -> BTreeMap<String, Skip> {
-    checks
-        .iter()
-        .map(|check| {
-            (
-                check.name.clone(),
-                not_run(format!(
-                    "where {:?} came from could not be read: {because}",
-                    check.name
-                )),
-            )
-        })
-        .collect()
 }
