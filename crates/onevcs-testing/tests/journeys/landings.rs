@@ -786,11 +786,15 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let _ = remote.merged_head(&change);
     let _ = remote.merge_time(&change);
     assert!(matches!(merged, Ok(MergeOutcome::Merged(_))), "{merged:?}");
-    let after = remote.find_open_changes_from("feature/one").expect("listed");
+    let after = remote
+        .find_open_changes_from("feature/one")
+        .expect("listed");
     assert!(after.is_empty(), "a merged change is not open: {after:?}");
     let closed = open(remote.as_ref(), "feature/two", "main");
     host.close_unmerged(&closed.id).expect("a person closes it");
-    let shut = remote.find_open_changes_from("feature/two").expect("listed");
+    let shut = remote
+        .find_open_changes_from("feature/two")
+        .expect("listed");
     assert!(shut.is_empty(), "a closed change is not open: {shut:?}");
     let _ = remote.reopen_change(&closed.id);
     let withdrawn = open(remote.as_ref(), "feature/three", "main");
