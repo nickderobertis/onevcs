@@ -1300,3 +1300,138 @@ fn a_gitmodules_file_git_cannot_read_refuses_the_staging_and_restores_the_index(
     assert_eq!(standing(world, &worktree, &files), before);
     assert!(world.events_of(&token, "commit-preserved").is_empty());
 }
+
+#[test]
+fn a_staged_listing_git_cannot_hand_back_as_text_is_refused_rather_than_read_as_no_gitlinks() {
+    use crate::gitlinks::{half_staged_work, nested_repository, standing, WORK_FILES};
+    use std::os::unix::ffi::OsStrExt;
+
+    if cfg!(target_vendor = "apple") {
+        // Apple's filesystems refuse a name that is not UTF-8, which is this
+        // journey's whole premise.
+        return;
+    }
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/undecodable-path"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    std::fs::write(
+        worktree.join(std::ffi::OsStr::from_bytes(b"latin-\xe9.txt")),
+        "a name that is not UTF-8\n",
+    )
+    .expect("a file whose name is not UTF-8");
+    let before = standing(world, &worktree, &WORK_FILES);
+
+    // Read as no gitlinks at all, the listing would have let the undeclared nested
+    // repository beside that file be committed.
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("could not be read whole as text"))
+        .stderr(predicate::str::contains("nothing was committed"));
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn an_index_that_cannot_be_copied_aside_refuses_before_anything_is_staged() {
+    use crate::gitlinks::{half_staged_work, index_backup, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/no-room-for-the-copy"]);
+    half_staged_work(world, &worktree);
+    // A directory where the copy goes, which no copy can be written over.
+    let backup = index_backup(world, &worktree);
+    std::fs::create_dir_all(backup.join("occupied")).expect("a directory in the copy's place");
+    let before = standing(world, &worktree, &WORK_FILES);
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("keep the index before staging"));
+    // Nothing was staged: the index is byte for byte what it was, unstaged work and all.
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+
+    std::fs::remove_dir_all(&backup).expect("the directory removed");
+    close_session(world, &token).assert().success();
+}
+
+#[test]
+fn an_index_that_cannot_be_put_back_is_reported_and_its_copy_is_kept() {
+    use crate::gitlinks::{half_staged_work, index_backup, index_file, nested_repository, AtGit};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/index-in-the-way"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    let before = std::fs::read(index_file(world, &worktree)).expect("the index's bytes");
+    // As the staged listing is asked for, the index's path becomes a directory: the
+    // listing fails, and the copy cannot be renamed over it.
+    let moment = AtGit::new(
+        world,
+        "ls-files --stage -z",
+        "rm -f \"$INDEX\" && mkdir -p \"$INDEX/occupied\"\n",
+    );
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+
+    let backup = index_backup(world, &worktree);
+    close
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "put the index back as it was before staging",
+        ))
+        .stderr(predicate::str::contains(
+            backup.file_name().unwrap().to_string_lossy().into_owned(),
+        ));
+    assert!(moment.reached(), "the index was taken away mid-staging");
+    assert_eq!(
+        std::fs::read(&backup).expect("the copy is kept where the refusal names it"),
+        before,
+        "the copy is the index as it was before staging"
+    );
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn a_failed_staging_over_no_index_leaves_none_and_an_index_it_cannot_remove_is_reported() {
+    use crate::gitlinks::{index_file, AtGit};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/no-index-and-no-staging"]);
+    std::fs::write(worktree.join("work.txt"), "work\n").expect("some work");
+    let index = index_file(world, &worktree);
+    std::fs::remove_file(&index).expect("the index removed, as a crash mid-write leaves it");
+
+    // Staging is refused by a lock somebody else holds, and writes no index: there is
+    // still none afterwards, and the refusal is git's own.
+    let moment = AtGit::new(world, "add -A", ": >\"$INDEX.lock\"\n");
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+    close
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("index.lock"));
+    assert!(moment.reached());
+    assert!(!index.exists(), "no index was there, and none is now");
+    let mut lock = index.clone().into_os_string();
+    lock.push(".lock");
+    std::fs::remove_file(lock).expect("the lock released");
+
+    // Staging leaves something at the index's path that cannot be removed: the
+    // refusal says the index could not be put back, naming where.
+    let moment = AtGit::new(world, "add -A", "mkdir -p \"$INDEX/occupied\"\n");
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+    close.assert().failure().stderr(predicate::str::contains(
+        "put the index back as it was before staging",
+    ));
+    assert!(moment.reached());
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}

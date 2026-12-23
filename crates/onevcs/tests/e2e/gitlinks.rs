@@ -131,3 +131,90 @@ pub fn undeclare(worktree: &Path, undeclaring: Option<&str>) {
         Some(body) => declare(worktree, body),
     }
 }
+
+/// Where a staging keeps its copy of the index beside it until the staging is decided.
+///
+/// Unix only, like the journeys that put something in its way.
+#[cfg(unix)]
+pub fn index_backup(world: &World, worktree: &Path) -> PathBuf {
+    let index = index_file(world, worktree);
+    let mut name = index.file_name().expect("the index's name").to_owned();
+    name.push(".onevcs-before-staging");
+    index.with_file_name(name)
+}
+
+/// A `git` on the binary's `PATH` that, the first time it is asked for a command ending in `args`,
+/// runs `script` under `sh` in the directory it was run in — with `INDEX` and `BACKUP`
+/// set to the worktree's index and its staging copy — and then runs the real git with
+/// those arguments. Every other command, and that one itself, is the real git.
+///
+/// It is how a journey makes the filesystem refuse at one named moment of a staging,
+/// which no wait could arrange.
+#[cfg(unix)]
+pub struct AtGit {
+    bin: PathBuf,
+    armed: PathBuf,
+    args: String,
+    real: PathBuf,
+}
+
+#[cfg(unix)]
+impl AtGit {
+    /// Arm `script` for the first `git <args>`.
+    pub fn new(world: &World, args: &str, script: &str) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin = world.path("at-git-bin");
+        std::fs::create_dir_all(&bin).expect("the shim's directory");
+        std::fs::write(bin.join("moment.sh"), script).expect("the moment's script");
+        let shim = bin.join("git");
+        std::fs::write(
+            &shim,
+            r#"#!/bin/sh
+case " $*" in *" $AT_GIT_ARGS") asked=1 ;; *) asked=0 ;; esac
+if [ "$asked" = 1 ] && [ -f "$AT_GIT_ARMED" ]; then
+  rm -f "$AT_GIT_ARMED"
+  INDEX="$("$REAL_GIT" rev-parse --path-format=absolute --git-path index)"
+  BACKUP="$INDEX.onevcs-before-staging"
+  export INDEX BACKUP
+  sh "$AT_GIT_SCRIPT" >/dev/null 2>&1
+fi
+exec "$REAL_GIT" "$@"
+"#,
+        )
+        .expect("the shim");
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))
+            .expect("the shim is executable");
+        let armed = bin.join("armed");
+        std::fs::write(&armed, "").expect("armed");
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join("git"))
+            .find(|candidate| candidate.is_file())
+            .expect("git is on PATH");
+        Self {
+            bin,
+            armed,
+            args: args.to_owned(),
+            real,
+        }
+    }
+
+    /// `command`, with the shim ahead of the real `git` on its `PATH`.
+    pub fn around(&self, command: &mut assert_cmd::Command) {
+        let mut paths = vec![self.bin.clone()];
+        paths.extend(std::env::split_paths(
+            &std::env::var_os("PATH").unwrap_or_default(),
+        ));
+        command
+            .env("PATH", std::env::join_paths(paths).expect("a PATH"))
+            .env("REAL_GIT", &self.real)
+            .env("AT_GIT_ARGS", &self.args)
+            .env("AT_GIT_ARMED", &self.armed)
+            .env("AT_GIT_SCRIPT", self.bin.join("moment.sh"));
+    }
+
+    /// Whether the moment came, so a journey's premise is proved built.
+    pub fn reached(&self) -> bool {
+        !self.armed.exists()
+    }
+}

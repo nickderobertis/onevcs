@@ -2570,3 +2570,56 @@ fn a_slot_whose_cleanup_fails_is_not_handed_to_the_next_session() {
     assert_eq!(fixture.world.git(&again, &["status", "--porcelain"]), "");
     close(&fixture, &third);
 }
+
+#[test]
+fn a_preservation_drops_its_copy_of_the_index_and_one_it_cannot_drop_costs_it_nothing() {
+    use crate::gitlinks::{index_backup, AtGit};
+
+    let fixture = pooled(&sized(1, "unlimited"));
+    let world = &fixture.world;
+    let (first, worktree, _) = open(&fixture, &["--branch", "feature/copy-left-behind"]);
+    std::fs::write(worktree.join("work.txt"), "work\n").expect("some work");
+    let backup = index_backup(world, &worktree);
+
+    // The copy cannot be removed once the staging is kept: the work is preserved and
+    // the slot returned all the same, since the copy is only ever a way back.
+    let moment = AtGit::new(
+        world,
+        "ls-files --stage -z",
+        "rm -f \"$BACKUP\" && mkdir -p \"$BACKUP/occupied\"\n",
+    );
+    let mut close_it = world.onevcs();
+    close_it.args(["session", "close", &first]);
+    moment.around(&mut close_it);
+    close_it.assert().success();
+    assert!(
+        moment.reached(),
+        "the copy was put out of reach mid-staging"
+    );
+    assert_eq!(
+        world.git(
+            &fixture.checkout,
+            &["show", "feature/copy-left-behind:work.txt"]
+        ),
+        "work"
+    );
+    assert!(backup.is_dir(), "what could not be removed is left");
+    std::fs::remove_dir_all(&backup).expect("the leftover removed");
+
+    // Ordinarily the copy goes as soon as the staging is kept.
+    let (second, again, _) = open(&fixture, &["--branch", "feature/copy-dropped"]);
+    assert_eq!(again, worktree, "the same slot, whose git directory stays");
+    std::fs::write(again.join("work.txt"), "more work\n").expect("some work");
+    close(&fixture, &second);
+    assert_eq!(
+        world.git(
+            &fixture.checkout,
+            &["show", "feature/copy-dropped:work.txt"]
+        ),
+        "more work"
+    );
+    assert!(
+        !backup.exists(),
+        "the copy is dropped once the staging is kept"
+    );
+}

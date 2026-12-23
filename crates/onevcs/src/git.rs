@@ -4073,6 +4073,17 @@ impl IndexBackup {
 /// beside an unchanged gitlink makes an undeclared gitlink exactly as adding one does.
 pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
     let staged = checked(&["ls-files", "--stage", "-z"], Some(cwd))?;
+    if !staged_listing_whole(cwd, &staged)? {
+        return Err(Error::Invalid {
+            reason: format!(
+                "the staged index of {} could not be read whole as text — a path in it is \
+                 not UTF-8, or git's answer was cut short — so whether it holds a gitlink \
+                 `.gitmodules` does not declare cannot be told, and nothing was committed. \
+                 Rename any path that is not UTF-8, then ask again",
+                cwd.display()
+            ),
+        });
+    }
     let gitlinks = staged_gitlinks(&staged.stdout);
     if gitlinks.is_empty() {
         return Ok(gitlinks);
@@ -4082,6 +4093,26 @@ pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
         .into_iter()
         .filter(|path| !declared.contains(path))
         .collect())
+}
+
+/// Whether a `ls-files --stage -z` answer is the whole listing.
+///
+/// A listing that is not text reads as empty, which would read as an index holding no
+/// gitlink at all — so an empty one is held to the quoted listing, which
+/// `core.quotePath` keeps ASCII whatever the paths' bytes, and a pipe that failed is
+/// never whole.
+fn staged_listing_whole(cwd: &Path, listed: &Output) -> Result<bool> {
+    if !listed.read_failures.is_empty() {
+        return Ok(false);
+    }
+    if !listed.stdout.is_empty() {
+        return Ok(true);
+    }
+    let quoted = checked(
+        &["-c", "core.quotePath=true", "ls-files", "--stage"],
+        Some(cwd),
+    )?;
+    Ok(quoted.read_failures.is_empty() && quoted.stdout.is_empty())
 }
 
 /// The paths a `ls-files --stage -z` answer holds as gitlinks (mode `160000`), each
