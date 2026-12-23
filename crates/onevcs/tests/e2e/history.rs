@@ -1870,10 +1870,13 @@ fn a_working_trees_files_are_what_git_does_not_ignore_with_symlinks_unfollowed()
     write(&repo, "tracked.txt", "tracked\n");
     write(&repo, "dir/tracked.txt", "tracked below\n");
     write(&repo, "gone.txt", "deleted from the tree\n");
+    write(&repo, "removed/kept.txt", "deleted with its directory\n");
+    write(&repo, "removed/deep/kept.txt", "and with one above it\n");
     write(&repo, ".gitignore", "*.log\n");
     write(&repo, "dir/.gitignore", "local-only.txt\n");
     scratch.commit(&repo, "seed");
     std::fs::remove_file(repo.join("gone.txt")).expect("a tracked file deleted");
+    std::fs::remove_dir_all(repo.join("removed")).expect("a tracked directory deleted");
 
     write(&repo, "untracked.txt", "nobody added this\n");
     write(&repo, "dir/sub/untracked.txt", "nor this\n");
@@ -2481,23 +2484,14 @@ fn an_origin_git_rewrites_to_github_is_fetched_from_github() {
     scratch.assert_home_untouched();
 }
 
-/// The host stops serving a change request between listing it and fetching it, a
-/// window milliseconds wide — so it is arranged rather than waited for, the way
-/// `racing.rs` arranges its windows: `git` is a shim that, at the first `fetch`, deletes
-/// the host's ref and then runs the real git. The one fetch of both then fails, and each
-/// is fetched and answered for itself.
+/// Arrange for `action`, a shell command, to run between a fetch's listing of the host
+/// and the fetch itself: a window milliseconds wide, so it is arranged rather than waited
+/// for, the way `racing.rs` arranges its windows. `git` becomes a shim that runs `action`
+/// at the first `fetch` and then the real git, which `action` may call as `"$real"`. The
+/// path answered exists once the action has run.
 #[cfg(unix)]
-#[test]
-fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
-    use history::ChangeFetch;
+fn before_the_first_fetch(scratch: &Scratch, action: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    let scratch = Scratch::new();
-    let hosted = hosted(&scratch);
-    let host = hosted.host.to_str().expect("a UTF-8 path");
-    scratch.git(
-        &hosted.author,
-        &["push", "--quiet", host, "main:refs/pull/3/head"],
-    );
     let found = Command::new("sh")
         .args(["-c", "command -v git"])
         .output()
@@ -2511,11 +2505,11 @@ fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
     let shim = bin.join("git");
     let script = format!(
         "#!/bin/sh\n\
+         real='{real}'\n\
          if [ \"$1\" = fetch ] && [ ! -e '{fired}' ]; then\n\
-         : > '{fired}'\n\
-         '{real}' --git-dir='{host}' update-ref -d refs/pull/3/head\n\
+         {action} && : > '{fired}'\n\
          fi\n\
-         exec '{real}' \"$@\"\n",
+         exec \"$real\" \"$@\"\n",
         fired = fired.display(),
     );
     std::fs::write(&shim, script).expect("the shim");
@@ -2526,6 +2520,26 @@ fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
         .expect("a PATH");
     std::env::set_var("PATH", path);
+    fired
+}
+
+/// The host stops serving a change request between listing it and fetching it. The one
+/// fetch of both then fails, and each is fetched and answered for itself.
+#[cfg(unix)]
+#[test]
+fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    scratch.git(
+        &hosted.author,
+        &["push", "--quiet", host, "main:refs/pull/3/head"],
+    );
+    let fired = before_the_first_fetch(
+        &scratch,
+        &format!("\"$real\" --git-dir='{host}' update-ref -d refs/pull/3/head"),
+    );
 
     let fetched = history::fetch_changes(&hosted.checkout, &[change(3), change(1)])
         .expect("the fetch answers");
@@ -2543,6 +2557,73 @@ fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
                     head: hosted.first.clone()
                 }
             ),
+        ]
+    );
+    scratch.assert_home_untouched();
+}
+
+/// The host goes away between listing the change requests and fetching them: every one is
+/// answered as unreachable, none as missing, and no copy is kept.
+#[cfg(unix)]
+#[test]
+fn a_host_that_goes_away_after_listing_answers_every_change_request_unreachable() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let fired = before_the_first_fetch(&scratch, &format!("mv '{host}' '{host}.away'"));
+
+    let fetched = history::fetch_changes(&hosted.checkout, &[change(2), change(1)])
+        .expect("the fetch answers");
+    assert!(
+        fired.exists(),
+        "the host went away between listing and fetching"
+    );
+    let numbers: Vec<u64> = fetched.iter().map(|answer| answer.change.0.get()).collect();
+    assert_eq!(numbers, vec![2, 1]);
+    for answer in &fetched {
+        assert!(
+            matches!(&answer.outcome, ChangeFetch::Unreachable { detail } if detail.contains("widget.git")),
+            "{answer:?}"
+        );
+        assert_eq!(
+            history::change_head(&hosted.checkout, answer.change).expect("the read answers"),
+            None
+        );
+    }
+    scratch.assert_home_untouched();
+}
+
+/// The host serves the change request and this repository cannot keep it, because another
+/// git holds the lock on the ref it is kept under: a fault here, never an answer about the
+/// host. Once the lock is gone the same call answers.
+#[test]
+fn a_change_request_whose_local_ref_is_locked_is_an_error_until_the_lock_goes() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let kept = hosted.checkout.join(".git/refs/onevcs/changes/1");
+    std::fs::create_dir_all(&kept).expect("the ref's directory");
+    let lock = kept.join("head.lock");
+    std::fs::write(&lock, "").expect("another git's lock");
+
+    let asked = [change(2), change(1)];
+    let error = history::fetch_changes(&hosted.checkout, &asked)
+        .expect_err("a ref that cannot be written is a fault");
+    assert!(error.to_string().contains("cannot lock ref"), "{error}");
+    assert_eq!(
+        history::change_head(&hosted.checkout, change(1)).expect("the read answers"),
+        None
+    );
+
+    std::fs::remove_file(&lock).expect("the lock goes");
+    let fetched = history::fetch_changes(&hosted.checkout, &asked).expect("the fetch answers");
+    let available = |head: &Sha| ChangeFetch::Available { head: head.clone() };
+    assert_eq!(
+        outcomes(&fetched),
+        vec![
+            (2, available(&hosted.second)),
+            (1, available(&hosted.first))
         ]
     );
     scratch.assert_home_untouched();

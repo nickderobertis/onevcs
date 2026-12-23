@@ -4694,6 +4694,27 @@ fn the_history_section_declares_the_working_tree_reads_and_change_request_histor
     };
     let _ = outcome;
 
+    // The trait implementations `docs/inferred-surface.md` promises a caller, and that a
+    // caller can build each struct: none of them is `#[non_exhaustive]`.
+    fn keyed<T: std::fmt::Debug + Clone + Ord + std::hash::Hash>() {}
+    fn copied<T: Copy>() {}
+    fn compared<T: std::fmt::Debug + Clone + Eq>() {}
+    keyed::<ChangeNumber>();
+    keyed::<WorktreeFile>();
+    keyed::<WorktreeFileKind>();
+    copied::<ChangeNumber>();
+    copied::<WorktreeFileKind>();
+    compared::<FetchedChange>();
+    compared::<ChangeFetch>();
+    let _ = WorktreeFile {
+        path: PathBuf::new(),
+        kind: WorktreeFileKind::File,
+    };
+    let _ = FetchedChange {
+        change: ChangeNumber(NonZeroU64::MIN),
+        outcome: ChangeFetch::NoOrigin,
+    };
+
     let declarations = amendment_declaring("pub mod history");
     let rustdoc =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))

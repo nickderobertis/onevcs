@@ -1986,7 +1986,7 @@ mod change_fetch_classification {
     }
 
     #[test]
-    fn a_host_never_reached_is_unreachable() {
+    fn a_host_never_reached_or_unavailable_is_unreachable() {
         let failures = [
             "fatal: unable to access 'https://github.com/acme-corp/widget.git/': Could not \
              resolve host: github.com"
