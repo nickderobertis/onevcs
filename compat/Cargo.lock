@@ -1139,41 +1139,6 @@ dependencies = [
 [[package]]
 name = "onevcs"
 version = "0.77.1"
-dependencies = [
- "clap",
- "dunce",
- "filetime",
- "flate2",
- "fs4",
- "git2",
- "globset",
- "icu_normalizer",
- "icu_properties",
- "libc",
- "libz-sys",
- "minijinja",
- "onemessagebus 0.11.0",
- "onevcs-usage 0.1.1",
- "onevcs-usage-report 0.1.2",
- "privateterms",
- "schemars",
- "semver",
- "serde",
- "serde-saphyr",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror",
- "time",
- "toml",
- "url",
- "windows-sys 0.61.2",
- "zip",
-]
-
-[[package]]
-name = "onevcs"
-version = "0.77.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b00bc32b05a577e9764b8a105f2201e78254b5afa3af7ac5e94a50473fca74f"
 dependencies = [
@@ -1209,6 +1174,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "onevcs"
+version = "0.78.0"
+dependencies = [
+ "clap",
+ "dunce",
+ "filetime",
+ "flate2",
+ "fs4",
+ "git2",
+ "globset",
+ "icu_normalizer",
+ "icu_properties",
+ "libc",
+ "libz-sys",
+ "minijinja",
+ "onemessagebus 0.11.0",
+ "onevcs-usage 0.1.1",
+ "onevcs-usage-report 0.1.2",
+ "privateterms",
+ "schemars",
+ "semver",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "time",
+ "toml",
+ "url",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "onevcs-envelope-compat"
 version = "0.0.0"
 dependencies = [
@@ -1216,9 +1216,9 @@ dependencies = [
  "onevcs 0.32.2",
  "onevcs 0.40.1",
  "onevcs 0.77.1",
- "onevcs 0.77.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "onevcs 0.78.0",
  "onevcs-testing 0.23.17",
- "onevcs-testing 0.23.17 (registry+https://github.com/rust-lang/crates.io-index)",
+ "onevcs-testing 0.23.18",
  "serde_json",
  "serde_yaml_ng",
 ]
@@ -1226,6 +1226,8 @@ dependencies = [
 [[package]]
 name = "onevcs-testing"
 version = "0.23.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "513b1448f646c70690817ea1b4c7404117c453f91742233f94e7e7a468614c0f"
 dependencies = [
  "flate2",
  "onevcs 0.77.1",
@@ -1239,12 +1241,10 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.23.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "513b1448f646c70690817ea1b4c7404117c453f91742233f94e7e7a468614c0f"
+version = "0.23.18"
 dependencies = [
  "flate2",
- "onevcs 0.77.1 (registry+https://github.com/rust-lang/crates.io-index)",
+ "onevcs 0.78.0",
  "serde",
  "serde_json",
  "sha2",
