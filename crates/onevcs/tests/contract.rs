@@ -13092,3 +13092,55 @@ fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contrac
     let (artifact, _) = stated.split_once('`').expect("the name is closed");
     assert_eq!(fixture["artifact_name"], artifact);
 }
+
+#[test]
+fn a_reopen_that_restored_no_base_is_declared_and_serialized_as_the_amendment_spells_it() {
+    let declarations = amendment_declaring("pub struct ReopenRequest");
+    for declared in [
+        "pub restore_base_at: Option<Sha>,                    // omitted when None",
+        "pub struct Reopened { pub change: Url, pub restored_base: Option<String>, pub cost: \
+         ReadCost }",
+        "pub fn reopen_change(providers: &Providers, request: &ReopenRequest) -> \
+         Result<Reopened>;",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the amendment no longer declares: {declared}"
+        );
+    }
+    let (amendments, _) = regions();
+    for stated in [
+        "onevcs change reopen <CHANGE> [--restore-base-at <COMMIT>] [--repo <R>] [--json]",
+        "`\"restored_base\": null` in `--json`",
+        "one `change-reopened` `{change_url, restored_base, at}`\n(both `null` for a reopen \
+         that restored no base)",
+    ] {
+        assert!(
+            amendments.contains(stated),
+            "the amendment no longer states: {stated}"
+        );
+    }
+
+    // The types are the declared ones — these literals stop compiling otherwise — and
+    // serialize as the amendment says: an absent commit omitted, an absent restored base
+    // written as `null`.
+    let change = url::Url::parse("https://github.com/acme-corp/stacked/pull/2").expect("a URL");
+    let request = onevcs::ReopenRequest {
+        repo: "github.com/acme-corp/stacked".to_owned(),
+        change: change.clone(),
+        restore_base_at: None,
+    };
+    let written = serde_json::to_value(&request).expect("a request serializes");
+    assert!(written.get("restore_base_at").is_none(), "{written}");
+    let read: onevcs::ReopenRequest = serde_json::from_value(written).expect("and reads back");
+    assert_eq!(read, request);
+    let reopened = onevcs::Reopened {
+        change,
+        restored_base: None,
+        cost: onevcs::ReadCost::default(),
+    };
+    let written = serde_json::to_value(&reopened).expect("an answer serializes");
+    assert_eq!(written.get("restored_base"), Some(&serde_json::Value::Null));
+    let read: onevcs::Reopened = serde_json::from_value(written).expect("and reads back");
+    assert_eq!(read, reopened);
+}

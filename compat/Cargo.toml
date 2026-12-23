@@ -41,11 +41,25 @@ onevcs-envelope-era = { package = "onevcs", version = "=0.13.0" }
 # one on. Pinned exactly, for the reason above: the claim is about that build.
 # llmlint: ignore[crates_stay_in_one_cargo_workspace] a released build pinned exactly is the subject of the claim, and a workspace dependency could only name this build.
 onevcs-previous = { package = "onevcs", version = "=0.40.1" }
+# The latest release, which knows the `change-reopened` kind and holds a retarget's
+# removal of a restored base to it, so `tests/reopened.rs` holds it to reading the event
+# a plain reopen of this build writes. Pinned exactly, for the reason above.
+# llmlint: ignore[crates_stay_in_one_cargo_workspace] a released build pinned exactly is the subject of the claim, and a workspace dependency could only name this build.
+onevcs-reopen-era = { package = "onevcs", version = "=0.77.1" }
 # This build, linked beside the release so one journey writes a host's state with it
 # and reads that state back with the release. A path rather than a version, because
 # what writes the records has to be the tree under review.
 # llmlint: ignore[crates_stay_in_one_cargo_workspace] a project outside the workspace reaches the tree under review by path; there is no workspace dependency table it could inherit.
 onevcs-current = { package = "onevcs", path = "../crates/onevcs" }
+# The test host published beside 0.77.1, implementing its interfaces, so the same
+# journey asks 0.77.1's own retarget about the reopen this build recorded, over one
+# host document both test hosts share.
+# llmlint: ignore[crates_stay_in_one_cargo_workspace] a released build pinned exactly is the subject of the claim, and a workspace dependency could only name this build.
+onevcs-testing-reopen-era = { package = "onevcs-testing", version = "=0.23.17" }
+# This build's own test host, the `RemoteHost` a consumer drives `onevcs` with, so
+# `tests/reopened.rs` reopens a change request through this build's real operation.
+# llmlint: ignore[crates_stay_in_one_cargo_workspace] a project outside the workspace reaches the tree under review by path; there is no workspace dependency table it could inherit.
+onevcs-testing = { path = "../crates/onevcs-testing" }
 # `preserve_order`, as the workspace's own copy declares, so a round trip through
 # the fixture compares field for field rather than reordering it.
 # llmlint: ignore[crates_stay_in_one_cargo_workspace] a project outside the workspace has no workspace dependency table to inherit this from; it restates the workspace's own version and features.
