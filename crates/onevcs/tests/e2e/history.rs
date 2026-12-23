@@ -1837,6 +1837,9 @@ fn a_paths_working_tree_root_is_its_repositorys_linked_worktrees_or_submodules_a
         let into_tree = scratch.path("into-tree");
         std::os::unix::fs::symlink(repo.join("deep"), &into_tree).expect("a link");
         assert!(same_place(&root_of(&into_tree), &repo));
+        // A directory's name may end in a space, and the root answered keeps it.
+        let spaced = scratch.init("spaced ");
+        assert!(same_place(&root_of(&spaced), &spaced));
         let to_file = scratch.path("to-file");
         std::os::unix::fs::symlink(repo.join("deep/er/file.txt"), &to_file).expect("a link");
         assert!(same_place(&root_of(&to_file), &repo));
@@ -2010,11 +2013,54 @@ fn a_working_trees_files_are_what_git_does_not_ignore_with_symlinks_unfollowed()
         "a path in conflict is one entry, whatever stages the index holds"
     );
 
+    // An index git cannot read is a fault, never an empty tree.
+    std::fs::write(conflicted.join(".git/index"), "no index\n").expect("a corrupt index");
+    let error = history::worktree_files(&conflicted).expect_err("an unreadable index");
+    assert!(error.to_string().contains("ls-files"), "{error}");
+
     let outside = scratch.path("outside");
     std::fs::create_dir(&outside).expect("a plain directory");
     let error = history::worktree_files(&outside).expect_err("no working tree");
     assert!(error.to_string().contains("no git working tree"), "{error}");
     scratch.assert_home_untouched();
+}
+
+/// A tracked path this process may not look at is a fault, never a deleted file: the file
+/// itself, and a directory above it. Once it may, the same call lists it.
+#[cfg(unix)]
+#[test]
+fn a_tracked_path_behind_a_closed_directory_is_an_error_until_it_opens() {
+    use std::os::unix::fs::PermissionsExt;
+    for tracked in ["closed/file.txt", "closed/below/file.txt"] {
+        let scratch = Scratch::new();
+        let repo = scratch.init("closing");
+        write(&repo, tracked, "tracked\n");
+        scratch.commit(&repo, "seed");
+        let closed = repo.join("closed");
+        let permit = |mode| {
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode))
+                .expect("a mode");
+        };
+        permit(0o000);
+        // A process that ignores modes (root) cannot be refused this way.
+        let refusable = std::fs::symlink_metadata(repo.join(tracked)).is_err();
+        let refused = history::worktree_files(&repo);
+        permit(0o755);
+        if refusable {
+            let error = refused.expect_err("a path that cannot be looked at");
+            assert!(error.to_string().contains("cannot read"), "{error}");
+            assert!(error.to_string().contains("closed/"), "{error}");
+        }
+        let listed = history::worktree_files(&repo).expect("the listing answers");
+        assert_eq!(
+            listed,
+            vec![history::WorktreeFile {
+                path: PathBuf::from(tracked),
+                kind: history::WorktreeFileKind::File,
+            }]
+        );
+        scratch.assert_home_untouched();
+    }
 }
 
 #[test]
@@ -2484,13 +2530,14 @@ fn an_origin_git_rewrites_to_github_is_fetched_from_github() {
     scratch.assert_home_untouched();
 }
 
-/// Arrange for `action`, a shell command, to run between a fetch's listing of the host
-/// and the fetch itself: a window milliseconds wide, so it is arranged rather than waited
-/// for, the way `racing.rs` arranges its windows. `git` becomes a shim that runs `action`
-/// at the first `fetch` and then the real git, which `action` may call as `"$real"`. The
-/// path answered exists once the action has run.
+/// Arrange for `action`, a shell command, to run just before the first git command
+/// `command` names by its opening arguments: a window milliseconds wide, so it is arranged
+/// rather than waited for, the way `racing.rs` arranges its windows. `git` becomes a shim
+/// that runs `action` there once and then the real git, which `action` may call as
+/// `"$real"`; an `action` that exits answers in git's place. The path answered exists once
+/// the action has run.
 #[cfg(unix)]
-fn before_the_first_fetch(scratch: &Scratch, action: &str) -> PathBuf {
+fn before_the_first(scratch: &Scratch, command: &str, action: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let found = Command::new("sh")
         .args(["-c", "command -v git"])
@@ -2506,9 +2553,12 @@ fn before_the_first_fetch(scratch: &Scratch, action: &str) -> PathBuf {
     let script = format!(
         "#!/bin/sh\n\
          real='{real}'\n\
-         if [ \"$1\" = fetch ] && [ ! -e '{fired}' ]; then\n\
-         {action} && : > '{fired}'\n\
-         fi\n\
+         case \"$*\" in '{command}'*)\n\
+         if [ ! -e '{fired}' ]; then\n\
+         : > '{fired}'\n\
+         {action} || exit 97\n\
+         fi;;\n\
+         esac\n\
          exec \"$real\" \"$@\"\n",
         fired = fired.display(),
     );
@@ -2536,8 +2586,9 @@ fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
         &hosted.author,
         &["push", "--quiet", host, "main:refs/pull/3/head"],
     );
-    let fired = before_the_first_fetch(
+    let fired = before_the_first(
         &scratch,
+        "fetch",
         &format!("\"$real\" --git-dir='{host}' update-ref -d refs/pull/3/head"),
     );
 
@@ -2571,7 +2622,7 @@ fn a_host_that_goes_away_after_listing_answers_every_change_request_unreachable(
     let scratch = Scratch::new();
     let hosted = hosted(&scratch);
     let host = hosted.host.to_str().expect("a UTF-8 path");
-    let fired = before_the_first_fetch(&scratch, &format!("mv '{host}' '{host}.away'"));
+    let fired = before_the_first(&scratch, "fetch", &format!("mv '{host}' '{host}.away'"));
 
     let fetched = history::fetch_changes(&hosted.checkout, &[change(2), change(1)])
         .expect("the fetch answers");
@@ -2664,6 +2715,24 @@ fn a_call_for_more_change_requests_than_one_listing_names_answers_every_one() {
     scratch.assert_home_untouched();
 }
 
+/// A depth-1 clone of the hosted repository, its origin the GitHub URL git is told to
+/// fetch from the stand-in.
+fn shallow_checkout(scratch: &Scratch, hosted: &Hosted) -> PathBuf {
+    let url = onevcs::Url::from_directory_path(&hosted.host).expect("a file URL");
+    let shallow = scratch.path("shallow");
+    let at = shallow.to_str().expect("a UTF-8 path");
+    scratch.git(
+        scratch.dir.path(),
+        &["clone", "--quiet", "--depth", "1", url.as_str(), at],
+    );
+    let hosts = onevcs::Url::from_directory_path(&hosted.hosts).expect("a file URL");
+    let rewrite = format!("url.{hosts}.insteadOf");
+    scratch.git(&shallow, &["config", &rewrite, "https://github.com/"]);
+    let origin = "https://github.com/acme-corp/widget.git";
+    scratch.git(&shallow, &["remote", "set-url", "origin", origin]);
+    shallow
+}
+
 /// A depth-1 clone, as CI checks one out, fetches every commit a change request's head
 /// reaches, those below the clone's own boundary included, and stays the shallow clone it
 /// was. What it fetched outlives a `git gc`, which counts nothing below a boundary as
@@ -2686,18 +2755,7 @@ fn a_shallow_clone_fetches_a_change_requests_whole_history_and_stays_shallow() {
     let third = scratch.commit(author, "third");
     scratch.git(author, &["push", "--quiet", host, "HEAD:refs/pull/3/head"]);
 
-    let url = onevcs::Url::from_directory_path(&hosted.host).expect("a file URL");
-    let shallow = scratch.path("shallow");
-    let at = shallow.to_str().expect("a UTF-8 path");
-    scratch.git(
-        scratch.dir.path(),
-        &["clone", "--quiet", "--depth", "1", url.as_str(), at],
-    );
-    let hosts = onevcs::Url::from_directory_path(&hosted.hosts).expect("a file URL");
-    let rewrite = format!("url.{hosts}.insteadOf");
-    scratch.git(&shallow, &["config", &rewrite, "https://github.com/"]);
-    let origin = "https://github.com/acme-corp/widget.git";
-    scratch.git(&shallow, &["remote", "set-url", "origin", origin]);
+    let shallow = shallow_checkout(&scratch, &hosted);
 
     let held = |id: &Sha| {
         history::commit(&shallow, &id.0)
@@ -2719,6 +2777,16 @@ fn a_shallow_clone_fetches_a_change_requests_whole_history_and_stays_shallow() {
     // Cut from the boundary commit itself, which the clone holds and whose parent it lacks.
     fetch(3, &third);
     assert!(held(&middle), "the boundary commit's parent is here");
+    // A branch whose name ends as the ref of a change request the host lacks does: it is
+    // advertised for the same pattern, and names no change request.
+    let lookalike = "first:refs/heads/refs/pull/99/head";
+    scratch.git(author, &["push", "--quiet", host, lookalike]);
+    let fetched = history::fetch_changes(&shallow, &[change(99)]).expect("it answers");
+    assert_eq!(outcomes(&fetched), vec![(99, ChangeFetch::NotOnHost)]);
+    assert_eq!(
+        history::change_head(&shallow, change(99)).expect("the read answers"),
+        None
+    );
     // Asked again with its history held, and once more after its head moved on the host.
     fetch(3, &third);
     write(author, "third.txt", "third, again\n");
@@ -2749,5 +2817,128 @@ fn a_shallow_clone_fetches_a_change_requests_whole_history_and_stays_shallow() {
     assert!(!snapshot.path().join("tip.txt").exists());
     snapshot.close().expect("it closes");
     assert!(history::is_shallow(&shallow).expect("the read answers"));
+    scratch.assert_home_untouched();
+}
+
+/// A shallow clone's own refs cannot be written, because another git holds the lock: the
+/// ref a held change request is kept under, then the one its ancestors are. Each is a
+/// fault, and once the lock goes the same call answers and keeps both.
+#[test]
+fn a_shallow_clone_whose_refs_are_locked_is_an_error_until_the_lock_goes() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let author = &hosted.author;
+    scratch.git(author, &["checkout", "--quiet", "main"]);
+    let base = id_of(author, "HEAD");
+    write(author, "tip.txt", "tip\n");
+    let tip = scratch.commit(author, "tip");
+    let refs = ["main", "HEAD:refs/pull/3/head", "HEAD:refs/pull/4/head"];
+    scratch.git(author, &[&["push", "--quiet", host], &refs[..]].concat());
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let namespace = shallow.join(".git/refs/onevcs/changes");
+    let kept = |name: &str| {
+        let name = format!("refs/onevcs/changes/{name}");
+        let read = scratch.git_output(&shallow, &["rev-parse", "--verify", "--quiet", &name]);
+        read.status.success()
+    };
+    let ancestor = format!("ancestors/{}", base.0);
+
+    // Change 3 is fetched; change 4, the same head, is then held already.
+    for (number, locked) in [(3, ancestor.clone()), (4, "4/head".to_owned())] {
+        let lock = namespace.join(format!("{locked}.lock"));
+        std::fs::create_dir_all(lock.parent().expect("a directory")).expect("the ref's directory");
+        std::fs::write(&lock, "").expect("another git's lock");
+        let error = history::fetch_changes(&shallow, &[change(number)])
+            .expect_err("a ref that cannot be written is a fault");
+        assert!(error.to_string().contains("cannot lock ref"), "{error}");
+        assert!(!kept(&locked), "{locked}");
+
+        std::fs::remove_file(&lock).expect("the lock goes");
+        let fetched = history::fetch_changes(&shallow, &[change(number)]).expect("it answers");
+        let available = ChangeFetch::Available { head: tip.clone() };
+        assert_eq!(outcomes(&fetched), vec![(number, available)]);
+        assert!(kept(&locked), "{locked}");
+        assert!(kept(&ancestor));
+    }
+    scratch.assert_home_untouched();
+}
+
+/// A shallow clone's record of its boundary names a commit the clone no longer holds, as
+/// one pruned since: the change request is fetched whole all the same. A record git cannot
+/// read is a fault.
+#[test]
+fn a_shallow_clone_naming_a_boundary_it_lacks_still_fetches_and_an_unreadable_one_is_an_error() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let record = shallow.join(".git/shallow");
+    let mut boundary = std::fs::read_to_string(&record).expect("the boundary");
+    boundary.push_str(&format!("{}\n", "a".repeat(40)));
+    std::fs::write(&record, &boundary).expect("a boundary commit not held");
+    let fetched = history::fetch_changes(&shallow, &[change(1)]).expect("the fetch answers");
+    let head = hosted.first.clone();
+    assert_eq!(
+        outcomes(&fetched),
+        vec![(1, ChangeFetch::Available { head })]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&record).expect("the boundary"),
+        boundary
+    );
+
+    std::fs::write(&record, "no commit\n").expect("a record git cannot read");
+    let error = history::fetch_changes(&shallow, &[change(1)]).expect_err("a corrupt boundary");
+    assert!(error.to_string().contains("shallow"), "{error}");
+    scratch.assert_home_untouched();
+}
+
+/// Another git fetches the rest of a shallow clone's history while its boundary is being
+/// read, and takes the record of it away: a fault, and the same call then answers.
+#[cfg(unix)]
+#[test]
+fn a_clone_unshallowed_while_its_boundary_is_read_is_an_error_and_then_answers() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let fired = before_the_first(
+        &scratch,
+        "rev-parse --git-path shallow",
+        "\"$real\" fetch --quiet --unshallow",
+    );
+    let error = history::fetch_changes(&shallow, &[change(2)]).expect_err("no boundary to read");
+    assert!(fired.exists(), "the clone was unshallowed midway");
+    assert!(error.to_string().contains("cannot read"), "{error}");
+    let fetched = history::fetch_changes(&shallow, &[change(2)]).expect("the fetch answers");
+    let head = hosted.second.clone();
+    assert_eq!(
+        outcomes(&fetched),
+        vec![(2, ChangeFetch::Available { head })]
+    );
+    scratch.assert_home_untouched();
+}
+
+/// A listing that names something other than a commit for a change request is a fault, and
+/// nothing is kept from it.
+#[cfg(unix)]
+#[test]
+fn a_listing_that_names_no_commit_for_a_change_request_is_an_error() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let fired = before_the_first(
+        &scratch,
+        "ls-remote",
+        "printf 'no-commit\\trefs/pull/1/head\\n'; exit 0",
+    );
+    let error = history::fetch_changes(&hosted.checkout, &[change(1)]).expect_err("no commit id");
+    assert!(fired.exists(), "the listing was answered in git's place");
+    assert!(error.to_string().contains("is not a commit id"), "{error}");
+    assert_eq!(
+        history::change_head(&hosted.checkout, change(1)).expect("the read answers"),
+        None
+    );
     scratch.assert_home_untouched();
 }

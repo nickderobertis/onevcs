@@ -921,12 +921,16 @@ impl Drop for Snapshot {
     }
 }
 
+/// The one path git printed, bytes and spaces alike, less the line's own end.
+fn printed_path(output: &Plain) -> &[u8] {
+    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    printed.strip_suffix(b"\r").unwrap_or(printed)
+}
+
 /// A path git owns for `repo`, resolved by git and made absolute against `repo`.
 fn git_owned(repo: &Path, name: &str) -> Result<PathBuf> {
     let output = checked(repo, &["rev-parse", "--git-path", name])?;
-    // The path as git printed it, bytes and spaces alike, less the line's own end.
-    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-    let printed = printed.strip_suffix(b"\r").unwrap_or(printed);
+    let printed = printed_path(&output);
     if printed.is_empty() {
         return Err(invalid(format!(
             "git named no {name} directory for {}",
@@ -1127,19 +1131,15 @@ fn writable(path: &Path) {
 pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>> {
     let resolved = std::fs::canonicalize(start).map_err(crate::error::at("resolve", start))?;
     let resolved = git::git_path(&resolved).to_path_buf();
-    let directory = if resolved.is_dir() {
-        resolved
-    } else {
-        resolved
-            .parent()
-            .map(Path::to_path_buf)
-            .ok_or_else(|| invalid(format!("{} has no directory", start.display())))?
+    // A file is in the working tree its directory is in.
+    let directory = match resolved.parent() {
+        Some(parent) if !resolved.is_dir() => parent,
+        _ => &resolved,
     };
     let args = ["rev-parse", "--show-toplevel"];
-    let output = run(&directory, &args)?;
+    let output = run(directory, &args)?;
     if output.status == 0 {
-        let root = trimmed(&output);
-        return Ok((!root.is_empty()).then(|| PathBuf::from(root)));
+        return Ok(Some(path_of(printed_path(&output))));
     }
     // git's two answers for a directory no working tree holds: outside any repository,
     // and inside one with no working tree (a bare repository, or its `.git` directory).
@@ -1148,7 +1148,7 @@ pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>> {
     {
         Ok(None)
     } else {
-        Err(failed(&directory, &args, &output))
+        Err(failed(directory, &args, &output))
     }
 }
 
@@ -1402,7 +1402,7 @@ pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<Fetche
     for (change, head) in advertised {
         // Asked only of a shallow clone: elsewhere git's own negotiation decides what
         // is missing, and a head already held costs nothing to fetch again.
-        if !boundary.is_empty() && holds_whole(repo, &[&head.0])? {
+        if !boundary.is_empty() && holds_whole(repo, std::slice::from_ref(&head))? {
             checked(repo, &["update-ref", &local_change_ref(change), &head.0])?;
             outcomes.insert(change, ChangeFetch::Available { head });
         } else {
@@ -1499,11 +1499,10 @@ enum Negotiation {
     Afresh,
 }
 
-fn negotiation(repo: &Path, boundary: &[String]) -> Result<Negotiation> {
-    let ids: Vec<&str> = boundary.iter().map(String::as_str).collect();
-    Ok(if ids.is_empty() {
+fn negotiation(repo: &Path, boundary: &[Sha]) -> Result<Negotiation> {
+    Ok(if boundary.is_empty() {
         Negotiation::Ordinary
-    } else if holds_whole(repo, &ids)? {
+    } else if holds_whole(repo, boundary)? {
         Negotiation::PastBoundary
     } else {
         Negotiation::Afresh
@@ -1511,39 +1510,47 @@ fn negotiation(repo: &Path, boundary: &[String]) -> Result<Negotiation> {
 }
 
 /// The commits `repo`'s history is cut at; none where it is not a shallow clone.
-fn shallow_boundary(repo: &Path) -> Result<Vec<String>> {
+fn shallow_boundary(repo: &Path) -> Result<Vec<Sha>> {
     if !is_shallow(repo)? {
         return Ok(Vec::new());
     }
     let path = git_owned(repo, "shallow")?;
     let listed = std::fs::read_to_string(&path).map_err(crate::error::at("read", &path))?;
-    listed
-        .lines()
-        .map(|line| object_name(&Sha(line.trim().to_owned())).map(str::to_owned))
-        .collect()
+    listed.lines().map(commit_id).collect()
+}
+
+/// A commit id git printed or recorded, refused where it is not one.
+fn commit_id(text: &str) -> Result<Sha> {
+    let id = Sha(text.trim().to_owned());
+    object_name(&id)?;
+    Ok(id)
 }
 
 /// Whether every commit these reach is held, looking past the shallow boundary.
-fn holds_whole(repo: &Path, ids: &[&str]) -> Result<bool> {
+fn holds_whole(repo: &Path, ids: &[Sha]) -> Result<bool> {
     let mut args = UNSHALLOWED.to_vec();
     args.extend(["rev-list", "--quiet", "--stdin"]);
-    let input = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    let input = ids
+        .iter()
+        .map(|id| format!("{}\n", id.0))
+        .collect::<String>();
     Ok(run_given(repo, &args, input.as_bytes())?.status == 0)
 }
 
 /// Keep what a shallow clone now holds below its boundary: git counts nothing there as
 /// reachable, so without a ref of its own the next `git gc` could delete it. A parent
 /// whose own history is incomplete is left alone, as a ref to it would be broken.
-fn keep_ancestors(repo: &Path, boundary: &[String]) -> Result<()> {
+fn keep_ancestors(repo: &Path, boundary: &[Sha]) -> Result<()> {
     let mut parents = std::collections::BTreeSet::new();
     for id in boundary {
-        if let Some(cut) = commit(repo, id)? {
-            parents.extend(cut.parents.into_iter().map(|parent| parent.0));
+        if let Some(cut) = commit(repo, &id.0)? {
+            parents.extend(cut.parents);
         }
     }
     let mut updates = String::new();
     for parent in &parents {
-        if holds_whole(repo, &[parent])? {
+        if holds_whole(repo, std::slice::from_ref(parent))? {
+            let parent = &parent.0;
             updates.push_str(&format!(
                 "update {CHANGES_NAMESPACE}/ancestors/{parent} {parent}\n"
             ));
@@ -1570,16 +1577,20 @@ fn refspec(change: ChangeNumber) -> String {
     )
 }
 
+/// The answer for a change request git has just fetched: the head its ref now holds.
 fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
-    let head = change_head(repo, change)?.ok_or_else(|| {
-        invalid(format!(
-            "git fetched change request {} into {} and left no {}",
-            change.0,
-            repo.display(),
-            local_change_ref(change)
-        ))
-    })?;
-    Ok(ChangeFetch::Available { head })
+    let kept = checked(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &local_change_ref(change),
+        ],
+    )?;
+    Ok(ChangeFetch::Available {
+        head: commit_id(&trimmed(&kept))?,
+    })
 }
 
 /// Fetch one change request on its own, answering for it alone.
@@ -1619,21 +1630,13 @@ fn advertised(
                 None => Err(failed(repo, &args, &output)),
             };
         }
-        // `ls-remote` matches a pattern against a ref name's tail, so each line is
-        // held to the exact name asked.
+        // `ls-remote` matches a pattern against a ref name's tail, so each change is
+        // answered only by the line of its exact ref.
         let listing = String::from_utf8_lossy(&output.stdout);
-        for line in listing.lines() {
-            let Some((id, name)) = line.split_once('\t') else {
-                continue;
-            };
-            if let Some(&change) = batch
-                .iter()
-                .zip(&names)
-                .find_map(|(change, asked)| (asked == name.trim()).then_some(change))
-            {
-                let head = Sha(id.trim().to_owned());
-                object_name(&head)?;
-                found.insert(change, head);
+        for (&change, name) in batch.iter().zip(&names) {
+            let exact = format!("\t{name}");
+            if let Some(id) = listing.lines().find_map(|line| line.strip_suffix(&exact)) {
+                found.insert(change, commit_id(id)?);
             }
         }
     }
@@ -1975,6 +1978,13 @@ mod change_fetch_classification {
             "fatal: unable to access 'https://github.com/acme-corp/widget.git/': The \
              requested URL returned error: 403"
                 .to_owned(),
+            // HTTPS, refused by status alone.
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': The \
+             requested URL returned error: 401"
+                .to_owned(),
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': The \
+             requested URL returned error: 404"
+                .to_owned(),
             // SSH, a key GitHub does not accept.
             format!("git@github.com: Permission denied (publickey).\n{SSH_TAIL}"),
             // SSH, a repository GitHub hides.
@@ -2002,6 +2012,17 @@ mod change_fetch_classification {
                  resolution\n{SSH_TAIL}"
             ),
             format!("ssh: connect to host github.com port 22: Connection timed out\n{SSH_TAIL}"),
+            format!("ssh: connect to host github.com port 22: Connection refused\n{SSH_TAIL}"),
+            format!("ssh: connect to host github.com port 22: No route to host\n{SSH_TAIL}"),
+            format!("ssh: connect to host github.com port 22: Network is unreachable\n{SSH_TAIL}"),
+            format!(
+                "kex_exchange_identification: read: Connection reset by peer\n\
+                 Connection reset by 192.0.2.1 port 22\n{SSH_TAIL}"
+            ),
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': Operation \
+             timed out after 300000 milliseconds with 0 bytes received"
+                .to_owned(),
+            "fatal: the remote end hung up unexpectedly".to_owned(),
             format!(
                 "fatal: '/srv/hosts/acme-corp/widget.git' does not appear to be a git \
                  repository\n{SSH_TAIL}"
