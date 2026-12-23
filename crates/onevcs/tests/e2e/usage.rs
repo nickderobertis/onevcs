@@ -222,8 +222,6 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     let through_naming = |path: &std::ffi::OsStr, real: Option<&Path>| fed(naming(path, real));
     let through = |path: &std::ffi::OsStr| through_naming(path, None);
     let asked = "api repos/acme/alpha/merges --input -";
-    #[cfg(unix)]
-    let unreadable = desk.path("unreadable").join("gh");
     #[cfg(not(unix))]
     let before_the_real_gh = vec![desk.shims(), stale.clone(), not_a_file];
     #[cfg(unix)]
@@ -274,12 +272,6 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         )
         .expect("not executable");
         before_the_real_gh.push(not_runnable);
-        // Nor is one that can be run and not read, which may be a shim.
-        std::fs::create_dir(unreadable.parent().expect("its directory")).expect("a directory");
-        std::fs::write(&unreadable, "#!/bin/sh\necho ran >&2\nexit 9\n").expect("a gh");
-        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o111))
-            .expect("unreadable");
-        before_the_real_gh.push(desk.path("unreadable"));
         before_the_real_gh
     };
     let to_the_real_gh = path(&[before_the_real_gh, vec![desk.gh.bin()]].concat());
@@ -311,6 +303,19 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
 
     // Once it is gone, the real gh is told the same, says the same, and exits the same.
     passes(&to_the_real_gh, None);
+
+    // One that can be run and not read may be a shim, and is passed over.
+    #[cfg(unix)]
+    let unreadable = {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = desk.path("unreadable");
+        let gh = directory.join("gh");
+        std::fs::create_dir(&directory).expect("a directory");
+        std::fs::write(&gh, "#!/bin/sh\necho ran >&2\nexit 9\n").expect("a gh");
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o111)).expect("unreadable");
+        passes(&path(&[desk.shims(), directory, desk.gh.bin()]), None);
+        gh
+    };
 
     // A gh that is a batch file is found as the recorder finds one: `gh.cmd` before `gh.bat` in
     // one directory, and either passes what it was given, and its exit status, through.
