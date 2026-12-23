@@ -3986,6 +3986,7 @@ fn a_path_filtered_skip_in_a_completed_run_no_lift_reruns_settles_passed_with_sk
 }
 
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; it polls for about three seconds at the suite's 20 ms poll, as its neighbours in this module do.
 fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
     // Two workflows. `ci` skipped `test` and `docs` by its path filters and does not run
     // on a lift — `test` and `docs` in one run, and `docs` again in a second run of the
@@ -3993,9 +3994,6 @@ fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
     // on the lift — a run that takes many polls to finish. The watch classifies every
     // skip at the first reading after the lift, waits on `lint`'s run, and reads no run
     // and no workflow file twice: not one two skips share, nor one two runs share.
-    // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it polls for about four
-    // seconds at the suite's 20 ms poll, as its neighbours in this module do; an edge of
-    // its own would be a tier for one journey of the draft lifecycle it belongs to.
     let hosted = crate::host::Hosted::new(AUTO);
     let world = &hosted.world;
     world.host_requires_on("main", &["test", "docs", "lint"]);
@@ -4263,11 +4261,8 @@ fn test_skipped_by_ci_and_by_gate(hosted: &crate::host::Hosted, first: u8, secon
 }
 
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each, so the matrix takes about two seconds.
 fn a_draft_skip_or_one_its_workflow_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
-    // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] its cases run side by
-    // side, one world each, so the matrix takes about four seconds (31 when they ran one
-    // after another) — the cost of its neighbours in this module, which are journeys of
-    // the same draft lifecycle; an edge of its own would be a tier for one test of it.
     let always = "${{ always() }}";
     let not_draft = "${{ !github.event.pull_request.draft }}";
     let on_ready_target = "\
@@ -4456,6 +4451,7 @@ jobs:
 }
 
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each, through the same helper as the matrix above it, in about a second.
 fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
     each_leaves_the_lifted_change_unsettled(vec![
         (
