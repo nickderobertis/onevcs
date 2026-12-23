@@ -4063,26 +4063,16 @@ impl IndexBackup {
     }
 }
 
-/// Every gitlink the index stages over `HEAD` that `.gitmodules` — as the index holds
-/// it, which is what a commit would record — does not declare with a non-empty URL.
+/// Every gitlink the staged index holds that `.gitmodules` — as the index holds it,
+/// which is what a commit would record — does not declare with a non-empty URL.
 ///
 /// A gitlink with no URL is a commit of another repository nobody can fetch: a clone
 /// of the branch has no way to fill it, and a host's checkout of it fails before any
-/// check runs. Gitlinks already committed are not asked about; only what this commit
-/// would add or move.
+/// check runs. Every gitlink is asked about, including one `HEAD` already carries
+/// unchanged: the commit records the whole tree, so removing `.gitmodules` or its URL
+/// beside an unchanged gitlink makes an undeclared gitlink exactly as adding one does.
 pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
-    let staged = checked(
-        &[
-            "diff",
-            "--cached",
-            "--raw",
-            "-z",
-            "--no-renames",
-            "--no-ext-diff",
-            "--ignore-submodules=none",
-        ],
-        Some(cwd),
-    )?;
+    let staged = checked(&["ls-files", "--stage", "-z"], Some(cwd))?;
     let gitlinks = staged_gitlinks(&staged.stdout);
     if gitlinks.is_empty() {
         return Ok(gitlinks);
@@ -4094,17 +4084,16 @@ pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// The paths a `diff --raw -z` answer stages as gitlinks (mode `160000`).
-fn staged_gitlinks(raw: &str) -> Vec<String> {
-    let mut fields = raw.split('\0');
-    let mut gitlinks = Vec::new();
-    while let Some(meta) = fields.next() {
-        let Some(path) = fields.next() else { break };
-        let new_mode = meta.trim_start_matches(':').split(' ').nth(1);
-        if new_mode == Some("160000") {
-            gitlinks.push(path.to_owned());
-        }
-    }
+/// The paths a `ls-files --stage -z` answer holds as gitlinks (mode `160000`), each
+/// once whatever stages it is listed at.
+fn staged_gitlinks(listed: &str) -> Vec<String> {
+    let mut gitlinks: Vec<String> = listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter(|(meta, _)| meta.split(' ').next() == Some("160000"))
+        .map(|(_, path)| path.to_owned())
+        .collect();
+    gitlinks.dedup();
     gitlinks
 }
 

@@ -1209,29 +1209,66 @@ fn a_refused_staging_over_a_worktree_with_no_index_leaves_it_with_none() {
 }
 
 #[test]
-fn an_undeclared_gitlink_already_committed_is_refused_only_where_the_work_moves_it() {
-    use crate::gitlinks::{entry_at, nested_repository, standing, WORK_FILES};
+fn taking_a_committed_submodules_declaration_away_is_refused_though_its_gitlink_is_unchanged() {
+    use crate::gitlinks::{
+        committed_submodule, declare, entry_at, half_staged_work, standing, undeclare, DECLARED,
+        UNDECLARINGS, WORK_FILES,
+    };
 
     let fixture = Fixture::local(&local_direct());
     let world = &fixture.world;
-    let branch = "feature/committed-gitlink";
+    let branch = "feature/undeclared-submodule";
     let (token, worktree) = fixture.open(&["--branch", branch]);
+    let commit = committed_submodule(world, &worktree);
+    let head = world.git(&worktree, &["rev-parse", "HEAD"]);
+    half_staged_work(world, &worktree);
+    let files = [&WORK_FILES[..], &[".gitmodules", "vendor/lib/lib.txt"]].concat();
+
+    for (how, undeclaring) in UNDECLARINGS {
+        undeclare(&worktree, undeclaring);
+        let before = standing(world, &worktree, &files);
+        close_session(world, &token)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("\"vendor/lib\""))
+            .stderr(predicate::str::contains("nothing was committed"));
+        assert_eq!(
+            standing(world, &worktree, &files),
+            before,
+            "{how}: the tree is as it was"
+        );
+        assert_eq!(world.git(&worktree, &["rev-parse", "HEAD"]), head, "{how}");
+        declare(&worktree, DECLARED);
+    }
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+
+    // Declared again, the same work is preserved with the submodule's gitlink.
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.git(&fixture.checkout, &["show", &format!("{branch}:README.md")]),
+        "staged edit\nthen more"
+    );
+    assert!(entry_at(world, &fixture.checkout, branch, "vendor/lib")
+        .starts_with(&format!("160000 commit {commit}")));
+}
+
+#[test]
+fn an_undeclared_gitlink_already_committed_is_refused_even_where_the_work_leaves_it_alone() {
+    use crate::gitlinks::{nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/committed-gitlink"]);
     // The worker committed the nested repository itself, with git, before anything
-    // here was asked: the branch already carries it.
-    let committed = nested_repository(world, &worktree, "vendor/lib");
+    // here was asked: the branch already carries an undeclared gitlink.
+    nested_repository(world, &worktree, "vendor/lib");
     world.git(&worktree, &["add", "vendor/lib"]);
     world.git(
         &worktree,
         &["commit", "-q", "-m", "feat: vendor it by hand"],
     );
+    let head = world.git(&worktree, &["rev-parse", "HEAD"]);
 
-    // Advancing it is new work on an undeclared gitlink, and is refused by name.
-    world.commit_file(
-        &worktree.join("vendor/lib"),
-        "more.txt",
-        "more\n",
-        "feat: further along",
-    );
     std::fs::write(worktree.join("README.md"), "beside it\n").expect("unrelated work");
     let before = standing(world, &worktree, &WORK_FILES);
     close_session(world, &token)
@@ -1239,20 +1276,8 @@ fn an_undeclared_gitlink_already_committed_is_refused_only_where_the_work_moves_
         .failure()
         .stderr(predicate::str::contains("\"vendor/lib\""));
     assert_eq!(standing(world, &worktree, &WORK_FILES), before);
-
-    // Left where the branch has it, the gitlink is not this preservation's, and the
-    // unrelated work beside it is preserved.
-    world.git(
-        &worktree.join("vendor/lib"),
-        &["reset", "-q", "--hard", &committed],
-    );
-    close_session(world, &token).assert().success();
-    assert_eq!(
-        world.git(&fixture.checkout, &["show", &format!("{branch}:README.md")]),
-        "beside it"
-    );
-    assert!(entry_at(world, &fixture.checkout, branch, "vendor/lib")
-        .starts_with(&format!("160000 commit {committed}")));
+    assert_eq!(world.git(&worktree, &["rev-parse", "HEAD"]), head);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
 }
 
 #[test]

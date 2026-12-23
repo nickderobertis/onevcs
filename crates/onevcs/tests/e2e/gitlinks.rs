@@ -93,3 +93,41 @@ pub fn standing(world: &World, worktree: &Path, files: &[&str]) -> Standing {
 pub fn entry_at(world: &World, repo: &Path, branch: &str, path: &str) -> String {
     world.git(repo, &["ls-tree", branch, "--", path])
 }
+
+/// The `.gitmodules` [`committed_submodule`] declares `vendor/lib` with, URL and all.
+pub const DECLARED: &str =
+    "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n";
+
+/// The ways a worker's edit can take an already committed submodule's declaration
+/// away while its gitlink stays exactly where `HEAD` has it: the whole file, its URL,
+/// or the URL's value.
+pub const UNDECLARINGS: [(&str, Option<&str>); 3] = [
+    ("the .gitmodules file removed", None),
+    (
+        "the URL removed",
+        Some("[submodule \"lib\"]\n\tpath = vendor/lib\n"),
+    ),
+    (
+        "the URL emptied",
+        Some("[submodule \"lib\"]\n\tpath = vendor/lib\n\turl =\n"),
+    ),
+];
+
+/// Commit a submodule at `vendor/lib` that [`DECLARED`] declares, as the branch's
+/// own work, and answer the commit its gitlink records.
+pub fn committed_submodule(world: &World, worktree: &Path) -> String {
+    let commit = nested_repository(world, worktree, "vendor/lib");
+    declare(worktree, DECLARED);
+    world.git(worktree, &["add", ".gitmodules", "vendor/lib"]);
+    world.git(worktree, &["commit", "-q", "-m", "feat: vendor a library"]);
+    commit
+}
+
+/// Take the submodule's declaration away as `undeclaring` says, leaving its gitlink
+/// untouched.
+pub fn undeclare(worktree: &Path, undeclaring: Option<&str>) {
+    match undeclaring {
+        None => std::fs::remove_file(worktree.join(".gitmodules")).expect("the file removed"),
+        Some(body) => declare(worktree, body),
+    }
+}
