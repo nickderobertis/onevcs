@@ -2614,6 +2614,7 @@ fn a_change_request_fetch_github_refuses_over_ssh_is_denied_with_gits_reason() {
     // Refuses the key only when asked, as git asks ssh, for this repository on GitHub, and
     // by a git told to speak untranslated: its words are what the answer is read from, and
     // this host may have no translation of them for a missing one to show itself by.
+    // llmlint: ignore-block[e2e_not_mocked] the host is the one thing doubled: onevcs and git are real, and git starts this through its own `core.sshCommand`. A real refusal of a key needs an sshd, which the Windows and macOS hosts this runs on do not all have, and GitHub itself is out of an offline tier's reach.
     std::fs::write(
         &ssh,
         "case \"$LC_ALL $*\" in\n\
@@ -2624,6 +2625,7 @@ fn a_change_request_fetch_github_refuses_over_ssh_is_denied_with_gits_reason() {
          exit 255\n",
     )
     .expect("the ssh command");
+    // llmlint: ignore-end[e2e_not_mocked]
     let ssh = ssh.to_str().expect("a UTF-8 path").replace('\\', "/");
     for (key, value) in [
         ("core.sshCommand", format!("sh '{ssh}'").as_str()),
