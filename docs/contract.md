@@ -8357,7 +8357,10 @@ existing item or answer changes. Seven things about how they hold:
 - **The ref namespace is `refs/onevcs/changes/<N>/head`.** `fetch_changes` writes
   change request `N`'s head there, forced, so a head force-pushed on the host replaces
   the copy; `change_head` reads exactly that ref and asks no host. The refs keep every
-  commit they reach from garbage collection. The fetch writes no tag, no `FETCH_HEAD`,
+  commit they reach from garbage collection. A head is always a commit: where the host's
+  ref names an annotated tag, the commit it tags is the head, and where it names no
+  commit the call is an `Err` once every other change has been answered, and no ref is
+  kept for that change. The fetch writes no tag, no `FETCH_HEAD`,
   moves no remote-tracking ref however `origin`'s refspecs are configured
   (`--refmap=`), prunes nothing, fetches no submodule and runs no housekeeping. It is
   the one write this module makes into the repository it is pointed at, and like

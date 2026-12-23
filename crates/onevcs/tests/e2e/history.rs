@@ -3068,22 +3068,128 @@ fn a_clone_unshallowed_while_its_boundary_is_read_is_an_error_and_then_answers()
     scratch.assert_home_untouched();
 }
 
-/// The host's ref for a change request names a file's contents rather than a commit: a
-/// fault, and no head is answered for it afterwards.
+/// The refs a fetch of change requests kept in `repo`, by name.
+fn kept_refs(scratch: &Scratch, repo: &Path) -> Vec<String> {
+    let format = "--format=%(refname)";
+    scratch
+        .git(
+            repo,
+            &["for-each-ref", format, "refs/onevcs/changes/*/head"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The host's refs for two change requests name a file's contents rather than a commit,
+/// one of which the checkout already holds: a fault that keeps no ref for either, in a
+/// full clone and a shallow one, and leaves the good change request beside them kept.
 #[test]
-fn a_change_request_whose_ref_on_the_host_names_no_commit_is_an_error() {
+fn a_change_request_whose_ref_on_the_host_names_no_commit_is_an_error_that_keeps_no_ref() {
     let scratch = Scratch::new();
     let hosted = hosted(&scratch);
-    let blob = scratch.git(&hosted.host, &["rev-parse", "main:base.txt"]);
-    scratch.git(&hosted.host, &["update-ref", "refs/pull/5/head", &blob]);
-    let error = history::fetch_changes(&hosted.checkout, &[change(5)]).expect_err("no commit");
-    assert!(
-        error.to_string().contains("refs/onevcs/changes/5/head"),
-        "{error}"
+    let shallow = shallow_checkout(&scratch, &hosted);
+    // A clone made by path copies every object the host has, reachable or not.
+    scratch.git(&hosted.checkout, &["prune", "--expire=now"]);
+    let held = scratch.git(&hosted.host, &["rev-parse", "main:base.txt"]);
+    let lacked = scratch.git(&hosted.host, &["rev-parse", "refs/pull/2/head:second.txt"]);
+    scratch.git(&hosted.host, &["update-ref", "refs/pull/5/head", &held]);
+    scratch.git(&hosted.host, &["update-ref", "refs/pull/6/head", &lacked]);
+    for checkout in [&hosted.checkout, &shallow] {
+        let has = |id: &str| {
+            let read = scratch.git_output(checkout, &["cat-file", "-e", id]);
+            read.status.success()
+        };
+        assert!(has(&held) && !has(&lacked), "{}", checkout.display());
+        // Asked again once every object is held, which a shallow clone answers itself.
+        for _ in 0..2 {
+            let error = history::fetch_changes(checkout, &[change(5), change(6), change(1)])
+                .expect_err("no commit");
+            assert!(
+                error.to_string().contains("refs/onevcs/changes/5/head"),
+                "{error}"
+            );
+            assert_eq!(
+                kept_refs(&scratch, checkout),
+                ["refs/onevcs/changes/1/head"],
+                "{}",
+                checkout.display()
+            );
+        }
+        for (number, head) in [(1, Some(hosted.first.clone())), (5, None), (6, None)] {
+            assert_eq!(
+                history::change_head(checkout, change(number)).expect("the read answers"),
+                head
+            );
+        }
+    }
+    scratch.assert_home_untouched();
+}
+
+/// The host's ref names an annotated tag: the commit it tags is the head, whether the
+/// tag is fetched or, asked again, already held.
+#[test]
+fn a_change_request_whose_ref_on_the_host_names_a_tag_answers_the_commit_it_tags() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let first = &hosted.first;
+    scratch.git(
+        &hosted.author,
+        &["tag", "-a", "-m", "tagged", "t", &first.0],
     );
-    assert_eq!(
-        history::change_head(&hosted.checkout, change(5)).expect("the read answers"),
-        None
-    );
+    let refspec = "refs/tags/t:refs/pull/7/head";
+    scratch.git(&hosted.author, &["push", "--quiet", host, refspec]);
+    for checkout in [&hosted.checkout, &shallow] {
+        for _ in 0..2 {
+            let fetched = history::fetch_changes(checkout, &[change(7)]).expect("it answers");
+            let head = first.clone();
+            assert_eq!(
+                outcomes(&fetched),
+                vec![(7, history::ChangeFetch::Available { head })]
+            );
+        }
+        assert_eq!(
+            history::change_head(checkout, change(7)).expect("the read answers"),
+            Some(first.clone())
+        );
+    }
+    scratch.assert_home_untouched();
+}
+
+/// A checkout holds a change request's commits but not their files, as a store pruned of
+/// them does: the fetch brings the files, in a full clone and a shallow one.
+#[test]
+fn a_change_request_held_without_its_files_is_fetched_with_them() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    // A clone made by path copies every object the host has, reachable or not.
+    scratch.git(&hosted.checkout, &["prune", "--expire=now"]);
+    let first = &hosted.first;
+    let range = format!("main..{}", first.0);
+    let commits = scratch.git(&hosted.author, &["rev-list", &range]);
+    for checkout in [&hosted.checkout, &shallow] {
+        for id in commits.lines() {
+            let loose = format!("objects/{}/{}", &id[..2], &id[2..]);
+            let to = checkout.join(".git").join(&loose);
+            std::fs::create_dir_all(to.parent().expect("a directory")).expect("its directory");
+            std::fs::copy(hosted.author.join(".git").join(&loose), &to).expect("the commit alone");
+        }
+        assert!(history::commit(checkout, &first.0)
+            .expect("the read answers")
+            .is_some());
+        let fetched = history::fetch_changes(checkout, &[change(1)]).expect("it answers");
+        let head = first.clone();
+        assert_eq!(
+            outcomes(&fetched),
+            vec![(1, history::ChangeFetch::Available { head })]
+        );
+        let snapshot = Snapshot::open(checkout, Some(first)).expect("its files are here");
+        let read = std::fs::read_to_string(snapshot.path().join("first.txt"));
+        assert_eq!(read.expect("the file"), "two\n");
+        snapshot.close().expect("it closes");
+    }
     scratch.assert_home_untouched();
 }

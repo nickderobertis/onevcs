@@ -1404,6 +1404,8 @@ pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<Fetche
         Err(outcome) => return Ok(every(outcome)),
     };
     let boundary = shallow_boundary(repo)?;
+    // Each answer's fault is raised only once every change request is answered, so one
+    // never leaves another's ref unchecked or the ancestors unkept.
     let mut outcomes = std::collections::BTreeMap::new();
     let mut present = Vec::new();
     for (change, head) in advertised {
@@ -1411,7 +1413,7 @@ pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<Fetche
         // is missing, and a head already held costs nothing to fetch again.
         if !boundary.is_empty() && holds_whole(repo, std::slice::from_ref(&head))? {
             checked(repo, &["update-ref", &local_change_ref(change), &head.0])?;
-            outcomes.insert(change, ChangeFetch::Available { head });
+            outcomes.insert(change, available(repo, change));
         } else {
             present.push(change);
         }
@@ -1428,17 +1430,21 @@ pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<Fetche
         let output = run_given(repo, &args, refspecs.as_bytes())?;
         if output.status == 0 {
             for &change in &present {
-                outcomes.insert(change, available(repo, change)?);
+                outcomes.insert(change, available(repo, change));
             }
         } else {
             // One refspec the host stopped serving since it was listed fails the whole
             // fetch, so each is asked on its own and answered for itself.
             for &change in &present {
-                outcomes.insert(change, fetch_one(repo, change, negotiation)?);
+                outcomes.insert(change, fetch_one(repo, change, negotiation));
             }
         }
     }
     keep_ancestors(repo, &boundary)?;
+    let outcomes = outcomes
+        .into_iter()
+        .map(|(change, answer)| Ok((change, answer?)))
+        .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
     Ok(changes
         .iter()
         .map(|&change| FetchedChange {
@@ -1459,7 +1465,8 @@ fn on_github(url: &str) -> bool {
 /// The fetch every change request is brought in by: its objects and its one ref, and
 /// none of the side effects a plain fetch has — no tags, no `FETCH_HEAD`, no
 /// remote-tracking ref moved by the configured refspecs (`--refmap=`), no pruning, no
-/// submodule fetched and no housekeeping run.
+/// submodule fetched and no housekeeping run. `--atomic`, so a fetch that fails has
+/// written no ref that nothing goes on to check.
 fn fetch_args(negotiation: Negotiation) -> Vec<&'static str> {
     let mut args = match negotiation {
         Negotiation::Ordinary => vec![],
@@ -1468,6 +1475,7 @@ fn fetch_args(negotiation: Negotiation) -> Vec<&'static str> {
     args.extend([
         "fetch",
         "--quiet",
+        "--atomic",
         "--no-tags",
         "--no-write-fetch-head",
         "--refmap=",
@@ -1538,10 +1546,11 @@ fn commit_id(text: &str) -> Result<Sha> {
     Ok(id)
 }
 
-/// Whether every commit these reach is held, looking past the shallow boundary.
+/// Whether every commit these reach is held with its files, looking past the shallow
+/// boundary: what git's own fetch asks before it trusts a commit it already holds.
 fn holds_whole(repo: &Path, ids: &[Sha]) -> Result<bool> {
     let mut args = UNSHALLOWED.to_vec();
-    args.extend(["rev-list", "--quiet", "--stdin"]);
+    args.extend(["rev-list", "--objects", "--quiet", "--stdin"]);
     let input = ids
         .iter()
         .map(|id| format!("{}\n", id.0))
@@ -1589,14 +1598,21 @@ fn refspec(change: ChangeNumber) -> String {
     )
 }
 
-/// Peeled to a commit, because the host's ref may name another kind of object, which is a
-/// fault and never a head.
+/// The one way a change request is answered `Available`, however its ref came to be
+/// written. Peeled to a commit, because the host's ref may name another kind of object,
+/// which is a fault and never a head: its ref is then removed.
 fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
-    let head = format!("{}^{{commit}}", local_change_ref(change));
-    let kept = checked(repo, &["rev-parse", "--verify", &head])?;
-    Ok(ChangeFetch::Available {
-        head: commit_id(&trimmed(&kept))?,
-    })
+    let kept = local_change_ref(change);
+    let head = format!("{kept}^{{commit}}");
+    match checked(repo, &["rev-parse", "--verify", &head]) {
+        Ok(id) => Ok(ChangeFetch::Available {
+            head: commit_id(&trimmed(&id))?,
+        }),
+        Err(fault) => {
+            checked(repo, &["update-ref", "-d", &kept])?;
+            Err(fault)
+        }
+    }
 }
 
 /// What a change request is asked with once a fetch of several has failed, since git's
