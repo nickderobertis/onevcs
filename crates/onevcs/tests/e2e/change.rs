@@ -1445,6 +1445,8 @@ fn status_names_the_change_request_change_show_answers_for_a_stacked_session() {
     // that derived the base on its own — off the root — would ask the host about a
     // change request nobody opened and report the host holding nothing.
     let hosted = Hosted::new(REVIEWED);
+    // What moves the draft onto the root once the change below lands.
+    let _moves = hosted.world.serve_reviews("acme-corp/hosted");
     let (token, _worktree) = hosted_stack(&hosted, "feature/filter");
 
     hosted
@@ -1493,8 +1495,10 @@ fn status_names_the_change_request_change_show_answers_for_a_stacked_session() {
         .args(["publish", &token])
         .assert()
         .success();
-    let change = shown(&hosted, &token);
-    assert_eq!(change["base"], "main");
+    let moved = shown(&hosted, &token);
+    assert_eq!(moved["base"], "main");
+    assert_eq!(moved["url"], change["url"], "the one change request, moved");
+    let change = moved;
     let report = status(&hosted, &token);
     assert_eq!(
         report["publication"]["change_url"], change["url"],
@@ -2119,4 +2123,85 @@ fn a_stacked_session_whose_branch_is_missing_and_never_landed_is_still_refused()
         .assert()
         .code(2)
         .stderr(predicate::str::contains("feature/filter"));
+}
+
+#[test]
+fn a_sessions_change_moved_onto_another_base_is_still_the_one_it_reads_and_describes() {
+    let hosted = Hosted::new(REVIEWED);
+    let token = hosted.change("feature/moved", "feat: add the moved thing");
+    hosted
+        .world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    // Somebody moves it onto another base on the host, outside every verb here.
+    hosted.world.person_retargets(1, "release");
+
+    let shown_now = shown(&hosted, &token);
+    assert_eq!(shown_now["id"], "1", "{shown_now:#}");
+    assert_eq!(shown_now["base"], "release", "{shown_now:#}");
+    assert_eq!(shown_now["draft"], true, "{shown_now:#}");
+
+    let evidence = hosted.world.path("evidence.md");
+    std::fs::write(&evidence, EVIDENCE).expect("a body file");
+    let assert = hosted
+        .world
+        .onevcs()
+        .args([
+            "change",
+            "describe",
+            &token,
+            "--body-file",
+            &evidence.to_string_lossy(),
+            "--json",
+        ])
+        .assert()
+        .success();
+    let described: Value =
+        serde_json::from_slice(&assert.get_output().stdout).expect("one JSON object");
+    assert_eq!(described["id"], "1", "{described:#}");
+    assert_eq!(described["base"], "release", "{described:#}");
+    assert_eq!(hosted.world.change_request_body(1), EVIDENCE);
+
+    // A second open change request from the same head is refused by both reads, naming
+    // each, rather than one of them being taken for the session's.
+    hosted.world.on_the_host(&[
+        "pr",
+        "create",
+        "--repo",
+        "acme-corp/hosted",
+        "--head",
+        "feature/moved",
+        "--base",
+        "main",
+        "--title",
+        "feat: the moved thing, again",
+        "--body",
+        "",
+    ]);
+    for verb in [
+        vec!["change", "show", &token],
+        vec!["change", "describe", &token, "--body", "another"],
+    ] {
+        let output = hosted
+            .world
+            .onevcs()
+            .args(&verb)
+            .output()
+            .expect("the binary runs");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!output.status.success(), "{verb:?}: {said}");
+        assert!(
+            said.contains("https://github.com/acme-corp/hosted/pull/1")
+                && said.contains("https://github.com/acme-corp/hosted/pull/2"),
+            "{verb:?}: {said}"
+        );
+    }
+    assert_eq!(hosted.world.change_request_body(1), EVIDENCE);
+    assert_eq!(hosted.world.change_request_body(2), "");
 }

@@ -765,6 +765,9 @@ fn a_change_that_closed_landed_or_was_retargeted_or_an_unreadable_record_takes_t
     ];
     for (case, change) in cases {
         let hosted = verified_and_red();
+        // What moves a retargeted change request back onto the base it was verified
+        // against, where the whole path finds it.
+        let _moves = (case == "retargeted").then(|| hosted.world.serve_reviews("acme-corp/hosted"));
         change(&hosted);
         hosted.world.host_checks(&[required("success")]);
         let output = hosted
@@ -793,6 +796,24 @@ fn a_change_that_closed_landed_or_was_retargeted_or_an_unreadable_record_takes_t
             );
         }
         assert_eq!(publications(&hosted), 2, "{case}: a workspace was built");
+        if case == "retargeted" {
+            // The one change request from the branch, moved back rather than joined.
+            assert_eq!(
+                hosted.world.change_request(1)["PR_BASE"],
+                "main",
+                "{stderr}"
+            );
+            assert_eq!(
+                hosted
+                    .world
+                    .host_calls()
+                    .iter()
+                    .filter(|call| call.starts_with("pr create "))
+                    .count(),
+                1,
+                "{case}: no second change request: {stderr}"
+            );
+        }
     }
 }
 

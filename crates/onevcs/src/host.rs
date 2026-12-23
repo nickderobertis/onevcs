@@ -128,6 +128,25 @@ pub trait RemoteHost {
     /// Every open change request from `head` into `base`.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>>;
 
+    /// Every open change request from `head` in this repository, **whatever its base**,
+    /// each carrying the base the host reports it into.
+    ///
+    /// The read a publication resolves a head's change request by: one head has at most
+    /// one open change request, so a change somebody moved onto another base is still
+    /// that head's change, and a lookup that also matched the base would find nothing and
+    /// open a second one. More than one answer is a host holding duplicates, which a
+    /// caller refuses rather than choosing between.
+    ///
+    /// Defaulted, so an implementation written against the earlier surface still
+    /// compiles, and defaulted to the refusal this crate reserves for a seam with no
+    /// body: a caller answered it asks [`find_changes`](RemoteHost::find_changes) for the
+    /// resolved base instead, which is what every publication asked before this.
+    fn find_open_changes_from(&self, _head: &str) -> Result<Vec<ChangeRequest>> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::find_open_changes_from",
+        })
+    }
+
     /// Every **merged** change request from exactly `head` into exactly `base`, the
     /// host's whole answer however many pages it takes to give it.
     ///
@@ -1198,6 +1217,52 @@ std::thread_local! {
 /// The next operation's number, unique for the life of the process.
 static NEXT_OPERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+/// The open change requests from `head`, whatever their base, from a host that can list
+/// them that way; from one written before it could, those into `base`, which is the one
+/// question every caller asked before.
+pub(crate) fn open_changes_from(
+    host: &dyn RemoteHost,
+    head: &str,
+    base: &str,
+) -> Result<Vec<ChangeRequest>> {
+    match host.find_open_changes_from(head) {
+        Err(Error::NotImplemented { .. }) => host.find_changes(head, base),
+        answered => answered,
+    }
+}
+
+/// The one open change request from `head`, or `None` where the host holds none.
+///
+/// One head has one change request, so a host holding several is refused, naming each,
+/// rather than one of them being taken: whichever was taken, the other would go on
+/// carrying a review of the same work.
+pub(crate) fn the_open_change_from(
+    host: &dyn RemoteHost,
+    head: &str,
+    base: &str,
+) -> Result<Option<ChangeRequest>> {
+    let mut open = open_changes_from(host, head, base)?;
+    if open.len() > 1 {
+        return Err(several_open_from(head, &open));
+    }
+    Ok(open.pop())
+}
+
+/// The refusal of a head the host holds several open change requests from.
+pub(crate) fn several_open_from(head: &str, open: &[ChangeRequest]) -> Error {
+    let named: Vec<String> = open
+        .iter()
+        .map(|change| format!("{} (into {:?})", change.url, change.base))
+        .collect();
+    invalid(format!(
+        "the host holds {count} open change requests from {head:?} — {named} — and one head \
+         carries one change request, so nothing here chooses between them and no other is \
+         opened: close every one but the change to keep on the host, then run this again",
+        count = open.len(),
+        named = named.join(", "),
+    ))
+}
+
 /// Run `operation` as one operation of this crate's: what a `GitHub` host lists inside it
 /// may answer the reads made inside it, and nothing outside it. An operation run inside
 /// another is part of the outer one, which goes on once it returns.
@@ -1296,6 +1361,94 @@ impl PartialEq for Listed {
 impl Eq for Listed {}
 
 impl GitHub {
+    /// One REST listing of the open change requests from `head`, into `base` where one
+    /// is named and into any base where none is.
+    ///
+    /// GitHub's REST API rather than `gh pr list`, which is a GraphQL query: the two
+    /// allowances are separate, and the GraphQL one is the one other tools on the same
+    /// login spend. The head is matched as `<owner>:<branch>`, which is how the REST
+    /// API names a head in the repository itself.
+    fn list_open(&self, head: &str, base: Option<&str>) -> Result<Vec<ChangeRequest>> {
+        addressable_branch(head, "the head branch")?;
+        let owner = self.repo.split('/').next().unwrap_or_default();
+        let query = |value: &str| {
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        };
+        let into = base.map_or_else(String::new, |base| format!("&base={}", query(base)));
+        let value = self.rest(&format!(
+            "repos/{}/pulls?head={}{into}&state=open&per_page={PAGE}",
+            self.repo,
+            query(&format!("{owner}:{head}")),
+        ))?;
+        let items = value.as_array().ok_or_else(|| {
+            invalid(format!(
+                "GitHub listed change requests as {value}, not a list"
+            ))
+        })?;
+        let mut changes = Vec::new();
+        for item in items {
+            let url = item
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let parsed = Url::parse(url).map_err(|e| {
+                invalid(format!(
+                    "GitHub listed a change request at {url:?}, not a URL: {e}"
+                ))
+            })?;
+            let number = item
+                .get("number")
+                .and_then(|value| value.as_u64())
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "GitHub listed a change request with no number: {item}"
+                    ))
+                })?
+                .to_string();
+            let head_sha = pull_head(item)?;
+            // The base asked for where the listing named one, which is every entry it
+            // answers; otherwise the one the entry reports, which a change's base is only
+            // ever answered with.
+            let base = match base {
+                Some(base) => base.to_owned(),
+                None => item
+                    .pointer("/base/ref")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|reported| !reported.is_empty())
+                    .ok_or_else(|| {
+                        invalid(format!(
+                            "GitHub listed change request {number} with no base branch: {item}"
+                        ))
+                    })?
+                    .to_owned(),
+            };
+            let text = |name: &str| match item.get(name) {
+                // GitHub answers an empty body as null; a title is never empty.
+                Some(serde_json::Value::Null) if name == "body" => Some(""),
+                other => other.and_then(serde_json::Value::as_str),
+            };
+            let description = match (text("title"), text("body")) {
+                (Some(title), Some(body)) => Some(Description {
+                    title: title.to_owned(),
+                    body: body.to_owned(),
+                }),
+                _ => None,
+            };
+            self.listed.keep(
+                &number,
+                item.get("draft").and_then(serde_json::Value::as_bool),
+                description,
+            );
+            changes.push(ChangeRequest {
+                id: ChangeId(number),
+                url: parsed,
+                head_sha,
+                base,
+            });
+        }
+        Ok(changes)
+    }
+
     /// Address this host at one repository, named `owner/name`.
     ///
     /// Checked here rather than at each call: the slug is interpolated into every
@@ -2343,75 +2496,16 @@ impl RemoteHost for GitHub {
     }
 
     /// One REST listing of the open change requests from `head` into `base`.
-    ///
-    /// GitHub's REST API rather than `gh pr list`, which is a GraphQL query: the two
-    /// allowances are separate, and the GraphQL one is the one other tools on the same
-    /// login spend. The head is matched as `<owner>:<branch>`, which is how the REST
-    /// API names a head in the repository itself.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
         addressable_branch(head, "the head branch")?;
         addressable_branch(base, "the base branch")?;
-        let owner = self.repo.split('/').next().unwrap_or_default();
-        let query = |value: &str| {
-            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
-        };
-        let value = self.rest(&format!(
-            "repos/{}/pulls?head={}&base={}&state=open&per_page={PAGE}",
-            self.repo,
-            query(&format!("{owner}:{head}")),
-            query(base),
-        ))?;
-        let items = value.as_array().ok_or_else(|| {
-            invalid(format!(
-                "GitHub listed change requests as {value}, not a list"
-            ))
-        })?;
-        let mut changes = Vec::new();
-        for item in items {
-            let url = item
-                .get("html_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let parsed = Url::parse(url).map_err(|e| {
-                invalid(format!(
-                    "GitHub listed a change request at {url:?}, not a URL: {e}"
-                ))
-            })?;
-            let number = item
-                .get("number")
-                .and_then(|value| value.as_u64())
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "GitHub listed a change request with no number: {item}"
-                    ))
-                })?
-                .to_string();
-            let head_sha = pull_head(item)?;
-            let text = |name: &str| match item.get(name) {
-                // GitHub answers an empty body as null; a title is never empty.
-                Some(serde_json::Value::Null) if name == "body" => Some(""),
-                other => other.and_then(serde_json::Value::as_str),
-            };
-            let description = match (text("title"), text("body")) {
-                (Some(title), Some(body)) => Some(Description {
-                    title: title.to_owned(),
-                    body: body.to_owned(),
-                }),
-                _ => None,
-            };
-            self.listed.keep(
-                &number,
-                item.get("draft").and_then(serde_json::Value::as_bool),
-                description,
-            );
-            changes.push(ChangeRequest {
-                id: ChangeId(number),
-                url: parsed,
-                head_sha,
-                base: base.to_owned(),
-            });
-        }
-        Ok(changes)
+        self.list_open(head, Some(base))
+    }
+
+    /// The same REST listing with no `base` in it, each entry's base read off the
+    /// entry's own `base.ref`.
+    fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>> {
+        self.list_open(head, None)
     }
 
     /// GitHub's "List pull requests", closed ones, page after page until a page comes

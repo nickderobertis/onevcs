@@ -2460,7 +2460,8 @@ impl<'a> Census<'a> {
             Some(replied) if matches!(replied.open, Reply::Answered(_)) => replied.open.clone(),
             _ => {
                 asking();
-                match host.find_changes(branch, target) {
+                // By its head alone: a change moved onto another base is still open.
+                match crate::host::open_changes_from(host.as_ref(), branch, target) {
                     Ok(open) => {
                         Reply::Answered(match open.iter().any(|found| found.url == opened.url) {
                             true => ChangeState::Open,

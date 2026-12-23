@@ -2874,13 +2874,16 @@ fn land_as_change(
     let author = host.authenticated_user()?;
     let lifecycle = !context.drafts.disabled;
 
-    let existing = host.find_changes(&context.branch, context.target.base())?;
+    // The head's change request whatever its base: one somebody moved onto another
+    // parent is still this head's, and is moved back rather than joined by a second.
+    let existing =
+        crate::host::the_open_change_from(&host, &context.branch, context.target.base())?;
     // Whether the host already held this change request: with the lifecycle off,
     // that decides whether there can be a draft to lift, since a change this
     // publication just opened without a reason is one nobody drafted.
-    let adopted = !existing.is_empty();
-    let change = match existing.into_iter().next() {
-        Some(change) => change,
+    let adopted = existing.is_some();
+    let change = match existing {
+        Some(change) => onto_the_resolved_base(context, &host, stream, change)?,
         // Asked immediately before the effect: a publication cancelled while it read the
         // host opens no change request.
         None if context.cancellation.is_cancelled() => {
@@ -2908,6 +2911,60 @@ fn land_as_change(
     };
     record_boundary(context, &change, pushed);
     land_opened_change(context, stream, &host, &author, &change, adopted, pushed)
+}
+
+/// The change request a publication adopted, on the base the publication resolved.
+///
+/// A change already there is taken as it is. One somebody moved onto another parent —
+/// by hand, or by a restack that retargeted it — is moved back in one write, carrying
+/// the publication's description where it was given one, and is the same change request
+/// afterwards: its number, its review and its draft state stay. A host that refuses the
+/// move is the publication's refusal, and nothing is opened in its place, because a
+/// second change request from the same head is the duplicate this exists to prevent.
+fn onto_the_resolved_base(
+    context: &Context<'_>,
+    host: &dyn RemoteHost,
+    stream: &mut Stream,
+    change: ChangeRequest,
+) -> Result<ChangeRequest> {
+    let base = context.target.base().to_string();
+    let base = base.as_str();
+    if change.base == base {
+        return Ok(change);
+    }
+    if context.cancellation.is_cancelled() {
+        return Err(cancelled_while(&format!(
+            "its publishing push ran and {:?} is on origin, and {} was not moved from {:?} \
+             onto {base:?}",
+            context.branch, change.url, change.base
+        )));
+    }
+    host.retarget_change(&change.id, base, context.body.as_deref())
+        .map_err(|refused| {
+            crate::error::invalid(format!(
+                "{url} is {branch:?}'s open change request, into {from:?}, and the host refused \
+                 moving it onto {base:?}, which this publication resolved: {refused}. No other \
+                 change request was opened for the branch: move {url} onto {base:?} on the host, \
+                 or close it, then publish again",
+                url = change.url,
+                branch = context.branch,
+                from = change.base,
+            ))
+        })?;
+    stream.emit(
+        EventKind::ChangeRetargeted,
+        object(json!({
+            "change_url": change.url.to_string(),
+            "from": change.base,
+            "to": base,
+            "outcome": "retargeted",
+            "body_written": context.body.is_some(),
+        })),
+    );
+    Ok(ChangeRequest {
+        base: base.to_owned(),
+        ..change
+    })
 }
 
 /// Resume a publication whose verification already passed, at its hosted checks.
@@ -3836,11 +3893,16 @@ fn refuse_a_draft_over_a_reviewed_change(
     let host = change_host(&context.resolution.key)
         .ok()
         .and_then(|slug| context.hosting.for_repo(&slug).ok())?;
-    let open = host
-        .find_changes(&context.branch, context.target.base())
-        .ok()?
-        .into_iter()
-        .next()?;
+    // Any open change from the head, whatever its base, since that is the change this
+    // publication would adopt — and several are a definite answer too, refused here
+    // before the push rather than after it, naming each.
+    let mut open =
+        crate::host::open_changes_from(host.as_ref(), &context.branch, context.target.base())
+            .ok()?;
+    if open.len() > 1 {
+        return Some(crate::host::several_open_from(&context.branch, &open));
+    }
+    let open = open.pop()?;
     match host.is_draft(&open) {
         Ok(false) => Some(already_open_for_review(context, &open, reason)),
         _ => None,

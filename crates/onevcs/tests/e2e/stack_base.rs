@@ -1463,3 +1463,252 @@ fn a_host_holding_no_record_of_the_assembly_classifies_the_stack_base_by_its_nam
         assert!(!line.contains("publish-branch"), "{line}");
     }
 }
+
+/// A session cut on the stack base with one commit, published as a draft: change
+/// request 1, into the stack base. Answers the session's token and worktree.
+fn drafted_child(stack: &Stack) -> (String, PathBuf) {
+    let world = &stack.world;
+    stack.parent("feature/a", "a.txt", "a\n");
+    stack.parent("feature/c", "c.txt", "c\n");
+    stack.assembled(&["feature/a", "feature/c"], 0);
+    let assert = world
+        .onevcs()
+        .args([
+            "session",
+            "open",
+            "stacked",
+            "--branch",
+            "feature/child",
+            "--base",
+            BRANCH,
+        ])
+        .assert()
+        .success();
+    let stdout = &assert.get_output().stdout;
+    let (token, tree) = (
+        crate::world::token_of(stdout),
+        crate::world::worktree_of(stdout),
+    );
+    world.commit_file(&tree, "child.txt", "child\n", "feat: the child");
+    world
+        .onevcs()
+        .args(["publish", &token, "--draft"])
+        .assert()
+        .success();
+    assert_eq!(world.change_request(1)["PR_BASE"], BRANCH);
+    (token, tree)
+}
+
+/// How many change requests the host was asked to open, by anybody.
+fn opened(world: &World) -> usize {
+    world
+        .host_calls()
+        .iter()
+        .filter(|call| call.starts_with("pr create "))
+        .count()
+}
+
+/// `onevcs publish TOKEN --draft --body-file BODY`, answering its output.
+fn republished(world: &World, token: &str, body: &str) -> std::process::Output {
+    let file = world.path("description.md");
+    std::fs::write(&file, body).expect("a description");
+    world
+        .onevcs()
+        .args([
+            "publish",
+            token,
+            "--draft",
+            "--body-file",
+            &file.to_string_lossy(),
+        ])
+        .output()
+        .expect("the binary runs")
+}
+
+fn said(output: &std::process::Output) -> String {
+    format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+#[test]
+fn a_draft_moved_onto_another_parent_is_moved_back_and_described_rather_than_opened_again() {
+    let stack = Stack::new();
+    let world = &stack.world;
+    let _reviews = world.serve_reviews("acme-corp/stacked");
+    let (token, tree) = drafted_child(&stack);
+
+    // Somebody moves the draft onto one of the stack's parents on the host, and the
+    // session carries on and publishes again with its description.
+    world.person_retargets(1, "feature/a");
+    world.commit_file(
+        &tree,
+        "child.txt",
+        "child\nagain\n",
+        "feat: more of the child",
+    );
+    let output = republished(world, &token, "The child, described.\n");
+    assert!(output.status.success(), "{}", said(&output));
+
+    // One change request from the head, on the stack base the session resolves, with
+    // the description this publication gave it.
+    assert_eq!(opened(world), 1, "{:#?}", world.host_calls());
+    let change = world.change_request(1);
+    assert_eq!(change["PR_BASE"], BRANCH, "{change:?}");
+    assert_eq!(world.change_request_body(1), "The child, described.\n");
+    let moved = world.events_of(&token, "change-retargeted");
+    assert_eq!(moved.len(), 1, "{moved:#?}");
+    assert_eq!(moved[0]["payload"]["from"], "feature/a");
+    assert_eq!(moved[0]["payload"]["to"], BRANCH);
+    assert_eq!(moved[0]["payload"]["body_written"], true);
+
+    // And reading it back names that one change request.
+    let shown = world
+        .onevcs()
+        .args(["change", "show", &token, "--json"])
+        .assert()
+        .success();
+    let shown: Value = serde_json::from_slice(&shown.get_output().stdout).expect("one object");
+    assert_eq!(shown["id"], "1", "{shown:#}");
+    assert_eq!(shown["base"], BRANCH, "{shown:#}");
+}
+
+#[test]
+fn a_head_with_two_open_change_requests_is_refused_by_both_names_and_nothing_is_opened() {
+    let stack = Stack::new();
+    let world = &stack.world;
+    let _reviews = world.serve_reviews("acme-corp/stacked");
+    let (token, tree) = drafted_child(&stack);
+
+    // Somebody opens a second change request from the same head, into a parent.
+    world.on_the_host(&[
+        "pr",
+        "create",
+        "--repo",
+        "acme-corp/stacked",
+        "--head",
+        "feature/child",
+        "--base",
+        "feature/a",
+        "--title",
+        "feat: the child, again",
+        "--body",
+        "",
+    ]);
+    assert_eq!(world.change_request(2)["PR_HEAD"], "feature/child");
+    let before = opened(world);
+    let pushed = stack.tip("feature/child");
+
+    world.commit_file(
+        &tree,
+        "child.txt",
+        "child\nagain\n",
+        "feat: more of the child",
+    );
+    let output = republished(world, &token, "The child, described.\n");
+    let text = said(&output);
+    assert!(!output.status.success(), "{text}");
+    for url in [
+        "https://github.com/acme-corp/stacked/pull/1",
+        "https://github.com/acme-corp/stacked/pull/2",
+    ] {
+        assert!(text.contains(url), "the refusal names {url}: {text}");
+    }
+    assert_eq!(opened(world), before, "nothing was opened: {text}");
+    assert_eq!(world.change_request(1)["PR_BASE"], BRANCH);
+    assert_eq!(world.change_request(2)["PR_BASE"], "feature/a");
+    assert_eq!(
+        stack.tip("feature/child"),
+        pushed,
+        "a draft over duplicates is refused before anything is pushed: {text}"
+    );
+
+    // A publication that lifts its draft meets the same refusal after its push.
+    let output = world
+        .onevcs()
+        .args(["publish", &token])
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "1")
+        .output()
+        .expect("the binary runs");
+    let text = said(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("https://github.com/acme-corp/stacked/pull/1")
+            && text.contains("https://github.com/acme-corp/stacked/pull/2"),
+        "{text}"
+    );
+    assert_eq!(opened(world), before, "nothing was opened: {text}");
+}
+
+#[test]
+fn a_host_that_refuses_moving_the_draft_back_refuses_the_publication_and_nothing_is_opened() {
+    let stack = Stack::new();
+    let world = &stack.world;
+    let _reviews = world.serve_reviews("acme-corp/stacked");
+    let (token, tree) = drafted_child(&stack);
+    world.person_retargets(1, "feature/a");
+    world.refuse_to_retarget();
+
+    world.commit_file(
+        &tree,
+        "child.txt",
+        "child\nagain\n",
+        "feat: more of the child",
+    );
+    let output = republished(world, &token, "The child, described.\n");
+    let text = said(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("https://github.com/acme-corp/stacked/pull/1")
+            && text.contains("refused moving it onto")
+            && text.contains("cannot be changed"),
+        "the refusal names the change and what the host said: {text}"
+    );
+    assert_eq!(opened(world), 1, "nothing else was opened: {text}");
+    assert_eq!(world.change_request(1)["PR_BASE"], "feature/a");
+    assert!(world.events_of(&token, "change-retargeted").is_empty());
+}
+
+#[test]
+fn publish_branch_moves_a_head_s_change_back_onto_its_stack_base_rather_than_opening_another() {
+    let stack = Stack::new();
+    let world = &stack.world;
+    let _reviews = world.serve_reviews("acme-corp/stacked");
+    let (token, tree) = drafted_child(&stack);
+    world.commit_file(
+        &tree,
+        "child.txt",
+        "child\nagain\n",
+        "feat: more of the child",
+    );
+    world
+        .onevcs()
+        .args(["session", "close", &token])
+        .assert()
+        .success();
+    world.person_retargets(1, "feature/a");
+
+    let output = world
+        .onevcs()
+        .args(["publish-branch", "feature/child", "--repo"])
+        .arg(&stack.checkout)
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "1")
+        .output()
+        .expect("the binary runs");
+    let text = said(&output);
+
+    assert_eq!(opened(world), 1, "{:#?}\n{text}", world.host_calls());
+    assert_eq!(world.change_request(1)["PR_BASE"], BRANCH, "{text}");
+    let moved: Vec<String> = world
+        .host_calls()
+        .into_iter()
+        .filter(|call| call.contains("pulls/1") && call.contains(&format!("base={BRANCH}")))
+        .collect();
+    assert_eq!(
+        moved.len(),
+        1,
+        "one write moved it back: {moved:#?}\n{text}"
+    );
+}

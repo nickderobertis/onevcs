@@ -969,6 +969,16 @@ impl World {
             .expect("a host that will not edit a change request")
     }
 
+    /// Make the substituted host refuse to move a change request onto another base.
+    ///
+    /// The one write that keeps a head's change request on the base its publication
+    /// resolved, declined: nothing is moved, and a publication must neither carry on
+    /// as though it had been nor open a second change request in its place.
+    pub fn refuse_to_retarget(&self) {
+        std::fs::write(self.path("gh-state/refuse-retarget"), "")
+            .expect("a host that will not move a change request")
+    }
+
     /// Make the substituted host refuse to take a change out of its draft.
     ///
     /// The lift is the one call that turns work nobody may merge into work the host
