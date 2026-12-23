@@ -985,7 +985,6 @@ fn the_latency_program_refuses_what_it_cannot_use() {
 /// Reads made before any window is measured. Resident memory climbs steeply through
 /// them while the allocator fills its per-thread arenas, which is not retention.
 const WARM_UP_READS: usize = 200;
-/// Reads in each of the equal windows after the warm-up.
 const WINDOW_READS: usize = 50;
 const WINDOWS: usize = 5;
 /// What a read must add in every window to count as retaining. Not zero, because the
@@ -1102,7 +1101,6 @@ fn repeating_the_read_in_one_process_keeps_memory_and_threads_bounded() {
     );
 }
 
-/// The check above, over a process that does retain memory on every read.
 #[test]
 fn a_process_retaining_memory_on_every_read_is_caught() {
     // Past the size malloc serves from its arenas, whose already resident free memory
