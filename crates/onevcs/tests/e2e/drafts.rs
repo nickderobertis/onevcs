@@ -913,6 +913,12 @@ fn after_an_early_lift_a_draft_era_skip_is_not_read_as_green_and_no_rerun_is_uns
             && reason.contains("ready_for_review"),
         "the reason names what did not happen and its likely cause: {reason}"
     );
+    // The testing host has no seam that says where a skip came from, so the skip is one
+    // it cannot vouch for — work not yet run, never a pass.
+    assert!(
+        reason.contains("Not yet run: \"gate\"") && reason.contains("this host cannot say"),
+        "{reason}"
+    );
     assert!(host.state().merges.is_empty(), "nothing merged");
     assert!(world
         .events_of(&session.token.0, "checks-settled")
@@ -4165,51 +4171,103 @@ type NotAVerdict = (
 /// Publish a draft whose required `test` was skipped on it, under each case, and hold
 /// every one to an ending that names `test`, why, and how to run it — with nothing
 /// settled, armed or merged.
+///
+/// Every case is a world of its own — its own origin, state root and host — so they
+/// run side by side, and a matrix of them costs about what its slowest case does.
 fn each_leaves_the_lifted_change_unsettled(cases: Vec<NotAVerdict>) {
-    for (label, workflow, setup, why) in cases {
-        let hosted = crate::host::Hosted::new(AUTO);
-        hosted.world.host_requires_on("main", &["test"]);
-        hosted.world.host_checks(&[
-            row("prepare", Some("success"), false),
-            row("build", Some("success"), false),
-            row("test", Some("skipped"), true),
-        ]);
-        if let Some(workflow) = &workflow {
-            hosted.world.host_workflow_file("ci", workflow);
+    std::thread::scope(|scope| {
+        for case in cases {
+            scope.spawn(move || leaves_the_lifted_change_unsettled(case));
         }
-        setup(&hosted);
-        let token = hosted.change("feature/draft-skipped", "feat: land what never ran");
-        let base = hosted.origin_log();
+    });
+}
 
-        let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
-
-        assert!(!succeeded, "{label}: {said}");
-        assert!(
-            said.contains("did not re-run after its draft was lifted"),
-            "{label}: {said}"
-        );
-        assert!(
-            said.contains("Not yet run: \"test\"") && said.contains(why),
-            "{label}: the ending names the job and why: {said}"
-        );
-        assert!(
-            said.contains("ready_for_review"),
-            "{label}: and how to run it: {said}"
-        );
-        assert!(
-            hosted.world.events_of(&token, "checks-settled").is_empty(),
-            "{label}"
-        );
-        assert!(
-            hosted.world.events_of(&token, "merge-armed").is_empty(),
-            "{label}"
-        );
-        assert_eq!(hosted.origin_log(), base, "{label}: nothing merged");
+fn leaves_the_lifted_change_unsettled((label, workflow, setup, why): NotAVerdict) {
+    let hosted = crate::host::Hosted::new(AUTO);
+    hosted.world.host_requires_on("main", &["test"]);
+    hosted.world.host_checks(&[
+        row("prepare", Some("success"), false),
+        row("build", Some("success"), false),
+        row("test", Some("skipped"), true),
+    ]);
+    if let Some(workflow) = &workflow {
+        hosted.world.host_workflow_file("ci", workflow);
     }
+    setup(&hosted);
+    let token = hosted.change("feature/draft-skipped", "feat: land what never ran");
+    let base = hosted.origin_log();
+
+    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+    assert!(!succeeded, "{label}: {said}");
+    assert!(
+        said.contains("did not re-run after its draft was lifted"),
+        "{label}: {said}"
+    );
+    assert!(
+        said.contains("Not yet run: \"test\"") && said.contains(why),
+        "{label}: the ending names the job and why: {said}"
+    );
+    assert!(
+        said.contains("ready_for_review"),
+        "{label}: and how to run it: {said}"
+    );
+    assert!(
+        hosted.world.events_of(&token, "checks-settled").is_empty(),
+        "{label}"
+    );
+    assert!(
+        hosted.world.events_of(&token, "merge-armed").is_empty(),
+        "{label}"
+    );
+    assert_eq!(hosted.origin_log(), base, "{label}: nothing merged");
+    if why.contains("has not succeeded") {
+        // A run that did not complete successfully is answered without its file.
+        assert!(
+            calls_containing(&hosted, "/contents/.github/workflows/ci.yml").is_empty(),
+            "{label}: {:#?}",
+            hosted.world.host_calls()
+        );
+    }
+}
+
+/// A second workflow, `gate`, on `pull_request` with no `ready_for_review`, whose job
+/// reporting as `test` runs only on a ready change.
+const GATE_ON_READY_ONLY: &str = "\
+name: gate
+on: [pull_request]
+jobs:
+  test:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps: [{run: make test}]
+";
+
+/// `test` reported twice, as jobs of two runs: `ci`'s path-filter skip and `gate`'s
+/// draft skip, in the order `first` and `second` give their runs.
+fn test_skipped_by_ci_and_by_gate(hosted: &crate::host::Hosted, first: u8, second: u8) {
+    let world = &hosted.world;
+    world.host_workflow_file("gate", GATE_ON_READY_ONLY);
+    world.host_rows(
+        "runs.rows",
+        &["ci|completed|success", "gate|completed|success"],
+    );
+    world.host_rows(
+        "checks.rows",
+        &[
+            "changes|completed|success|false|job|1",
+            &format!("test|completed|skipped|true|job|{first}"),
+            &format!("test|completed|skipped|true|job|{second}"),
+        ],
+    );
 }
 
 #[test]
 fn a_draft_skip_or_one_its_workflow_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
+    // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] its cases run side by
+    // side, one world each, so the matrix takes about four seconds (31 when they ran one
+    // after another) — the cost of its neighbours in this module, which are journeys of
+    // the same draft lifecycle; an edge of its own would be a tier for one test of it.
     let always = "${{ always() }}";
     let not_draft = "${{ !github.event.pull_request.draft }}";
     let on_ready_target = "\
@@ -4230,6 +4288,24 @@ jobs:
     outputs:
       src: ${{ github.event.pull_request.draft && 'false' || 'true' }}
     steps: [{run: echo changes}]
+  test:
+    needs: changes
+    if: needs.changes.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    steps: [{run: make test}]
+";
+    let a_step_reads_the_draft = "\
+name: ci
+on:
+  pull_request:
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      src: ${{ steps.filter.outputs.src }}
+    steps:
+      - id: filter
+        run: echo \"src=${{ github.event.pull_request.draft && 'false' || 'true' }}\" >> \"$GITHUB_OUTPUT\"
   test:
     needs: changes
     if: needs.changes.outputs.src == 'true'
@@ -4286,6 +4362,12 @@ jobs:
             workflow(named_twice),
             as_it_is,
             "several jobs in .github/workflows/ci.yml report as \"test\"",
+        ),
+        (
+            "a condition on an output whose producing step reads the draft",
+            workflow(a_step_reads_the_draft),
+            as_it_is,
+            "is conditioned on outputs of \"changes\"",
         ),
         (
             "a condition reading draft-dependent outputs by brackets",
@@ -4387,6 +4469,24 @@ fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled
             "has not succeeded: the host reports it completed, failure",
         ),
         (
+            "a run its own record says is still going",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| hosted.world.answer_malformed("run-unfinished"),
+            "has not succeeded: the host reports it not completed, with no conclusion",
+        ),
+        (
+            "a path-filter skip listed before a draft skip of the same name",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| test_skipped_by_ci_and_by_gate(hosted, 1, 2),
+            "job \"test\" condition",
+        ),
+        (
+            "a draft skip listed before a path-filter skip of the same name",
+            Some(PATH_FILTERED.to_owned()),
+            |hosted| test_skipped_by_ci_and_by_gate(hosted, 2, 1),
+            "job \"test\" condition",
+        ),
+        (
             "a check no run of this repository's Actions reported",
             Some(PATH_FILTERED.to_owned()),
             |hosted| hosted.world.answer_malformed("foreign-job"),
@@ -4409,4 +4509,88 @@ fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled
             "which is not a file under .github/workflows/",
         ),
     ]);
+}
+
+/// The testing host behind a seam that lists its open change requests from a head as
+/// having moved onto `elsewhere`, and has no way to move one: `retarget_change` is the
+/// trait's default.
+struct CannotRetarget<'a>(&'a MemoryHost);
+
+struct CannotRetargetHost(Box<dyn RemoteHost>);
+
+impl Hosting for CannotRetarget<'_> {
+    fn for_repo(&self, slug: &str) -> onevcs::Result<Box<dyn RemoteHost>> {
+        Ok(Box::new(CannotRetargetHost(self.0.for_repo(slug)?)))
+    }
+}
+
+impl RemoteHost for CannotRetargetHost {
+    fn authenticated_user(&self) -> onevcs::Result<String> {
+        self.0.authenticated_user()
+    }
+    fn open_change(&self, req: ChangeSpec) -> onevcs::Result<ChangeRequest> {
+        self.0.open_change(req)
+    }
+    fn find_changes(&self, head: &str, base: &str) -> onevcs::Result<Vec<ChangeRequest>> {
+        self.0.find_changes(head, base)
+    }
+    fn find_open_changes_from(&self, head: &str) -> onevcs::Result<Vec<ChangeRequest>> {
+        Ok(self
+            .0
+            .find_changes(head, "main")?
+            .into_iter()
+            .map(|change| ChangeRequest {
+                base: "elsewhere".to_owned(),
+                ..change
+            })
+            .collect())
+    }
+    fn change_checks(&self, cr: &ChangeRequest) -> onevcs::Result<ChangeChecks> {
+        self.0.change_checks(cr)
+    }
+    fn check_log(&self, cr: &ChangeRequest, check: &Check) -> onevcs::Result<onevcs::ArtifactId> {
+        self.0.check_log(cr, check)
+    }
+    fn merge(&self, cr: &ChangeRequest, policy: MergePolicy) -> onevcs::Result<MergeOutcome> {
+        self.0.merge(cr, policy)
+    }
+    fn merged_at(&self, cr: &ChangeRequest) -> onevcs::Result<Option<onevcs::Sha>> {
+        self.0.merged_at(cr)
+    }
+    fn ready_for_review(&self, cr: &ChangeRequest) -> onevcs::Result<()> {
+        self.0.ready_for_review(cr)
+    }
+    fn is_draft(&self, cr: &ChangeRequest) -> onevcs::Result<bool> {
+        self.0.is_draft(cr)
+    }
+    fn required_checks_on(&self, base: &str) -> onevcs::Result<RequiredChecks> {
+        self.0.required_checks_on(base)
+    }
+}
+
+#[test]
+fn a_moved_change_on_a_host_that_cannot_move_it_fails_as_not_implemented_and_opens_none() {
+    // Its one open change request is into another base than the session resolves, and
+    // this host has no seam that moves one. That is an unimplemented seam, exit 70 — not
+    // the host refusing the move, which is a refusal of input — and nothing is opened in
+    // its place.
+    let (_world, _origin, session) = scene(OPEN, "60", "20");
+    let host = MemoryHost::seeded(host_with(
+        vec![check("gate", Some("success"), true, 1)],
+        None,
+    ));
+    let opened = publish(&host, &session, &PublishRequest::default());
+    assert!(
+        matches!(opened.outcome, PublishOutcome::ChangeOpen(_)),
+        "{opened:?}"
+    );
+
+    let again = publish(&CannotRetarget(&host), &session, &PublishRequest::default());
+
+    let PublishOutcome::Failed { kind, reason, .. } = &again.outcome else {
+        panic!("{again:?}");
+    };
+    assert_eq!(*kind, FailureKind::NotImplemented, "{reason}");
+    assert!(reason.contains("retarget_change"), "{reason}");
+    assert_eq!(host.state().changes.len(), 1, "nothing else was opened");
 }

@@ -263,6 +263,15 @@ fn chain_of(
     Ok(order)
 }
 
+/// How much a skip vouches for its check, least first: what one name keeps of several.
+fn vouches_for(skip: &Skip) -> u8 {
+    match skip {
+        Skip::NotRun { .. } => 0,
+        Skip::Replaced { .. } => 1,
+        Skip::Passed => 2,
+    }
+}
+
 fn mentions_draft(text: &str) -> bool {
     text.to_ascii_lowercase().contains("draft")
 }
@@ -270,19 +279,30 @@ fn mentions_draft(text: &str) -> bool {
 /// Every check's classification, by name, from the host's answer about them: `answer`
 /// is one source per check in `checks`' order — a check it holds no source for is one
 /// the host could not tie to a run — or the reason none could be read.
+///
+/// Several checks can share a name — one job in each of two workflows — and a required
+/// check is one name, so the name keeps the least its skips vouch for, whatever order
+/// the host listed them in: any skip not run is the name's, then any a lift replaces,
+/// and only a name whose every skip passed is passed.
 pub(crate) fn classify_all(
     checks: &[crate::host::Check],
     answer: Result<Vec<Option<SkippedCheckSource>>, String>,
 ) -> BTreeMap<String, Skip> {
     match answer {
-        Ok(sources) => checks
-            .iter()
-            .enumerate()
-            .map(|(at, check)| {
+        Ok(sources) => {
+            let mut by_name: BTreeMap<String, Skip> = BTreeMap::new();
+            for (at, check) in checks.iter().enumerate() {
                 let source = sources.get(at).and_then(Option::as_ref);
-                (check.name.clone(), classify(&check.name, source))
-            })
-            .collect(),
+                let skip = classify(&check.name, source);
+                match by_name.get(&check.name) {
+                    Some(held) if vouches_for(held) <= vouches_for(&skip) => {}
+                    _ => {
+                        by_name.insert(check.name.clone(), skip);
+                    }
+                }
+            }
+            by_name
+        }
         Err(because) => checks
             .iter()
             .map(|check| {

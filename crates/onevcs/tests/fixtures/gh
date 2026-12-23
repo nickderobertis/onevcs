@@ -941,6 +941,11 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         if [ "$malformed" = "run-on-another-commit" ]; then
           head_sha="0000000000000000000000000000000000000000"
         fi
+        # A run whose own record says it is still going, with no conclusion yet, while the
+        # head's listing reports it done: a re-run of it started between the two reads.
+        if [ "$malformed" = "run-unfinished" ]; then
+          status="in_progress"; conclusion=""
+        fi
         if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
         printf '{"id":%s,"name":"%s","path":".github/workflows/%s.yml","head_sha":"%s","event":"pull_request","status":"%s","conclusion":%s,"html_url":"https://github.com/%s/actions/runs/%s"}\n' \
           "$asked_run" "$name" "$name" "$head_sha" "$status" "$entry" "$slug" "$asked_run"

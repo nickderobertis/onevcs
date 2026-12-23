@@ -818,6 +818,73 @@ fn a_change_that_closed_landed_or_was_retargeted_or_an_unreadable_record_takes_t
 }
 
 #[test]
+fn a_verified_change_beside_another_open_from_its_head_is_not_resumed_and_both_are_named() {
+    // The verified change request is still open, at the commit it verified, into the base
+    // it was verified against — and somebody opened a second one from the same head. One
+    // head carries one change request, so neither is resumed into: the whole path refuses
+    // by both names, and opens nothing.
+    let hosted = verified_and_red();
+    let elsewhere = hosted.world.clone_of(&hosted.origin, "release");
+    hosted
+        .world
+        .git(&elsewhere, &["push", "-q", "origin", "main:release"]);
+    hosted.world.on_the_host(&[
+        "pr",
+        "create",
+        "--repo",
+        "acme-corp/hosted",
+        "--head",
+        BRANCH,
+        "--base",
+        "release",
+        "--title",
+        "feat: the resumed thing, again",
+        "--body",
+        "",
+    ]);
+    hosted.world.host_checks(&[required("success")]);
+    let opened = |hosted: &Hosted| {
+        hosted
+            .world
+            .host_calls()
+            .iter()
+            .filter(|call| call.starts_with("pr create "))
+            .count()
+    };
+    let before = opened(&hosted);
+
+    let output = hosted
+        .world
+        .onevcs()
+        .args([
+            "publish-branch",
+            BRANCH,
+            "--repo",
+            &hosted.checkout.to_string_lossy(),
+        ])
+        .output()
+        .expect("the binary runs");
+
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        stderr.contains("cannot be resumed")
+            && stderr.contains("more than one open change request"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("resuming the verified"), "{stderr}");
+    for url in [
+        "https://github.com/acme-corp/hosted/pull/1",
+        "https://github.com/acme-corp/hosted/pull/2",
+    ] {
+        assert!(stderr.contains(url), "the refusal names {url}: {stderr}");
+    }
+    assert_eq!(opened(&hosted), before, "nothing was opened: {stderr}");
+    assert_eq!(hosted.world.change_request(1)["PR_BASE"], "main");
+    assert_eq!(hosted.world.change_request(2)["PR_BASE"], "release");
+}
+
+#[test]
 fn every_change_policy_is_resumed_into_the_outcome_it_reaches_once_verified() {
     // The boundary is recorded wherever a change request is open on a verified push, so
     // every change policy is resumed — and each ends where its own first publication

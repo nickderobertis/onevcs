@@ -96,6 +96,17 @@ test("the CLI reports the worst workload's added requests and each watch through
       "2 classification requests, 26 added"]) {
       assert.ok(reported.detail.includes(phrase), `${phrase}: ${reported.detail}`);
     }
+    // Classification decides the winner where it outweighs another watch's extra
+    // head-activity reads: here never-idle reads most, and two-phase adds the most.
+    const reweighed = structuredClone(f.record);
+    reweighed.scenarios[1] = { ...reweighed.scenarios[1], activity_reads: 11, activity_requests: 22, classification_requests: 4 };
+    writeFileSync(join(f.root, "target", "budget-records", "draft-hold.json"), JSON.stringify(reweighed));
+    const classified = run();
+    assert.equal(classified.status, 0, classified.stderr);
+    const outweighed = JSON.parse(readFileSync(result, "utf8"));
+    assert.equal(outweighed.value, 26, "two-phase's 22 head-activity requests and 4 classification requests over never-idle's 24");
+    assert.ok(outweighed.detail.includes("worst is two-phase"), outweighed.detail);
+    assert.ok(outweighed.detail.includes("4 classification requests, 26 added"), outweighed.detail);
     const misused = spawnSync(process.execPath, [join(f.root, "crates", "onevcs", "scripts", "draft-early-lift-budget.mjs"), "extra"], {
       encoding: "utf8", env: { PATH: "", ONEBUDGETSPEC_RESULT: result },
     });

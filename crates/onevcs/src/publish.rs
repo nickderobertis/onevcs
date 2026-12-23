@@ -2945,9 +2945,11 @@ fn onto_the_resolved_base(
             context.branch, change.url, change.base
         )));
     }
+    // Only the host's refusal is reworded: an unimplemented seam, a cancellation or a
+    // missing prerequisite keeps its own kind, and with it its own exit code.
     host.retarget_change(&change.id, base, context.body.as_deref())
-        .map_err(|refused| {
-            crate::error::invalid(format!(
+        .map_err(|refused| match refused {
+            Error::Invalid { reason: refused } => crate::error::invalid(format!(
                 "{url} is {branch:?}'s open change request, into {from:?}, and the host refused \
                  moving it onto {base:?}, which this publication resolved: {refused}. No other \
                  change request was opened for the branch: move {url} onto {base:?} on the host, \
@@ -2955,7 +2957,8 @@ fn onto_the_resolved_base(
                 url = change.url,
                 branch = context.branch,
                 from = change.base,
-            ))
+            )),
+            typed => typed,
         })?;
     stream.emit(
         EventKind::ChangeRetargeted,
