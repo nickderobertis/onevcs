@@ -50,27 +50,18 @@ pub(crate) fn classify(check: &str, source: Option<&SkippedCheckSource>) -> Skip
             "the host could not tie {check:?} to a workflow run on the head commit"
         ));
     };
-    let path = &source.workflow_path;
-    if !source.run_completed {
-        return not_run(format!(
-            "the run of {path} that skipped {check:?} has not completed"
-        ));
-    }
-    if source.run_conclusion.as_deref() != Some("success") {
-        return not_run(format!(
-            "the run of {path} that skipped {check:?} ended {}, not successfully",
-            source
-                .run_conclusion
-                .as_deref()
-                .unwrap_or("with no conclusion")
-        ));
-    }
-    let Some(text) = source.workflow.as_deref() else {
-        return not_run(format!("{path} was not read at the head commit"));
-    };
-    match workflow_skip(check, path, text) {
-        Ok(skip) => skip,
-        Err(because) => not_run(because),
+    match source {
+        SkippedCheckSource::Unsuccessful {
+            workflow_path,
+            reported,
+        } => not_run(format!(
+            "the run of {workflow_path} that skipped {check:?} has not succeeded: the host \
+             reports it {reported}"
+        )),
+        SkippedCheckSource::Succeeded {
+            workflow_path,
+            workflow,
+        } => workflow_skip(check, workflow_path, workflow).unwrap_or_else(not_run),
     }
 }
 
@@ -130,10 +121,11 @@ fn workflow_skip(check: &str, path: &str, text: &str) -> Result<Skip, String> {
         }
     }
     // A condition that reads another job's outputs is only as free of draft state as
-    // those outputs, and the steps that set them.
+    // those outputs, and the steps that set them. Any mention of `needs` counts, so a
+    // reference spelled `needs['job']` is inspected as one spelled `needs.job`.
     if conditions
         .iter()
-        .any(|(_, condition)| condition.contains("needs."))
+        .any(|(_, condition)| condition.contains("needs"))
     {
         for job in &chain {
             let definition = &jobs[job.as_str()];
@@ -198,15 +190,26 @@ fn job_of<'jobs>(
     check: &str,
     path: &str,
 ) -> Result<(&'jobs str, &'jobs Value), String> {
-    let matched: Vec<(&str, &Value)> = jobs
-        .iter()
-        .filter(|(key, job)| {
-            job.get("name")
-                .and_then(Value::as_str)
-                .map_or(key.as_str() == check, |name| name == check)
-        })
-        .map(|(key, job)| (key.as_str(), job))
-        .collect();
+    let mut matched: Vec<(&str, &Value)> = Vec::new();
+    for (key, job) in jobs {
+        if !job.is_object() {
+            return Err(format!(
+                "job {key:?} in {path} is not a job this could read"
+            ));
+        }
+        let reports_as = match job.get("name") {
+            None | Some(Value::Null) => key.as_str(),
+            Some(Value::String(name)) => name.as_str(),
+            Some(_) => {
+                return Err(format!(
+                    "job {key:?} in {path} has a name this could not read"
+                ))
+            }
+        };
+        if reports_as == check {
+            matched.push((key.as_str(), job));
+        }
+    }
     match matched.as_slice() {
         [one] => Ok(*one),
         [] => Err(format!("no job in {path} reports as {check:?}")),

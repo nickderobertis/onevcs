@@ -625,24 +625,30 @@ pub struct HeadActivity {
 }
 
 /// Where a required check the host reported skipped came from, as
-/// [`RemoteHost::skipped_check_sources`] answers it.
+/// [`RemoteHost::skipped_check_sources`] answers it: the run it is a job of, and — only
+/// for a run that completed successfully — the workflow file that run started from.
 ///
 /// `#[non_exhaustive]` so that a later fact about the run is not a breaking change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
-pub struct SkippedCheckSource {
-    /// The workflow file the check's run was started from, as the host names it.
-    pub workflow_path: String,
-    /// Whether the run has completed.
-    pub run_completed: bool,
-    /// How the run ended, in the host's own words, once it has.
-    // llmlint: ignore[invalid_states_unrepresentable] the host's conclusion vocabulary,
-    // passed through as `Check::conclusion` is, for the same open question: the one word
-    // read out of it is `success`, by the caller that classifies.
-    pub run_conclusion: Option<String>,
-    /// That workflow file's text at the change request's head commit, or `None` where
-    /// it was not read because the run did not complete successfully.
-    pub workflow: Option<String>,
+pub enum SkippedCheckSource {
+    /// The run has not completed successfully, so its file was not read.
+    Unsuccessful {
+        /// The workflow file the run was started from, as the host names it.
+        workflow_path: String,
+        /// Where the run is and how it ended, in the host's own words.
+        // llmlint: ignore[invalid_states_unrepresentable] the host's status and conclusion
+        // vocabulary, passed through for a reader as `Check::status` is, for the same open
+        // question; nothing decides on it, since the variant already says it did not succeed.
+        reported: String,
+    },
+    /// The run completed successfully on the head commit.
+    Succeeded {
+        /// The workflow file the run was started from, as the host names it.
+        workflow_path: String,
+        /// That file's text at the change request's head commit.
+        workflow: String,
+    },
 }
 
 /// Whether a change request can merge into its base, as
@@ -3121,19 +3127,27 @@ impl RemoteHost for GitHub {
                 answers.push(None);
                 continue;
             };
-            let succeeded = completed && conclusion.as_deref() == Some("success");
-            let workflow = if succeeded {
-                if !files.contains_key(&path) {
-                    files.insert(path.clone(), self.workflow_file(&path, sha)?);
-                }
-                files.get(&path).cloned()
-            } else {
-                None
-            };
-            answers.push(Some(SkippedCheckSource {
+            if !(completed && conclusion.as_deref() == Some("success")) {
+                let status = if completed {
+                    "completed"
+                } else {
+                    "not completed"
+                };
+                answers.push(Some(SkippedCheckSource::Unsuccessful {
+                    workflow_path: path,
+                    reported: format!(
+                        "{status}, {}",
+                        conclusion.as_deref().unwrap_or("with no conclusion")
+                    ),
+                }));
+                continue;
+            }
+            if !files.contains_key(&path) {
+                files.insert(path.clone(), self.workflow_file(&path, sha)?);
+            }
+            let workflow = files.get(&path).cloned().unwrap_or_default();
+            answers.push(Some(SkippedCheckSource::Succeeded {
                 workflow_path: path,
-                run_completed: completed,
-                run_conclusion: conclusion,
                 workflow,
             }));
         }

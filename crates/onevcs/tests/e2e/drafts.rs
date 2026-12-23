@@ -3835,8 +3835,9 @@ fn a_check_that_first_appears_after_the_watch_ended_is_recorded_once() {
     assert_eq!(check_records(&session).len(), records.len());
 }
 
-/// A workflow on `pull_request` with no `ready_for_review`, whose required `test` runs
-/// only where a path filter says the change touched source, and whose `lint` always runs.
+/// A workflow on `pull_request` with no `ready_for_review`, whose required job named
+/// `test` runs only where a path filter says the change touched source, and whose `docs`
+/// runs only where it touched the documentation.
 const PATH_FILTERED: &str = "\
 name: ci
 on:
@@ -3853,12 +3854,20 @@ jobs:
         with:
           filters: |
             src: ['src/**']
-  test:
+            docs: ['docs/**']
+  unit:
+    name: test
     needs: changes
     if: needs.changes.outputs.src == 'true'
     runs-on: ubuntu-latest
     steps:
       - run: make test
+  docs:
+    needs: changes
+    if: ${{ needs.changes.outputs.docs == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: make docs
 ";
 
 /// The same workflow, run again when a draft is marked ready for review.
@@ -3972,57 +3981,71 @@ fn a_path_filtered_skip_in_a_completed_run_no_lift_reruns_settles_passed_with_sk
 
 #[test]
 fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
-    // Two workflows. `ci` skipped `test` by its path filter and does not run on a lift;
-    // `lint` skipped its job because the change was a draft, and runs again on the lift
-    // — a run that takes many polls to finish. The watch classifies both skips at the
-    // first reading after the lift, waits on `lint`'s run, and reads neither workflow
-    // file nor either run again while it does.
+    // Two workflows. `ci` skipped `test` and `docs` by its path filters and does not run
+    // on a lift — `test` and `docs` in one run, and `docs` again in a second run of the
+    // same file; `lint` skipped its job because the change was a draft, and runs again
+    // on the lift — a run that takes many polls to finish. The watch classifies every
+    // skip at the first reading after the lift, waits on `lint`'s run, and reads no run
+    // and no workflow file twice: not one two skips share, nor one two runs share.
+    // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it polls for about four
+    // seconds at the suite's 20 ms poll, as its neighbours in this module do; an edge of
+    // its own would be a tier for one journey of the draft lifecycle it belongs to.
     let hosted = crate::host::Hosted::new(AUTO);
     let world = &hosted.world;
-    world.host_requires_on("main", &["test", "lint"]);
+    world.host_requires_on("main", &["test", "docs", "lint"]);
     world.host_rows(
         "checks.rows",
         &[
             "changes|completed|success|false|job|1",
             "test|completed|skipped|true|job|1",
+            "docs|completed|skipped|true|job|1",
             "lint|completed|skipped|true|job|2",
+            "docs|completed|skipped|true|job|3",
         ],
     );
     world.host_rows(
         "runs.rows",
-        &["ci|completed|success", "lint|completed|success"],
+        &[
+            "ci|completed|success",
+            "lint|completed|success",
+            "ci|completed|success",
+        ],
     );
-    // Once lifted, `lint` runs again as run 3 while `test` keeps the draft's run.
-    let kept_test = "test|completed|skipped|true|job|1|2026-09-30T12:00:00Z";
+    // Once lifted, `lint` runs again as run 4 while `ci`'s skips keep the draft's runs.
+    let kept = [
+        "changes|completed|success|false|job|1|2026-09-30T12:00:00Z",
+        "test|completed|skipped|true|job|1|2026-09-30T12:00:00Z",
+        "docs|completed|skipped|true|job|1|2026-09-30T12:00:00Z",
+        "docs|completed|skipped|true|job|3|2026-09-30T12:00:03Z",
+    ];
+    let with = |lint: &'static str| {
+        let mut rows = kept.to_vec();
+        rows.push(lint);
+        rows
+    };
     world.host_rows(
         "checks.rows.after-ready",
-        &[
-            "changes|completed|success|false|job|1|2026-09-30T12:00:00Z",
-            kept_test,
-            "lint|in_progress||true|job|3",
-        ],
+        &with("lint|in_progress||true|job|4"),
     );
     world.host_rows(
         "runs.rows.after-ready",
         &[
             "ci|completed|success",
             "lint|completed|success",
+            "ci|completed|success",
             "lint|in_progress|",
         ],
     );
     world.host_rows(
         "timeline/40/checks.rows.after-ready",
-        &[
-            "changes|completed|success|false|job|1|2026-09-30T12:00:00Z",
-            kept_test,
-            "lint|completed|success|true|job|3",
-        ],
+        &with("lint|completed|success|true|job|4"),
     );
     world.host_rows(
         "timeline/40/runs.rows.after-ready",
         &[
             "ci|completed|success",
             "lint|completed|success",
+            "ci|completed|success",
             "lint|completed|success",
         ],
     );
@@ -4046,6 +4069,7 @@ fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
     for once in [
         "/actions/runs/1",
         "/actions/runs/2",
+        "/actions/runs/3",
         "/contents/.github/workflows/ci.yml",
         "/contents/.github/workflows/lint.yml",
     ] {
@@ -4058,10 +4082,13 @@ fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
     let settled = world.events_of(&token, "checks-settled");
     assert_eq!(settled.len(), 1, "{settled:?}");
     assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
-    assert_eq!(
-        settled[0]["payload"]["skipped"],
-        serde_json::json!(["test"])
-    );
+    let skipped: BTreeSet<&str> = settled[0]["payload"]["skipped"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(skipped, BTreeSet::from(["docs", "test"]), "{settled:?}");
 }
 
 #[test]
@@ -4250,7 +4277,7 @@ jobs:
         ),
         (
             "a job the workflow does not define",
-            Some(PATH_FILTERED.replace("  test:", "  unit:")),
+            Some(PATH_FILTERED.replace("name: test", "name: tests")),
             as_it_is,
             "no job in .github/workflows/ci.yml reports as \"test\"",
         ),
@@ -4259,6 +4286,27 @@ jobs:
             workflow(named_twice),
             as_it_is,
             "several jobs in .github/workflows/ci.yml report as \"test\"",
+        ),
+        (
+            "a condition reading draft-dependent outputs by brackets",
+            workflow(
+                &outputs_read_the_draft
+                    .replace("needs.changes.outputs.src", "needs['changes'].outputs.src"),
+            ),
+            as_it_is,
+            "is conditioned on outputs of \"changes\"",
+        ),
+        (
+            "a job that is not a mapping",
+            workflow("name: ci\non: [pull_request]\njobs: {test: ~}\n"),
+            as_it_is,
+            "job \"test\" in .github/workflows/ci.yml is not a job this could read",
+        ),
+        (
+            "a job name that is not text",
+            workflow("name: ci\non: [pull_request]\njobs: {unit: {name: [test]}}\n"),
+            as_it_is,
+            "job \"unit\" in .github/workflows/ci.yml has a name this could not read",
         ),
         (
             "a needed job the workflow does not define",
@@ -4270,7 +4318,7 @@ jobs:
             "needs that cannot be read",
             Some(PATH_FILTERED.replace("needs: changes", "needs: {changes: 1}")),
             as_it_is,
-            "what job \"test\" in .github/workflows/ci.yml needs could not be read",
+            "what job \"unit\" in .github/workflows/ci.yml needs could not be read",
         ),
         (
             "events that cannot be read",
@@ -4328,7 +4376,7 @@ fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled
                     .world
                     .host_workflow_runs(&[("ci", "completed", Some("failure"))]);
             },
-            "ended failure, not successfully",
+            "has not succeeded: the host reports it completed, failure",
         ),
         (
             "a check no run of this repository's Actions reported",

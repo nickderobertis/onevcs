@@ -916,15 +916,9 @@ decision to take in passing.
 The contract has a publication reuse "an open one from the same head into the same base
 (`find_changes`, unchanged and open-only)". That lookup opened a second change request
 whenever a draft's parent moved (onevcs#790), so the planner directed that open changes
-be resolved by head alone, and `RemoteHost` gains one defaulted read for it:
-
-```rust
-pub trait RemoteHost {                                 // beside find_changes:
-    fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>>;  // default: NotImplemented
-}
-```
-
-`find_changes` keeps its signature and its answer. What was inferred:
+be resolved by head alone, and `RemoteHost` gains one defaulted read for it,
+`find_open_changes_from`, whose signature and documentation are in
+`crates/onevcs/src/host.rs`. `find_changes` keeps its signature and its answer. What was inferred:
 
 - **Each answer carries the base the host reports**, read off the entry's own
   `base.ref`. An entry that has no base is refused, never answered with the base
@@ -949,19 +943,10 @@ After an early lift, a publication used to drop every required check skipped on 
 and wait for a re-run. A path-filtered workflow never starts one, so a change whose checks
 had all concluded ended `ChecksUnsettled` (onevcs#831). The planner directed that the
 skip be kept where the completed run and the workflow file show it was not skipped for the
-draft. `RemoteHost` gains one defaulted read, and one `#[non_exhaustive]` answer type:
-
-```rust
-pub trait RemoteHost {                                 // beside head_activity:
-    fn skipped_check_sources(&self, cr: &ChangeRequest, checks: &[Check])
-        -> Result<Vec<Option<SkippedCheckSource>>>;    // default: NotImplemented
-}
-#[non_exhaustive]
-pub struct SkippedCheckSource {
-    pub workflow_path: String, pub run_completed: bool,
-    pub run_conclusion: Option<String>, pub workflow: Option<String>,
-}
-```
+draft. `RemoteHost` gains one defaulted read, `skipped_check_sources`, and its
+`#[non_exhaustive]` answer, `SkippedCheckSource`: a run that did not complete
+successfully, or one that did along with its workflow file at the head commit. Both are
+stated in `crates/onevcs/src/host.rs`.
 
 What was inferred:
 
@@ -976,7 +961,7 @@ What was inferred:
   workflow's `pull_request`/`pull_request_target` types do not name `ready_for_review`
   (where they do, the lift's run replaces the skip and is waited for). The check matches
   exactly one job by its `name:` or key. No `if:` on that job or up its transitive `needs`
-  mentions `draft`, and where a condition reads `needs.` outputs, neither those jobs'
+  mentions `draft`, and where a condition mentions `needs` at all, neither those jobs'
   `outputs` nor their `steps` do. Anything unread, unmatched or refused is work not yet
   run, and the "did not re-run" ending names each such job, why, and how to run it.
 - **A watch asks once.** Every check the lift's snapshot holds skipped is classified in
