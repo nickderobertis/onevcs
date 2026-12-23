@@ -882,10 +882,10 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
             }
         )));
     }
-    let base = branch_name(&before.base, "the change request's base")?;
-    let head = branch_name(&before.head_branch, "the change request's head")?;
+    let base = branch_ref(&before.base, "the change request's base")?;
+    let head = branch_ref(&before.head_branch, "the change request's head")?;
     let tips = repository.origin_branches()?;
-    if !tips.contains_key(&head) {
+    if !tips.contains_key(&*head) {
         return Err(invalid(format!(
             "the origin of {} holds no {head:?}, the head of {url}, and a change request \
              whose head is gone cannot reopen: restore the head first — push its last \
@@ -894,7 +894,7 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
             repository.key
         )));
     }
-    let base_exists = tips.contains_key(&base);
+    let base_exists = tips.contains_key(&*base);
     let restored = match (base_exists, at) {
         (true, Some(_)) => {
             return Err(invalid(format!(
@@ -942,7 +942,7 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
             draft_word(before.draft)
         )));
     }
-    let restored_base = restored.as_ref().map(|_| base.clone());
+    let restored_base = restored.as_ref().map(|_| String::from(base));
     repository.record_change(
         &url,
         EventKind::ChangeReopened,
@@ -965,7 +965,7 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
 fn restore_base(
     providers: &Providers<'_>,
     repository: &Repository,
-    base: &str,
+    base: &Ref,
     at: &git::ObjectId,
 ) -> Result<()> {
     let commit = Sha(at.as_str().to_owned());
@@ -990,7 +990,7 @@ fn restore_base(
             repo: &repository.publication,
             base: Some(compared.as_str()),
             tip: at.as_str(),
-            branch: Some(base),
+            branch: Some(&**base),
             title: None,
             body: None,
         },
@@ -1248,9 +1248,12 @@ fn outcome_word(outcome: RetargetOutcome) -> &'static str {
 
 /// A branch name a caller handed over, held to git's grammar before it reaches a host.
 fn branch_name(value: &str, what: &str) -> Result<String> {
-    Ref::try_from(value.to_owned())
-        .map(String::from)
-        .map_err(|reason| invalid(format!("{what} is {reason}")))
+    branch_ref(value, what).map(String::from)
+}
+
+/// `value` as a branch name git would accept, refused naming `what` it is otherwise.
+fn branch_ref(value: &str, what: &str) -> Result<Ref> {
+    Ref::try_from(value.to_owned()).map_err(|reason| invalid(format!("{what} is {reason}")))
 }
 
 /// One repository, resolved as far as the host that answers for it.

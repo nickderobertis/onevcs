@@ -1922,6 +1922,24 @@ fn a_host_that_answers_a_move_or_a_reopen_other_than_as_asked_is_refused() {
         world.close_change_request(plain);
         assert_eq!(stack.origin_refs(), refs, "no ref moved");
     }
+    // …and one the host answers as reopened, then reports merged, is refused naming that.
+    host_misbehaves(world, "reopen-merges");
+    let output = stack.reopen_with(plain, &["--json"]);
+    host_behaves(world, "reopen-merges");
+    refused(
+        &output,
+        2,
+        &format!(
+            "the host accepted reopening {} and still reports it merged",
+            url(plain)
+        ),
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("stays restored"),
+        "a plain reopen restored nothing: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stack.origin_refs(), refs, "no ref moved");
     assert!(kinds(&change_events(world, plain), "change-reopened").is_empty());
 }
 
@@ -2473,9 +2491,36 @@ fn a_reopen_is_refused_before_any_write_where_the_base_or_head_says_it_cannot_be
     assert_eq!(stack.origin_refs(), refs, "no ref moved");
     assert_eq!(world.change_request(present)["CLOSED"], "true");
 
+    // The head is not a name git would accept: refused naming it, before any write.
+    world.git(
+        &stack.checkout,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{tip}:refs/heads/feature/x"),
+        ],
+    );
+    std::fs::write(
+        world.path(format!("gh-state/pull-{present}.json")),
+        json!({"headRefName": "feature/x..y"}).to_string(),
+    )
+    .expect("a malformed head");
+    let refs = stack.origin_refs();
+    let before = world.ledger().len();
+    refused(
+        &stack.reopen_with(present, &["--json"]),
+        2,
+        "the change request's head is \"feature/x..y\" is a name git would not accept",
+    );
+    std::fs::remove_file(world.path(format!("gh-state/pull-{present}.json")))
+        .expect("the malformed head");
+    assert!(writes(&since(world, before)).is_empty(), "no change moved");
+    assert_eq!(stack.origin_refs(), refs, "no ref moved");
+
     // The base is absent: reopening without a commit to restore it at is refused.
     let parent_head = stack.branch("feature/a", "main", "a.txt");
-    stack.branch("feature/b", "feature/a", "b.txt");
+    let child_head = stack.branch("feature/b", "feature/a", "b.txt");
     let parent = stack.open("feature/a", "main", true);
     let child = stack.open("feature/b", "feature/a", true);
     world.person_merges(
@@ -2498,6 +2543,35 @@ fn a_reopen_is_refused_before_any_write_where_the_base_or_head_says_it_cannot_be
     );
     assert!(writes(&since(world, before)).is_empty(), "no change moved");
     assert_eq!(stack.origin_refs(), refs, "no ref moved");
+
+    // Head and base both absent: the head is named first, with or without a commit to
+    // restore the base at, and the base is not restored.
+    world.git(&stack.origin, &["update-ref", "-d", "refs/heads/feature/b"]);
+    let gone = stack.origin_refs();
+    let before = world.ledger().len();
+    for extra in [&[][..], &["--restore-base-at", parent_head.as_str()][..]] {
+        refused(
+            &stack.reopen_with(child, extra),
+            2,
+            &format!(
+                "holds no \"feature/b\", the head of {}, and a change request whose head is \
+                 gone cannot reopen: restore the head first",
+                url(child)
+            ),
+        );
+    }
+    assert!(writes(&since(world, before)).is_empty(), "no change moved");
+    assert_eq!(stack.origin_refs(), gone, "the base was not restored");
+    world.git(
+        &stack.checkout,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{child_head}:refs/heads/feature/b"),
+        ],
+    );
+    assert_eq!(stack.origin_refs(), refs);
     for number in [present, child] {
         assert!(kinds(&change_events(world, number), "change-reopened").is_empty());
     }
