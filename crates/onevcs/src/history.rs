@@ -1,9 +1,14 @@
 //! Read any local git repository's history, and open a throwaway checkout of it.
 //!
 //! Everything here takes a path to a repository and nothing else: no registration,
-//! no `ONEVCS_HOME`, no host. It reads (and a [`Snapshot`] writes) only what it is
-//! pointed at, so it answers for a repository this host never registered, on a host
-//! with no onevcs state at all, and leaves the state root exactly as it found it.
+//! no `ONEVCS_HOME`. It reads (and a [`Snapshot`] writes) only what it is pointed at,
+//! so it answers for a repository this host never registered, on a host with no
+//! onevcs state at all, and leaves the state root exactly as it found it.
+//!
+//! One function is the exception to "reads only": [`fetch_changes`] asks `repo`'s
+//! `origin` host and writes into `repo` — objects, and refs under
+//! `refs/onevcs/changes/` alone. Every other function here asks no host and writes
+//! nothing into the repository it is pointed at.
 //!
 //! ```text
 //! pub mod history {
@@ -40,6 +45,29 @@
 //!     }
 //!     pub fn checkout_state(repo: &Path) -> Result<CheckoutState>;
 //!
+//!     pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>>;
+//!     pub struct WorktreeFile {
+//!         pub path: PathBuf,          // relative to the root, `/`-separated as git spells it
+//!         pub kind: WorktreeFileKind,
+//!     }
+//!     pub enum WorktreeFileKind { File, Symlink }  // a symlink is never followed, a symlinked directory included
+//!     pub fn worktree_files(repo: &Path) -> Result<Vec<WorktreeFile>>;
+//!     pub fn shallow_remedy(repo: &Path) -> Result<Option<String>>;
+//!
+//!     pub struct ChangeNumber(pub NonZeroU64);
+//!     pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>>;
+//!     pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>>;
+//!     pub struct FetchedChange { pub change: ChangeNumber, pub outcome: ChangeFetch }
+//!     #[non_exhaustive]
+//!     pub enum ChangeFetch {
+//!         Available { head: Sha },
+//!         NoOrigin,
+//!         UnsupportedHost { identity: String },
+//!         NotOnHost,
+//!         Denied { detail: String },
+//!         Unreachable { detail: String },
+//!     }
+//!
 //!     pub struct Snapshot { /* private */ }
 //!     impl Snapshot {
 //!         pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot>;
@@ -69,6 +97,7 @@
 //! objects — is opened for writing.
 
 use std::ffi::{OsStr, OsString};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use crate::error::{invalid, Error, Result};
@@ -1087,6 +1116,493 @@ fn writable(path: &Path) {
     }
 }
 
+/// The root of the working tree holding `start`: `start` itself or its nearest ancestor
+/// that is a git working tree (a repository's, a linked worktree's or a submodule's), as
+/// an absolute path as git reports it. `Ok(None)` when `start` is inside none.
+///
+/// `start` may name a file or a directory, and a symlink is resolved first, so a path
+/// that leads into a working tree through a link answers the root it leads to. A path
+/// that does not exist is refused as `Invalid`; so is a git that fails for any reason
+/// other than there being no working tree here.
+pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>> {
+    let resolved = std::fs::canonicalize(start).map_err(crate::error::at("resolve", start))?;
+    let resolved = git::git_path(&resolved).to_path_buf();
+    let directory = if resolved.is_dir() {
+        resolved
+    } else {
+        resolved
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| invalid(format!("{} has no directory", start.display())))?
+    };
+    let args = ["rev-parse", "--show-toplevel"];
+    let output = run(&directory, &args)?;
+    if output.status == 0 {
+        let root = trimmed(&output);
+        return Ok((!root.is_empty()).then(|| PathBuf::from(root)));
+    }
+    // git's two answers for a directory no working tree holds: outside any repository,
+    // and inside one with no working tree (a bare repository, or its `.git` directory).
+    if output.stderr.contains("not a git repository")
+        || output.stderr.contains("must be run in a work tree")
+    {
+        Ok(None)
+    } else {
+        Err(failed(&directory, &args, &output))
+    }
+}
+
+/// One entry of a working tree that git does not ignore.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WorktreeFile {
+    /// Relative to the working tree's root, `/`-separated as git spells it.
+    pub path: PathBuf,
+    /// What stands at the path.
+    pub kind: WorktreeFileKind,
+}
+
+/// What a [`WorktreeFile`] is. A symlink is never followed, a symlinked directory
+/// included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WorktreeFileKind {
+    /// A regular file.
+    File,
+    /// A symbolic link, whatever it points at.
+    Symlink,
+}
+
+/// Every file and symlink in `repo`'s working tree that git does not ignore, tracked or
+/// untracked, sorted by path.
+///
+/// The tree is seen as git sees it: nested `.gitignore` files, `.git/info/exclude` and
+/// `core.excludesFile` all apply. A tracked path deleted from the working tree is
+/// absent; nothing under `.git` and nothing inside a nested repository (a submodule or
+/// an untracked repository) is listed. `repo` may be any directory inside the working
+/// tree; what is listed is the whole tree, relative to its root. Nothing is written,
+/// the index included.
+pub fn worktree_files(repo: &Path) -> Result<Vec<WorktreeFile>> {
+    let root = worktree_root(repo)?
+        .ok_or_else(|| invalid(format!("{} is in no git working tree", repo.display())))?;
+    let listed = checked(
+        &root,
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ],
+    )?;
+    // Directories already read as real directories, so a deep tree is read once each.
+    let mut directories = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for entry in entries(&listed.stdout) {
+        // An untracked nested repository is listed as its directory, which is all git
+        // says of it; a submodule is its gitlink, which stands as a directory below.
+        if entry.ends_with(b"/") {
+            continue;
+        }
+        let path = path_of(entry);
+        // A tracked path whose directory was replaced by a link is deleted, whatever
+        // the link leads to: git's own `--deleted` follows the link and misses it.
+        if !under_directories(&root, &path, &mut directories)? {
+            continue;
+        }
+        let kind = match std::fs::symlink_metadata(root.join(&path)) {
+            Ok(meta) if meta.file_type().is_symlink() => WorktreeFileKind::Symlink,
+            Ok(meta) if meta.is_file() => WorktreeFileKind::File,
+            // A directory (a submodule's gitlink).
+            Ok(_) => continue,
+            // A tracked path deleted from the working tree.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(crate::error::at("read", &root.join(&path))(error)),
+        };
+        files.push(WorktreeFile { path, kind });
+    }
+    files.sort();
+    // An unmerged path is listed once per stage.
+    files.dedup();
+    Ok(files)
+}
+
+/// Whether every directory above `path` inside `root` is a real directory, read without
+/// following a link.
+fn under_directories(
+    root: &Path,
+    path: &Path,
+    known: &mut std::collections::HashSet<PathBuf>,
+) -> Result<bool> {
+    let Some(parent) = path.parent() else {
+        return Ok(true);
+    };
+    let mut at = PathBuf::new();
+    for component in parent.components() {
+        at.push(component);
+        if known.contains(&at) {
+            continue;
+        }
+        match std::fs::symlink_metadata(root.join(&at)) {
+            Ok(meta) if meta.is_dir() => {
+                known.insert(at.clone());
+            }
+            Ok(_) => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(crate::error::at("read", &root.join(&at))(error)),
+        }
+    }
+    Ok(true)
+}
+
+/// The NUL-separated entries of a `-z` listing.
+fn entries(listing: &[u8]) -> impl Iterator<Item = &[u8]> {
+    listing
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty())
+}
+
+/// The advice, in words a person acts on, that brings the missing history into a
+/// shallow clone (the git commands that deepen or unshallow it). `Ok(None)` when `repo`
+/// is not shallow.
+pub fn shallow_remedy(repo: &Path) -> Result<Option<String>> {
+    if !is_shallow(repo)? {
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "{} is a shallow clone, so it lacks the history older than the commits it \
+         fetched. Run `git fetch --deepen=<N>` in it to fetch N more commits of that \
+         history, or `git fetch --unshallow` to fetch all of it.",
+        repo.display()
+    )))
+}
+
+/// A change request's number on the host of `repo`'s `origin` remote (on GitHub, a
+/// pull request's number).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ChangeNumber(pub NonZeroU64);
+
+/// What [`fetch_changes`] answered for one requested change request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchedChange {
+    /// The change request asked for.
+    pub change: ChangeNumber,
+    /// Whether its history is now here, and why not where it is not.
+    pub outcome: ChangeFetch,
+}
+
+/// Whether a change request's history was made available, and why not where it was not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ChangeFetch {
+    /// Its head on the host, now held locally with every commit it reaches.
+    Available {
+        /// The head [`change_head`] now answers.
+        head: Sha,
+    },
+    /// `repo` has no `origin` remote.
+    NoOrigin,
+    /// `origin` is on a host this build cannot fetch change requests from.
+    UnsupportedHost {
+        /// Origin's normalized identity, as [`checkout_state`] answers it.
+        // llmlint: ignore[invalid_states_unrepresentable] made here by `store::normalize` and never taken from a caller, and an identity is a `String` on every other public type of this crate (`CheckoutState::identity`, `Registration::identity`).
+        identity: String,
+    },
+    /// The host has no change request of that number.
+    NotOnHost,
+    /// The host refused access with the credentials git used.
+    Denied {
+        /// What git reported, credential-shaped values redacted.
+        // llmlint: ignore[invalid_states_unrepresentable] git's own words, carried for a person to read and never decided on: the variant is the classification.
+        detail: String,
+    },
+    /// The host could not be reached.
+    Unreachable {
+        /// What git reported, credential-shaped values redacted.
+        // llmlint: ignore[invalid_states_unrepresentable] git's own words, carried for a person to read and never decided on: the variant is the classification.
+        detail: String,
+    },
+}
+
+/// Where [`fetch_changes`] keeps a change request's head locally: a namespace onevcs
+/// owns, beside its other `refs/onevcs/` refs, which no branch, remote-tracking ref or
+/// tag lives under. `refs/onevcs/changes/<N>/head`.
+const CHANGES_NAMESPACE: &str = "refs/onevcs/changes";
+
+fn local_change_ref(change: ChangeNumber) -> String {
+    format!("{CHANGES_NAMESPACE}/{}/head", change.0)
+}
+
+/// How GitHub spells a pull request's head: `refs/pull/<N>/head`, which it keeps after
+/// the head branch is deleted and moves when the branch is force-pushed.
+fn github_change_ref(change: ChangeNumber) -> String {
+    format!("refs/pull/{}/head", change.0)
+}
+
+/// How many refs one `ls-remote` names on its argument vector.
+const ADVERTISED_BATCH: usize = 64;
+
+/// The head of change request `change` as `repo` already holds it, read with no network
+/// access. `Ok(None)` when `repo` holds no copy of it.
+///
+/// The copy is the one [`fetch_changes`] last kept, in `refs/onevcs/changes/<N>/head`.
+pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>> {
+    require_repository(repo)?;
+    Ok(resolve(repo, &local_change_ref(change))?.map(Sha))
+}
+
+/// Make each change request's history available in `repo`, from its `origin`: its
+/// current head on the host and every commit that head reaches, kept so a later
+/// [`change_head`] answers it with no network.
+///
+/// This is the one write this module makes into the repository it is pointed at, and
+/// it writes only objects and the refs `refs/onevcs/changes/<N>/head`; never a branch, a
+/// remote-tracking ref, a tag, HEAD, `FETCH_HEAD`, the index, the working tree or
+/// config. GitHub is the one host it fetches from: any other origin answers
+/// `UnsupportedHost`. One answer per requested change, in order; a change the host
+/// cannot provide never stops the others. A failure git reports in words this build
+/// cannot classify, or `repo` not being a repository, is an `Err`.
+pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>> {
+    require_repository(repo)?;
+    let every = |outcome: ChangeFetch| -> Vec<FetchedChange> {
+        changes
+            .iter()
+            .map(|&change| FetchedChange {
+                change,
+                outcome: outcome.clone(),
+            })
+            .collect()
+    };
+    if changes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(configured) = configured_origin(repo)? else {
+        return Ok(every(ChangeFetch::NoOrigin));
+    };
+    let fetched = trimmed(&checked(repo, &git::remote_url_question(ORIGIN))?);
+    let fetched = git::usable_remote(ORIGIN, fetched)?;
+    // Either spelling decides: a GitHub origin git is told to fetch from elsewhere (a
+    // mirror, or a stand-in) is still GitHub's, and a shorthand git rewrites to GitHub is
+    // too.
+    if !on_github(&configured) && !on_github(&fetched) {
+        return Ok(every(ChangeFetch::UnsupportedHost {
+            identity: crate::store::normalize(&fetched).key,
+        }));
+    }
+    let mut wanted: Vec<ChangeNumber> = changes.to_vec();
+    wanted.sort();
+    wanted.dedup();
+    let advertised = match advertised(repo, &wanted)? {
+        Ok(advertised) => advertised,
+        Err(outcome) => return Ok(every(outcome)),
+    };
+    let present: Vec<ChangeNumber> = wanted
+        .into_iter()
+        .filter(|change| advertised.contains(change))
+        .collect();
+    let mut outcomes = std::collections::BTreeMap::new();
+    if !present.is_empty() {
+        let refspecs: String = present
+            .iter()
+            .map(|&change| format!("{}\n", refspec(change)))
+            .collect();
+        let mut args = fetch_args();
+        args.push("--stdin");
+        args.push(ORIGIN);
+        let output = run_given(repo, &args, refspecs.as_bytes())?;
+        if output.status == 0 {
+            for &change in &present {
+                outcomes.insert(change, available(repo, change)?);
+            }
+        } else {
+            // One refspec the host stopped serving since it was listed fails the whole
+            // fetch, so each is asked on its own and answered for itself.
+            for &change in &present {
+                outcomes.insert(change, fetch_one(repo, change)?);
+            }
+        }
+    }
+    Ok(changes
+        .iter()
+        .map(|&change| FetchedChange {
+            change,
+            outcome: outcomes
+                .get(&change)
+                .cloned()
+                .unwrap_or(ChangeFetch::NotOnHost),
+        })
+        .collect())
+}
+
+/// Whether a remote URL is a `github.com/OWNER/NAME` repository in any spelling.
+fn on_github(url: &str) -> bool {
+    crate::gh::slug(&crate::store::normalize(url).key).is_some()
+}
+
+/// The fetch every change request is brought in by: its objects and its one ref, and
+/// none of the side effects a plain fetch has — no tags, no `FETCH_HEAD`, no
+/// remote-tracking ref moved by the configured refspecs (`--refmap=`), no pruning, no
+/// submodule fetched and no housekeeping run.
+fn fetch_args() -> Vec<&'static str> {
+    vec![
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--refmap=",
+        "--no-prune",
+        "--no-recurse-submodules",
+        "--no-auto-gc",
+    ]
+}
+
+/// Forced, so a head force-pushed on the host replaces the copy kept here.
+fn refspec(change: ChangeNumber) -> String {
+    format!(
+        "+{}:{}",
+        github_change_ref(change),
+        local_change_ref(change)
+    )
+}
+
+fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
+    let head = change_head(repo, change)?.ok_or_else(|| {
+        invalid(format!(
+            "git fetched change request {} into {} and left no {}",
+            change.0,
+            repo.display(),
+            local_change_ref(change)
+        ))
+    })?;
+    Ok(ChangeFetch::Available { head })
+}
+
+/// Fetch one change request on its own, answering for it alone.
+fn fetch_one(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
+    let spec = refspec(change);
+    let mut args = fetch_args();
+    args.push(ORIGIN);
+    args.push(&spec);
+    let output = run(repo, &args)?;
+    if output.status == 0 {
+        return available(repo, change);
+    }
+    if output.stderr.contains("couldn't find remote ref") {
+        return Ok(ChangeFetch::NotOnHost);
+    }
+    classify(&output.stderr).ok_or_else(|| failed(repo, &args, &output))
+}
+
+/// Which of `wanted` the host advertises a head for, or the host's refusal of the whole
+/// question, which is every change request's answer.
+fn advertised(
+    repo: &Path,
+    wanted: &[ChangeNumber],
+) -> Result<std::result::Result<std::collections::BTreeSet<ChangeNumber>, ChangeFetch>> {
+    let mut found = std::collections::BTreeSet::new();
+    for batch in wanted.chunks(ADVERTISED_BATCH) {
+        let names: Vec<String> = batch
+            .iter()
+            .map(|&change| github_change_ref(change))
+            .collect();
+        let mut args = vec!["ls-remote", "--refs", ORIGIN];
+        args.extend(names.iter().map(String::as_str));
+        let output = run(repo, &args)?;
+        if output.status != 0 {
+            return match classify(&output.stderr) {
+                Some(outcome) => Ok(Err(outcome)),
+                None => Err(failed(repo, &args, &output)),
+            };
+        }
+        // `ls-remote` matches a pattern against a ref name's tail, so each line is
+        // held to the exact name asked.
+        let listing = String::from_utf8_lossy(&output.stdout);
+        for line in listing.lines() {
+            let Some((_, name)) = line.split_once('\t') else {
+                continue;
+            };
+            if let Some(&change) = batch
+                .iter()
+                .zip(&names)
+                .find_map(|(change, asked)| (asked == name.trim()).then_some(change))
+            {
+                found.insert(change);
+            }
+        }
+    }
+    Ok(Ok(found))
+}
+
+/// What git's words for a failed conversation with a host mean, where they mean one of
+/// the two things a caller routes on.
+///
+/// Refusal is asked first, because git follows a refusal with the same "could not read
+/// from remote repository" it prints for a host it never reached. A host that hides a
+/// repository from a caller without access (GitHub answers "Repository not found") is a
+/// refusal, never a missing change request. `None` is a failure that is neither.
+fn classify(stderr: &str) -> Option<ChangeFetch> {
+    const DENIED: &[&str] = &[
+        "authentication failed",
+        "repository not found",
+        "permission denied",
+        "terminal prompts disabled",
+        "invalid username or",
+        "returned error: 401",
+        "returned error: 403",
+        "returned error: 404",
+    ];
+    const UNREACHABLE: &[&str] = &[
+        "could not resolve host",
+        "failed to connect",
+        "couldn't connect",
+        "connection refused",
+        "connection timed out",
+        "operation timed out",
+        "network is unreachable",
+        "no route to host",
+        "connection reset",
+        "connect to host",
+        "returned error: 5",
+        "unable to access",
+        "does not appear to be a git repository",
+        "the remote end hung up unexpectedly",
+    ];
+    let lowered = stderr.to_lowercase();
+    // `fatal: repository '<url>' not found`, git's own words for a host's 404.
+    let hidden = lowered
+        .lines()
+        .any(|line| line.starts_with("fatal: repository '") && line.ends_with("' not found"));
+    let detail = || crate::stream::redact(&without_userinfo(stderr.trim()));
+    if hidden || DENIED.iter().any(|marker| lowered.contains(marker)) {
+        Some(ChangeFetch::Denied { detail: detail() })
+    } else if UNREACHABLE.iter().any(|marker| lowered.contains(marker)) {
+        Some(ChangeFetch::Unreachable { detail: detail() })
+    } else {
+        None
+    }
+}
+
+/// `text` with the user information of every URL in it removed — `https://<token>@host`
+/// becomes `https://host` — since git prints the URL it was configured with, credential
+/// and all, in some of its refusals.
+fn without_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (before, after) = rest.split_at(at + 3);
+        out.push_str(before);
+        let authority_end = after
+            .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
+            .unwrap_or(after.len());
+        let authority = &after[..authority_end];
+        let host = authority
+            .rfind('@')
+            .map_or(authority, |at| &authority[at + 1..]);
+        out.push_str(host);
+        rest = &after[authority_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// [`checkout_state`] over real checkouts, each answer held to what the rest of onevcs
 /// answers for the same checkout: the identity registering it records, and the branch
 /// and cleanliness every verb that inspects a worktree reads.
@@ -1302,5 +1818,118 @@ mod checkout_state_agrees {
             refused.to_string().contains("has no commit checked out"),
             "{refused}"
         );
+    }
+}
+
+/// [`classify`] held to the words git really prints when GitHub refuses or cannot be
+/// reached. A journey cannot reach these: a real refusal needs GitHub itself and a
+/// credential it turns down, which no offline tier has, and the stand-in host the
+/// journeys fetch from is a local path that never refuses. So the messages are git's
+/// own, copied from real runs against `github.com`, and asked of the private classifier
+/// they decide through.
+#[cfg(test)]
+mod change_fetch_classification {
+    use super::*;
+
+    const SSH_TAIL: &str = "fatal: Could not read from remote repository.\n\n\
+                            Please make sure you have the correct access rights\n\
+                            and the repository exists.";
+
+    fn kind(stderr: &str) -> &'static str {
+        match classify(stderr) {
+            Some(ChangeFetch::Denied { .. }) => "denied",
+            Some(ChangeFetch::Unreachable { .. }) => "unreachable",
+            Some(ChangeFetch::NotOnHost) => "not-on-host",
+            Some(_) => "other",
+            None => "unclassified",
+        }
+    }
+
+    #[test]
+    fn github_refusing_over_https_or_ssh_is_denied_and_never_missing_or_unreachable() {
+        let refusals = [
+            // HTTPS, a credential GitHub turns down.
+            "remote: Invalid username or token. Password authentication is not supported \
+             for Git operations.\nfatal: Authentication failed for \
+             'https://github.com/acme-corp/widget.git/'"
+                .to_owned(),
+            // HTTPS, a repository GitHub hides from a caller without access.
+            "remote: Repository not found.\nfatal: repository \
+             'https://github.com/acme-corp/hidden.git/' not found"
+                .to_owned(),
+            // HTTPS, no credential to offer and prompts disabled.
+            "fatal: could not read Username for 'https://github.com': terminal prompts \
+             disabled"
+                .to_owned(),
+            // HTTPS, a token without access to the repository.
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': The \
+             requested URL returned error: 403"
+                .to_owned(),
+            // SSH, a key GitHub does not accept.
+            format!("git@github.com: Permission denied (publickey).\n{SSH_TAIL}"),
+            // SSH, a repository GitHub hides.
+            format!("ERROR: Repository not found.\n{SSH_TAIL}"),
+        ];
+        for refusal in refusals {
+            assert_eq!(kind(&refusal), "denied", "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_host_never_reached_is_unreachable() {
+        let failures = [
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': Could not \
+             resolve host: github.com"
+                .to_owned(),
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': Failed to \
+             connect to github.com port 443 after 2 ms: Couldn't connect to server"
+                .to_owned(),
+            "fatal: unable to access 'https://github.com/acme-corp/widget.git/': The \
+             requested URL returned error: 503"
+                .to_owned(),
+            format!(
+                "ssh: Could not resolve hostname github.com: Temporary failure in name \
+                 resolution\n{SSH_TAIL}"
+            ),
+            format!("ssh: connect to host github.com port 22: Connection timed out\n{SSH_TAIL}"),
+            format!(
+                "fatal: '/srv/hosts/acme-corp/widget.git' does not appear to be a git \
+                 repository\n{SSH_TAIL}"
+            ),
+        ];
+        for failure in failures {
+            assert_eq!(kind(&failure), "unreachable", "{failure}");
+        }
+    }
+
+    #[test]
+    fn words_that_are_neither_are_left_for_the_caller_to_refuse() {
+        assert_eq!(
+            kind("fatal: not a git repository (or any of the parent directories): .git"),
+            "unclassified"
+        );
+        assert_eq!(
+            kind("error: cannot lock ref 'refs/onevcs/changes/7/head'"),
+            "unclassified"
+        );
+    }
+
+    #[test]
+    fn a_credential_in_the_message_is_redacted_from_the_detail() {
+        // git prints the URL as configured, so a credential spelled into it arrives here.
+        let token = "x-access-token:s3cret-value";
+        let stderr = format!(
+            "fatal: unable to access 'https://{token}@github.com/acme-corp/widget.git/': \
+             Could not resolve host: github.com"
+        );
+        let Some(ChangeFetch::Unreachable { detail }) = classify(&stderr) else {
+            panic!("an unresolved host is unreachable: {stderr}");
+        };
+        assert!(!detail.contains("s3cret"), "{detail}");
+        assert!(
+            detail.contains("https://github.com/acme-corp/widget.git/"),
+            "{detail}"
+        );
+        assert!(detail.contains("Could not resolve host"), "{detail}");
     }
 }

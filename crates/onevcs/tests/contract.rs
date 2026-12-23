@@ -4657,6 +4657,91 @@ fn the_amendment_declares_the_checkout_state_read_beside_the_history_module() {
     }
 }
 
+#[test]
+fn the_history_section_declares_the_working_tree_reads_and_change_request_history() {
+    // The surface a consumer that reaches git only through onevcs is written against.
+    use onevcs::history::{
+        self, ChangeFetch, ChangeNumber, FetchedChange, WorktreeFile, WorktreeFileKind,
+    };
+    use onevcs::{Result, Sha};
+    use std::num::NonZeroU64;
+    use std::path::{Path, PathBuf};
+
+    let _: fn(&Path) -> Result<Option<PathBuf>> = history::worktree_root;
+    let _: fn(&Path) -> Result<Vec<WorktreeFile>> = history::worktree_files;
+    let _: fn(&Path) -> Result<Option<String>> = history::shallow_remedy;
+    let _: fn(&Path, ChangeNumber) -> Result<Option<Sha>> = history::change_head;
+    type Fetch = fn(&Path, &[ChangeNumber]) -> Result<Vec<FetchedChange>>;
+    let _: Fetch = history::fetch_changes;
+    let file = |f: WorktreeFile| -> (PathBuf, WorktreeFileKind) { (f.path, f.kind) };
+    let _ = file;
+    let kind = |k: WorktreeFileKind| match k {
+        WorktreeFileKind::File | WorktreeFileKind::Symlink => (),
+    };
+    let _ = kind;
+    let number = |n: ChangeNumber| -> NonZeroU64 { n.0 };
+    let _ = number;
+    let fetched = |f: FetchedChange| -> (ChangeNumber, ChangeFetch) { (f.change, f.outcome) };
+    let _ = fetched;
+    let outcome = |o: ChangeFetch| -> Option<String> {
+        match o {
+            ChangeFetch::Available { head } => Some(head.0),
+            ChangeFetch::UnsupportedHost { identity } => Some(identity),
+            ChangeFetch::Denied { detail } | ChangeFetch::Unreachable { detail } => Some(detail),
+            ChangeFetch::NoOrigin | ChangeFetch::NotOnHost => None,
+            _ => None,
+        }
+    };
+    let _ = outcome;
+
+    let declarations = amendment_declaring("pub mod history");
+    let rustdoc =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
+            .expect("the history module's source");
+    for declared in [
+        "pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>>;",
+        "pub struct WorktreeFile {",
+        "pub path: PathBuf,          // relative to the root, `/`-separated as git spells it",
+        "pub kind: WorktreeFileKind,",
+        "pub enum WorktreeFileKind { File, Symlink }",
+        "pub fn worktree_files(repo: &Path) -> Result<Vec<WorktreeFile>>;",
+        "pub fn shallow_remedy(repo: &Path) -> Result<Option<String>>;",
+        "pub struct ChangeNumber(pub NonZeroU64);",
+        "pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>>;",
+        "pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>>;",
+        "pub struct FetchedChange { pub change: ChangeNumber, pub outcome: ChangeFetch }",
+        "#[non_exhaustive]",
+        "pub enum ChangeFetch {",
+        "Available { head: Sha },",
+        "NoOrigin,",
+        "UnsupportedHost { identity: String },",
+        "NotOnHost,",
+        "Denied { detail: String },",
+        "Unreachable { detail: String },",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the history section no longer declares {declared:?}: {declarations}"
+        );
+        assert!(
+            rustdoc.contains(declared),
+            "the history module's rustdoc no longer states {declared:?}"
+        );
+    }
+    // The namespace the fetch writes and the host it supports are the contract's to
+    // state, since no caller names either.
+    let section = &regions().0;
+    for stated in [
+        "refs/onevcs/changes/<N>/head",
+        "GitHub is the one host it fetches change requests from",
+    ] {
+        assert!(
+            section.contains(stated),
+            "the contract no longer states {stated:?}"
+        );
+    }
+}
+
 /// The envelope fixture as a value, with the labels the contract stamps on it.
 fn envelope(source: &str, kind: &str) -> Envelope {
     serde_json::from_value(envelope_fixture(source, kind)).expect("the fixture deserializes")

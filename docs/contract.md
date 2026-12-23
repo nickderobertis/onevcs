@@ -8255,6 +8255,58 @@ pub mod history {
         /// Remove the snapshot's directory. Dropping a Snapshot removes it too.
         pub fn close(self) -> Result<()>;
     }
+
+    /// The root of the working tree holding `start`: `start` itself or its nearest
+    /// ancestor that is a git working tree (a repository's, a linked worktree's or a
+    /// submodule's), as an absolute path as git reports it. `Ok(None)` when `start`
+    /// is inside none.
+    pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>>;
+
+    /// One entry of a working tree that git does not ignore.
+    pub struct WorktreeFile {
+        pub path: PathBuf,          // relative to the root, `/`-separated as git spells it
+        pub kind: WorktreeFileKind,
+    }
+    pub enum WorktreeFileKind { File, Symlink }  // a symlink is never followed, a symlinked directory included
+
+    /// Every file and symlink in `repo`'s working tree that git does not ignore,
+    /// tracked or untracked, sorted by path. A tracked path deleted from the working
+    /// tree is absent; nothing under `.git` and nothing inside a nested repository is listed.
+    pub fn worktree_files(repo: &Path) -> Result<Vec<WorktreeFile>>;
+
+    /// The advice, in words a person acts on, that brings the missing history into
+    /// a shallow clone (the git commands that deepen or unshallow it). `Ok(None)`
+    /// when `repo` is not shallow.
+    pub fn shallow_remedy(repo: &Path) -> Result<Option<String>>;
+
+    /// A change request's number on the host of `repo`'s `origin` remote
+    /// (on GitHub, a pull request's number).
+    pub struct ChangeNumber(pub NonZeroU64);
+
+    /// The head of change request `change` as `repo` already holds it, read with no
+    /// network access. `Ok(None)` when `repo` holds no copy of it.
+    pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>>;
+
+    /// Make each change request's history available in `repo`, from its `origin`:
+    /// its current head on the host and every commit that head reaches, kept so a
+    /// later `change_head` answers it with no network. Writes only objects, and refs
+    /// in a namespace onevcs owns and documents here; never a branch, a
+    /// remote-tracking ref, a tag, HEAD, the index, the working tree or config.
+    /// One answer per requested change, in order; a change the host cannot provide
+    /// never stops the others.
+    pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>>;
+
+    pub struct FetchedChange { pub change: ChangeNumber, pub outcome: ChangeFetch }
+
+    #[non_exhaustive]
+    pub enum ChangeFetch {
+        Available { head: Sha },
+        NoOrigin,                              // `repo` has no `origin` remote
+        UnsupportedHost { identity: String },  // origin's normalized identity, on a host this build cannot fetch change requests from
+        NotOnHost,                             // the host has no change request of that number
+        Denied { detail: String },             // the host refused access with the credentials git used
+        Unreachable { detail: String },        // the host could not be reached
+    }
 }
 ```
 
@@ -8283,6 +8335,60 @@ pub mod history {
   left holding exactly what the source's holds and a path the source lacks is gone
   from both. A path below a symlink is inside nothing, so the link is never followed
   to remove what it points at.
+
+The working-tree reads and the change-request history beside them are additive: no
+existing item or answer changes. Six things about how they hold:
+
+- **A working tree is the one git reports.** `worktree_root` resolves symlinks in
+  `start` first and asks git for the top level of the directory it names (its parent,
+  where it names a file), so a linked worktree and a submodule answer their own root and
+  a symlinked path answers the root it leads to. A path that does not exist is refused
+  as `Invalid`; a bare repository or a `.git` directory is inside no working tree.
+- **`worktree_files` is git's own listing, never a second matcher.** It is the tracked
+  and the untracked-but-not-ignored paths git lists, every ignore source git reads
+  applying (nested `.gitignore` files, `.git/info/exclude`, `core.excludesFile`), each
+  read off the working tree without following a link. A tracked path that is gone is
+  absent, and so is one below a directory a link now stands in place of, which git's
+  own `--deleted` listing follows the link into and misses. A symlink is `Symlink`
+  whatever it points at, a directory standing
+  where git lists a path (a submodule's gitlink, an untracked nested repository) is
+  not listed, and nothing is written — the index included. `repo` may be any directory
+  inside the working tree; the whole tree is listed, relative to its root.
+- **The ref namespace is `refs/onevcs/changes/<N>/head`.** `fetch_changes` writes
+  change request `N`'s head there, forced, so a head force-pushed on the host replaces
+  the copy; `change_head` reads exactly that ref and asks no host. The refs keep every
+  commit they reach from garbage collection. The fetch writes no tag, no `FETCH_HEAD`,
+  moves no remote-tracking ref however `origin`'s refspecs are configured
+  (`--refmap=`), prunes nothing, fetches no submodule and runs no housekeeping. It is
+  the one write this module makes into the repository it is pointed at, and like
+  every read here it reads nothing under `ONEVCS_HOME`.
+- **GitHub is the one host it fetches change requests from**, by the ref GitHub keeps
+  for a pull request's head, `refs/pull/<N>/head`. The host is decided from `origin`'s
+  URL as configured and as git rewrites it (`url.<base>.insteadOf`): where either is a
+  `github.com/OWNER/NAME` repository in any spelling, it is GitHub's. Any other origin
+  answers `UnsupportedHost`, whose `identity` is the rewritten URL normalized as
+  `checkout_state` normalizes it. No caller names a host's ref, this namespace or the
+  classification below.
+- **What the host advertises decides `NotOnHost`.** The heads asked for are listed
+  first (`ls-remote`), and a number the host lists no head for is `NotOnHost` while
+  the others are fetched in one fetch; where that fetch fails, each change request is
+  fetched on its own and answered for itself, so one the host stopped serving since it
+  was listed stops none of the others.
+- **A failure is classified from git's own words, refusal first.** Git follows a
+  refusal with the same "Could not read from remote repository" it prints for a host
+  it never reached, so a refusal is asked first: authentication failed, a repository
+  the host hides ("Repository not found", or an HTTP 401, 403 or 404), a public key
+  refused, or no credential to offer with prompts disabled is `Denied` — never
+  `NotOnHost`, since the host's hiding a repository says nothing about its change
+  requests. A host that could not be resolved, connected to, or that answered an HTTP
+  5xx, or a local stand-in that is not there, is `Unreachable`. `detail` is git's
+  message with credential-shaped values redacted. A refusal of the listing is every
+  requested change's answer. A failure that is none of these, `repo` not being a
+  repository, and an `origin` whose URL is blank are an `Err`.
+
+`shallow_remedy` answers `None` exactly where `is_shallow` answers `false`, and
+otherwise names `git fetch --deepen=<N>` and `git fetch --unshallow`, to be run in
+`repo`.
 
 ### A file in a worktree is linked to the GitHub page showing exactly its bytes, or says why it cannot be
 
