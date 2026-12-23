@@ -7,7 +7,7 @@
 //! real git in a real worktree.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::world::World;
 
@@ -34,24 +34,29 @@ pub fn declare(worktree: &Path, body: &str) {
 
 /// The files [`half_staged_work`] writes, which a refused staging must leave as they
 /// were.
-pub const WORK_FILES: [&str; 3] = ["README.md", "staged.txt", "unstaged.txt"];
+pub const WORK_FILES: [&str; 4] = ["README.md", "staged.txt", "intended.txt", "unstaged.txt"];
 
 /// Work whose staged and unstaged halves differ: a new file staged, a tracked file
-/// staged and then edited again, and a new file nobody staged.
+/// staged and then edited again, a new file only intended to be added (`git add -N`),
+/// and a new file nobody staged.
 pub fn half_staged_work(world: &World, worktree: &Path) {
     std::fs::write(worktree.join("staged.txt"), "staged\n").expect("a staged file");
     std::fs::write(worktree.join("README.md"), "staged edit\n").expect("a staged edit");
     world.git(worktree, &["add", "staged.txt", "README.md"]);
     std::fs::write(worktree.join("README.md"), "staged edit\nthen more\n")
         .expect("an unstaged edit over the staged one");
+    std::fs::write(worktree.join("intended.txt"), "intended\n").expect("an intended file");
+    world.git(worktree, &["add", "-N", "intended.txt"]);
     std::fs::write(worktree.join("unstaged.txt"), "not staged\n").expect("an untracked file");
 }
 
-/// Everything a refused staging must not move: the commit, the index entry by entry,
-/// both halves of the diff, the status, and each named file's bytes.
+/// Everything a refused staging must not move: the commit, the index file byte for
+/// byte (stat data and intent-to-add entries included) and entry by entry, both halves
+/// of the diff, the status, and each named file's bytes.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Standing {
     head: String,
+    index_bytes: Option<Vec<u8>>,
     index: String,
     staged: String,
     unstaged: String,
@@ -59,14 +64,24 @@ pub struct Standing {
     files: BTreeMap<String, Option<Vec<u8>>>,
 }
 
+/// Where git keeps a worktree's index.
+pub fn index_file(world: &World, worktree: &Path) -> PathBuf {
+    worktree.join(world.git(worktree, &["rev-parse", "--git-path", "index"]))
+}
+
 /// Read a worktree's [`Standing`], with the bytes of `files`.
+///
+/// Every read here runs without git's optional locks, so none of them refreshes the
+/// index it is reading.
 pub fn standing(world: &World, worktree: &Path, files: &[&str]) -> Standing {
+    let read = |args: &[&str]| world.git_env(worktree, &[("GIT_OPTIONAL_LOCKS", "0")], args);
     Standing {
-        head: world.git(worktree, &["rev-parse", "HEAD"]),
-        index: world.git(worktree, &["ls-files", "--stage"]),
-        staged: world.git(worktree, &["diff", "--cached"]),
-        unstaged: world.git(worktree, &["diff"]),
-        status: world.git(worktree, &["status", "--porcelain"]),
+        head: read(&["rev-parse", "HEAD"]),
+        index_bytes: std::fs::read(index_file(world, worktree)).ok(),
+        index: read(&["ls-files", "--stage"]),
+        staged: read(&["diff", "--cached"]),
+        unstaged: read(&["diff"]),
+        status: read(&["status", "--porcelain"]),
         files: files
             .iter()
             .map(|file| ((*file).to_owned(), std::fs::read(worktree.join(file)).ok()))

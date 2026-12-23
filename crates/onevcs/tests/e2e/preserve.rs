@@ -1186,3 +1186,92 @@ fn work_holding_a_submodule_declared_with_its_url_is_preserved_with_its_gitlink(
         )
         .contains("url = https://example.invalid/lib.git"));
 }
+
+#[test]
+fn a_refused_staging_over_a_worktree_with_no_index_leaves_it_with_none() {
+    use crate::gitlinks::{index_file, nested_repository};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/no-index"]);
+    nested_repository(world, &worktree, "vendor/lib");
+    let index = index_file(world, &worktree);
+    std::fs::remove_file(&index).expect("the index removed, as a crash mid-write leaves it");
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/lib\""));
+    assert!(
+        !index.exists(),
+        "the index staging wrote is removed, as there was none before"
+    );
+}
+
+#[test]
+fn an_undeclared_gitlink_already_committed_is_refused_only_where_the_work_moves_it() {
+    use crate::gitlinks::{entry_at, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/committed-gitlink";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    // The worker committed the nested repository itself, with git, before anything
+    // here was asked: the branch already carries it.
+    let committed = nested_repository(world, &worktree, "vendor/lib");
+    world.git(&worktree, &["add", "vendor/lib"]);
+    world.git(
+        &worktree,
+        &["commit", "-q", "-m", "feat: vendor it by hand"],
+    );
+
+    // Advancing it is new work on an undeclared gitlink, and is refused by name.
+    world.commit_file(
+        &worktree.join("vendor/lib"),
+        "more.txt",
+        "more\n",
+        "feat: further along",
+    );
+    std::fs::write(worktree.join("README.md"), "beside it\n").expect("unrelated work");
+    let before = standing(world, &worktree, &WORK_FILES);
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/lib\""));
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+
+    // Left where the branch has it, the gitlink is not this preservation's, and the
+    // unrelated work beside it is preserved.
+    world.git(
+        &worktree.join("vendor/lib"),
+        &["reset", "-q", "--hard", &committed],
+    );
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.git(&fixture.checkout, &["show", &format!("{branch}:README.md")]),
+        "beside it"
+    );
+    assert!(entry_at(world, &fixture.checkout, branch, "vendor/lib")
+        .starts_with(&format!("160000 commit {committed}")));
+}
+
+#[test]
+fn a_gitmodules_file_git_cannot_read_refuses_the_staging_and_restores_the_index() {
+    use crate::gitlinks::{declare, half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/garbled-gitmodules"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    declare(&worktree, "[submodule \"lib\"\n\tpath = vendor/lib\n");
+    let files = [&WORK_FILES[..], &[".gitmodules"]].concat();
+    let before = standing(world, &worktree, &files);
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("gitmodules"));
+    assert_eq!(standing(world, &worktree, &files), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
