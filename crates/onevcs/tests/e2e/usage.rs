@@ -218,9 +218,11 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     };
     let through = |path: &std::ffi::OsStr| through_naming(path, None);
     let asked = "api repos/acme/alpha/merges --input -";
-    let mut before_the_real_gh = vec![desk.shims(), stale.clone(), not_a_file];
+    #[cfg(not(unix))]
+    let before_the_real_gh = vec![desk.shims(), stale.clone(), not_a_file];
     #[cfg(unix)]
-    {
+    let before_the_real_gh = {
+        let mut before_the_real_gh = vec![desk.shims(), stale.clone(), not_a_file];
         use std::os::unix::fs::PermissionsExt as _;
         // A gh that carries the mark below a line of its own is a shim all the same, as
         // `onevcs usage shim remove` reads one, and is passed over rather than run.
@@ -266,7 +268,8 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         )
         .expect("not executable");
         before_the_real_gh.push(not_runnable);
-    }
+        before_the_real_gh
+    };
     let to_the_real_gh = path(&[before_the_real_gh, vec![desk.gh.bin()]].concat());
     // Whatever runs, the real gh was told exactly what the shim was, once, and said the same.
     let passes = |path: &std::ffi::OsStr, real: Option<&Path>| {
@@ -295,6 +298,22 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
 
     // Once it is gone, the real gh is told the same, says the same, and exits the same.
     passes(&to_the_real_gh, None);
+
+    // A gh that is a batch file is found as the recorder finds one: `gh.cmd` before `gh.bat` in
+    // one directory, and either passes what it was given, and its exit status, through.
+    #[cfg(windows)]
+    {
+        let forwards = format!("@\"{}\" %*\r\n", desk.gh.program().display());
+        let both = desk.path("both");
+        std::fs::create_dir(&both).expect("a directory");
+        std::fs::write(both.join("gh.cmd"), &forwards).expect("a gh.cmd");
+        std::fs::write(both.join("gh.bat"), "@echo ran 1>&2\r\n@exit /b 9\r\n").expect("a gh.bat");
+        passes(&path(&[desk.shims(), both, desk.gh.bin()]), None);
+        let batch = desk.path("batch");
+        std::fs::create_dir(&batch).expect("a directory");
+        std::fs::write(batch.join("gh.bat"), &forwards).expect("a gh.bat");
+        passes(&path(&[desk.shims(), batch, desk.gh.bin()]), None);
+    }
 
     // A file longer than any shim is no shim, as `onevcs usage shim remove` reads one, whatever
     // it says: it is the gh that runs.
@@ -364,22 +383,26 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     let shim = desk
         .shims()
         .join(if cfg!(windows) { "gh.cmd" } else { "gh" });
-    let mut overrides = vec![
+    // A drive is no root outside Windows: `C:/gh` is the real gh below where the shim runs.
+    #[cfg(unix)]
+    let drive_relative = {
+        std::fs::create_dir(desk.path("C:")).expect("a directory named like a drive");
+        std::os::unix::fs::symlink(desk.gh.program(), desk.path("C:").join("gh"))
+            .expect("the real gh under it");
+        Some(PathBuf::from("C:/gh"))
+    };
+    #[cfg(not(unix))]
+    let drive_relative = None;
+    let calls = desk.gh.calls().len();
+    for override_ in [
         relative,
         desk.path("nothing-here"),
         desk.path("stale"),
         shim,
-    ];
-    // A drive is no root outside Windows: `C:/gh` is the real gh below where the shim runs.
-    #[cfg(unix)]
+    ]
+    .into_iter()
+    .chain(drive_relative)
     {
-        std::fs::create_dir(desk.path("C:")).expect("a directory named like a drive");
-        std::os::unix::fs::symlink(desk.gh.program(), desk.path("C:").join("gh"))
-            .expect("the real gh under it");
-        overrides.push(PathBuf::from("C:/gh"));
-    }
-    let calls = desk.gh.calls().len();
-    for override_ in overrides {
         let refused = through_naming(&path(&[desk.shims(), desk.gh.bin()]), Some(&override_));
         assert_eq!(
             refused.status.code(),

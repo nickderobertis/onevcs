@@ -118,7 +118,12 @@ exit 127
 
 /// The same for `cmd.exe`: `findstr`, by its own path for the reason above, reads a candidate
 /// for the mark, and the directory the script is in (`%~dp0`) is passed over. An override is
-/// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim.
+/// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim. Either is
+/// run only where `findstr` read it through and found no mark (it answers 1): a mark (0) and a
+/// file it could not read (2) alike are not the GitHub CLI. The names are [`real_gh`]'s, in its
+/// order within each directory, so a `gh` that is a `gh.cmd` or `gh.bat` wrapper still runs. It
+/// is run without `call`, which would expand a `%` or a `^` in its arguments a second time: a
+/// batch file then takes this one's place and ends it, with its own exit status.
 const BATCH: &str = r##"@echo off
 rem @MARK@
 if not exist "@ONEVCS@" goto gone
@@ -133,9 +138,7 @@ for %%R in ("%real%") do if /i not "%%~fR"=="%%~R" goto refused
 if not exist "%real%" goto refused
 if exist "%real%\*" goto refused
 "%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul
-if errorlevel 2 goto refused
-if not errorlevel 1 goto refused
-goto run
+if %errorlevel% equ 1 goto run
 :refused
 echo gh: "@ONEVCS@", which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ("%real%") is not the GitHub CLI 1>&2
 exit /b 127
@@ -148,10 +151,8 @@ exit /b 127
 endlocal & "%real%" %*
 exit /b
 :consider
-rem findstr answers 1 for a file without the mark, and 2 for one it could not read.
 "%findstr%" /m /c:"@MARK@" %1 >nul 2>nul
-if errorlevel 2 exit /b
-if errorlevel 1 set "real=%~1"
+if %errorlevel% equ 1 set "real=%~1"
 exit /b
 "##;
 
