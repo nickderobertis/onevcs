@@ -315,37 +315,67 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         passes(&path(&[desk.shims(), batch, desk.gh.bin()]), None);
     }
 
-    // A file longer than any shim is no shim, as `onevcs usage shim remove` reads one, whatever
-    // it says: it is the gh that runs.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mark = std::fs::read_to_string(desk.shims().join("gh"))
-            .expect("the shim")
-            .lines()
-            .find(|line| line.contains("onevcs usage shim"))
-            .expect("its mark")
-            .to_owned();
-        let oversized = desk.path("oversized");
-        std::fs::create_dir(&oversized).expect("a directory");
-        let padding = format!("# {}\n", "x".repeat(80)).repeat(16 * 1024 / 80);
-        std::fs::write(
-            oversized.join("gh"),
-            format!("#!/bin/sh\n{mark}\n{padding}echo ran >&2\nexit 9\n"),
-        )
-        .expect("a long gh");
-        std::fs::set_permissions(oversized.join("gh"), std::fs::Permissions::from_mode(0o755))
-            .expect("executable");
-        let calls = desk.gh.calls().len();
-        let ran = through(&path(&[desk.shims(), oversized, desk.gh.bin()]));
-        assert_eq!(text(&ran.stderr), "ran\n", "{ran:?}");
-        assert_eq!(ran.status.code(), Some(9));
+    // A marked file is a shim up to the longest a shim is, byte for byte, with or without a last
+    // newline; one byte past it, whatever it says, it is the gh that runs. `onevcs usage shim
+    // remove` reads each the same way, so the script's recognizer and the binary's agree.
+    let (name, comment, newline, body) = if cfg!(windows) {
+        ("gh.cmd", "rem ", "\r\n", "@echo ran 1>&2\r\n@exit /b 9\r\n")
+    } else {
+        ("gh", "# ", "\n", "#!/bin/sh\necho ran >&2\nexit 9\n")
+    };
+    let mark = std::fs::read_to_string(desk.shims().join(name))
+        .expect("the shim")
+        .lines()
+        .find(|line| line.contains("onevcs usage shim"))
+        .expect("its mark")
+        .to_owned();
+    let longest = 16 * 1024;
+    for (size, terminated) in [
+        (longest, true),
+        (longest, false),
+        (longest + 1, true),
+        (longest + 1, false),
+    ] {
+        let head = format!("{body}{mark}{newline}{comment}");
+        let tail = if terminated { newline } else { "" };
+        let padding = "x".repeat(size - head.len() - tail.len());
+        let sized = desk.path(&format!("sized-{size}-{terminated}"));
+        std::fs::create_dir(&sized).expect("a directory");
+        std::fs::write(sized.join(name), format!("{head}{padding}{tail}")).expect("a marked gh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(sized.join(name), std::fs::Permissions::from_mode(0o755))
+                .expect("executable");
+        }
         assert_eq!(
-            desk.gh.calls().len(),
-            calls,
-            "the gh before the real one ran"
+            std::fs::metadata(sized.join(name)).expect("written").len(),
+            size as u64
         );
-        assert_eq!(desk.records(), [Value::Null; 0]);
+        let through_it = path(&[desk.shims(), sized.clone(), desk.gh.bin()]);
+        if size <= longest {
+            passes(&through_it, None);
+        } else {
+            let calls = desk.gh.calls().len();
+            let ran = through(&through_it);
+            assert_eq!(text(&ran.stderr), "ran\n", "{size} {terminated}: {ran:?}");
+            assert_eq!(ran.status.code(), Some(9));
+            assert_eq!(
+                desk.gh.calls().len(),
+                calls,
+                "the gh before the real one ran"
+            );
+            assert_eq!(desk.records(), [Value::Null; 0]);
+        }
+        let removed = run(desk
+            .onevcs()
+            .args(["usage", "shim", "remove", "--dir"])
+            .arg(&sized));
+        assert_eq!(
+            removed.status.code(),
+            Some(if size <= longest { 0 } else { 2 }),
+            "{size} {terminated}: {removed:?}"
+        );
     }
 
     // A file left where it was that can no longer run is gone just the same.

@@ -45,12 +45,13 @@ impl Script {
                 };
                 POSIX
                     .replace("@MARK@", MARK)
-                    .replace("@LONGEST@", &(LONGEST + 1).to_string())
+                    .replace("@LONGEST@", &LONGEST.to_string())
                     .replace("@ABSOLUTE@", ABSOLUTE)
                     .replace("@ONEVCS@", &path)
             }
             Self::Batch => BATCH
                 .replace("@MARK@", MARK)
+                .replace("@LONGEST@", &LONGEST.to_string())
                 .replace("@ONEVCS@", &onevcs.replace('%', "%%"))
                 .replace('\n', "\r\n"),
         }
@@ -74,22 +75,31 @@ const ABSOLUTE: &str = if cfg!(windows) {
 /// no `grep` to run, and a mark check that could not run would hand this script itself back.
 /// `ours` is [`is_shim`] in those builtins: the mark on any line of a file of at most
 /// [`LONGEST`] bytes, read no further than that, so the real `gh` costs one long line at most.
+/// It counts bytes as `is_shim` does, so it runs in a subshell under `LC_ALL=C`, and a last line
+/// with no newline after it counts no newline.
 const POSIX: &str = r##"#!/bin/sh
 # @MARK@
 onevcs='@ONEVCS@'
 if [ -f "$onevcs" ] && [ -x "$onevcs" ]; then
     exec "$onevcs" gh "$@"
 fi
-ours() {
-    [ -r "$1" ] || return 1
-    size=0 found=
-    while IFS= read -r line || [ -n "$line" ]; do
-        size=$((size + ${#line} + 1))
-        [ "$size" -le @LONGEST@ ] || return 1
+ours() (
+    LC_ALL=C
+    [ -r "$1" ] || exit 1
+    size=0 found= last=
+    while [ -z "$last" ]; do
+        if IFS= read -r line; then
+            size=$((size + ${#line} + 1))
+        elif [ -n "$line" ]; then
+            size=$((size + ${#line})) last=1
+        else
+            break
+        fi
+        [ "$size" -le @LONGEST@ ] || exit 1
         case $line in *"@MARK@"*) found=1 ;; esac
     done <"$1" 2>/dev/null
     [ -n "$found" ]
-}
+)
 if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
     case $ONEVCS_USAGE_REAL_GH in
     @ABSOLUTE@)
@@ -119,8 +129,9 @@ exit 127
 /// The same for `cmd.exe`: `findstr`, by its own path for the reason above, reads a candidate
 /// for the mark, and the directory the script is in (`%~dp0`) is passed over. An override is
 /// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim. Either is
-/// run only where `findstr` read it through and found no mark (it answers 1): a mark (0) and a
-/// file it could not read (2) alike are not the GitHub CLI. The names are [`real_gh`]'s, in its
+/// run where it is longer than [`LONGEST`] bytes, unread, as [`is_shim`] takes it, and otherwise
+/// only where `findstr` read it through and found no mark (it answers 1): a mark (0) and a file
+/// it could not read (2) alike are not the GitHub CLI. The names are [`real_gh`]'s, in its
 /// order within each directory, so a `gh` that is a `gh.cmd` or `gh.bat` wrapper still runs. It
 /// is run without `call`, which would expand a `%` or a `^` in its arguments a second time: a
 /// batch file then takes this one's place and ends it, with its own exit status.
@@ -137,6 +148,7 @@ if not defined real goto search
 for %%R in ("%real%") do if /i not "%%~fR"=="%%~R" goto refused
 if not exist "%real%" goto refused
 if exist "%real%\*" goto refused
+for %%F in ("%real%") do if %%~zF gtr @LONGEST@ goto run
 "%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul
 if %errorlevel% equ 1 goto run
 :refused
@@ -151,8 +163,12 @@ exit /b 127
 endlocal & "%real%" %*
 exit /b
 :consider
+if %~z1 gtr @LONGEST@ goto take
 "%findstr%" /m /c:"@MARK@" %1 >nul 2>nul
-if %errorlevel% equ 1 set "real=%~1"
+if %errorlevel% equ 1 goto take
+exit /b
+:take
+set "real=%~1"
 exit /b
 "##;
 
