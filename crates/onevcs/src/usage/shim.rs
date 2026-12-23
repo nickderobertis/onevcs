@@ -134,12 +134,14 @@ exit 127
 /// it could not read (2) alike are not the GitHub CLI. The names are [`real_gh`]'s, in its
 /// order within each directory, so a `gh` that is a `gh.cmd` or `gh.bat` wrapper still runs. It
 /// is run without `call`, which would expand a `%` or a `^` in its arguments a second time: a
-/// batch file then takes this one's place and ends it, with its own exit status.
+/// batch file then takes this one's place and ends it, with its own exit status. An executable's
+/// status is handed on by `exit /b %errorlevel%`, on a line of its own so it is expanded after the
+/// command ran: a bare `exit /b` does not reliably give it to the `cmd /c` that started the script.
 const BATCH: &str = r##"@echo off
 rem @MARK@
 if not exist "@ONEVCS@" goto gone
 "@ONEVCS@" gh %*
-exit /b
+exit /b %errorlevel%
 :gone
 setlocal
 set "findstr=%SystemRoot%\System32\findstr.exe"
@@ -161,7 +163,7 @@ echo gh: "@ONEVCS@", which this shim records through, is gone, and there is no o
 exit /b 127
 :run
 endlocal & "%real%" %*
-exit /b
+exit /b %errorlevel%
 :consider
 if %~z1 gtr @LONGEST@ goto take
 "%findstr%" /m /c:"@MARK@" %1 >nul 2>nul
