@@ -30,8 +30,7 @@ before a producer writes a new kind.
 Pin the version **exactly**. What is proved is a property of *that* build, and a
 range that quietly moved would change what was proved without anyone deciding to.
 
-It makes seven claims now, against four released builds, and each is the build the
-claim is about:
+Each claim below names the released build it is about:
 
 - `tests/released.rs` holds **0.13.0** — a build from before an envelope carried
   `phase` — to reading the envelope this build stamps one on. It is linked as
@@ -89,17 +88,14 @@ claim is about:
   state root this build registered identically either way. That is the whole case for
   admitting both keys with no rules-file version bump, so it is proved against the
   builds already in the field rather than asserted.
-- `tests/reopened.rs` holds **0.77.1** — the latest release, and one that knows the
-  `change-reopened` kind — to reading the event a plain reopen of this build writes
-  (head and base both present, so `restored_base` and `at` are `null`) as a reopen that
-  restored no base: its `EventStream` reads the event whole, and its own
-  `retarget_change` with `remove_restored_base` refuses rather than deleting the base,
-  as this build's does. It is linked as `onevcs-reopen-era`, and its retarget is driven
-  through `onevcs-testing` 0.23.17, the test host published beside it, over one host
-  document this build's `onevcs-testing` (by path) wrote. **0.32.2** and **0.40.1**,
-  from before the kind, are held to reading past it on both readers. **0.13.0** is
-  outside the claim: its closed `EventKind` refuses every `change-reopened`, whatever
-  its form, as it refuses any kind added after it.
+- `tests/reopened.rs` holds **0.77.1**, linked as `onevcs-reopen-era` and chosen
+  because it knows the `change-reopened` kind, to reading the event a plain reopen of
+  this build writes as a reopen that restored no base, so that a later retarget of that
+  change removes no base. Its retarget runs over the `onevcs-testing` release published
+  beside it, because that is the test host that implements its interfaces. **0.32.2**
+  and **0.40.1**, from before the kind, are held to reading past it. **0.13.0** is
+  outside the claim: its closed `EventKind` refuses any stream carrying a kind added
+  after it, `change-reopened` included, whatever that event's form.
 
 The 0.32.2, 0.40.1 and 0.77.1 claims need this build to *write* what is read, so it
 is linked too, from the path beside it, as `onevcs-current`: each journey writes with it and
@@ -119,14 +115,10 @@ twice. Moving this directory into `crates/` is therefore not a tidy-up.
 
 The cost of being outside is exact and worth stating: `cargo deny` and `cargo
 machete` are `--workspace`, so nothing here is licence-audited, advisory-audited,
-or checked for unused dependencies. Its dependencies are four published builds of
-this crate (0.77.1, 0.40.1, 0.32.2 and 0.13.0), this crate itself by path,
-`onevcs-testing` twice — 0.23.17 from crates.io, which implements 0.77.1's interfaces,
-and this tree's by path — `serde_json`, and `serde_yaml_ng` — the YAML reader every one
-of those builds reads a rules file with, which `tests/rules.rs` hands the contract's
-fixture to; adding another means saying so here. Five packages named `onevcs` resolve in
-this graph — 0.77.1 twice while this crate is still at that version, once from crates.io
-and once by path, which cargo keys apart by source —
+or checked for unused dependencies, so every dependency `Cargo.toml` adds is one
+nothing audits, and adding one means saying here why a claim needs it. A released build
+and this crate by path can resolve at the same version, which cargo keys apart by
+source, so several packages named `onevcs` resolve in this graph —
 which is harmless *here* — nothing runs `--package onevcs` against this manifest —
 and is one more reason it stays out of the workspace next door.
 
@@ -137,9 +129,8 @@ It is the Nx project `onevcs-compat` (`compat/project.json`): its `test` and
 crate's bar, so it is inside `just check` and `just gate` like everything else, and
 `just bootstrap` fetches its committed lockfile. A project of its own because it is a
 cargo project of its own, outside the workspace — not a second run of the workspace's
-commands. Its inputs (`compatSource` in `nx.json`) are this directory and
-`crates/onevcs/` and `crates/onevcs-testing/`, which it links by path (with the crates
-those link), so a change to any of them re-runs it rather than replaying a cached pass. Its build lands in the clone's own `target` —
+commands. Its Nx inputs must cover this directory and every crate it links by path, so
+a change to any of them re-runs it rather than replaying a cached pass. Its build lands in the clone's own `target` —
 `.cargo/config.toml` reaches every crate under the clone — so there is no second
 directory to clean. Because it links this crate by path, its lockfile records this
 crate's version, and a release bump that release-plz makes leaves it stale; the
