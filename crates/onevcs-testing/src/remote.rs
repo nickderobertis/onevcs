@@ -323,7 +323,8 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
     /// Every open change request from `head`, whatever base it targets, so a change whose
     /// base was moved on the host is still found by the head it was opened from.
     fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>> {
-        self.called("find_open_changes_from", &[], landings::graphql(1))?;
+        // One REST listing, as `GitHub` asks `pulls?head=` for it.
+        self.called("find_open_changes_from", &[], landings::rest(1))?;
         addressable(head, "the head branch")?;
         let state = self.store.snapshot()?;
         Ok(state
@@ -331,6 +332,8 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
             .iter()
             .filter(|change| {
                 state.heads.get(&change.id).is_some_and(|from| from == head)
+                    // Open only: neither merged nor closed without merging.
+                    && !state.closed.contains(&change.id)
                     && !matches!(state.merges.get(&change.id), Some(MergeOutcome::Merged(_)))
             })
             .cloned()
