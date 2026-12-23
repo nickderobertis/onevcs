@@ -89,11 +89,6 @@ pub fn standing(world: &World, worktree: &Path, files: &[&str]) -> Standing {
     }
 }
 
-/// The mode and object a branch's tree records at `path`, as `ls-tree` prints them.
-pub fn entry_at(world: &World, repo: &Path, branch: &str, path: &str) -> String {
-    world.git(repo, &["ls-tree", branch, "--", path])
-}
-
 /// The `.gitmodules` [`committed_submodule`] declares `vendor/lib` with, URL and all.
 pub const DECLARED: &str =
     "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n";

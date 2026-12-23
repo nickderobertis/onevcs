@@ -28,6 +28,11 @@ use crate::lifecycle::{local_direct, Fixture};
 use crate::support::{documented_default_prefix, documented_report_version, documented_trailer};
 use crate::world::World;
 
+/// The mode and object a branch's tree records at `path`, as `ls-tree` prints them.
+fn entry_at(world: &World, repo: &Path, branch: &str, path: &str) -> String {
+    world.git(repo, &["ls-tree", branch, "--", path])
+}
+
 /// Where a branch stands on a bare origin, or nothing where the origin has no such
 /// branch.
 ///
@@ -1180,7 +1185,7 @@ fn a_staged_gitlink_declared_with_no_url_or_an_empty_one_is_refused_by_name() {
 
 #[test]
 fn work_holding_a_submodule_declared_with_its_url_is_preserved_with_its_gitlink() {
-    use crate::gitlinks::{declare, entry_at, nested_repository};
+    use crate::gitlinks::{declare, nested_repository};
 
     let fixture = Fixture::local(&local_direct());
     let world = &fixture.world;
@@ -1235,7 +1240,7 @@ fn a_refused_staging_over_a_worktree_with_no_index_leaves_it_with_none() {
 #[test]
 fn taking_a_committed_submodules_declaration_away_is_refused_though_its_gitlink_is_unchanged() {
     use crate::gitlinks::{
-        committed_submodule, declare, entry_at, half_staged_work, standing, undeclare, DECLARED,
+        committed_submodule, declare, half_staged_work, standing, undeclare, DECLARED,
         UNDECLARINGS, WORK_FILES,
     };
 
