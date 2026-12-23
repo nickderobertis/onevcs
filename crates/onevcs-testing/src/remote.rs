@@ -320,6 +320,23 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
             .collect())
     }
 
+    /// Every open change request from `head`, whatever base it targets, so a change whose
+    /// base was moved on the host is still found by the head it was opened from.
+    fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>> {
+        self.called("find_open_changes_from", &[], landings::graphql(1))?;
+        addressable(head, "the head branch")?;
+        let state = self.store.snapshot()?;
+        Ok(state
+            .changes
+            .iter()
+            .filter(|change| {
+                state.heads.get(&change.id).is_some_and(|from| from == head)
+                    && !matches!(state.merges.get(&change.id), Some(MergeOutcome::Merged(_)))
+            })
+            .cloned()
+            .collect())
+    }
+
     fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
         // Refused before any request, by git's branch grammar, as the real host refuses a
         // name git would not accept (`addressable_branch`) before it sends anything.
@@ -599,6 +616,19 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
         self.called("read_standing_comment", &[change], ReadCost::default())?;
         Err(Error::NotImplemented {
             operation: "RemoteHost::read_standing_comment",
+        })
+    }
+
+    /// Record the read and answer that this host holds no workflow files to classify a
+    /// skip by, which a publication reads as a skip nothing vouches for.
+    fn skipped_check_sources(
+        &self,
+        cr: &ChangeRequest,
+        _checks: &[Check],
+    ) -> Result<Vec<Option<onevcs::SkippedCheckSource>>> {
+        self.called("skipped_check_sources", &[&cr.id], ReadCost::default())?;
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::skipped_check_sources",
         })
     }
 

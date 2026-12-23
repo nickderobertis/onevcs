@@ -621,6 +621,7 @@ pub(crate) const LEDGER_METHODS: &[&str] = &[
     "describe_change",
     "find_changes",
     "find_merged_changes",
+    "find_open_changes_from",
     "follow_checks",
     "head_activity",
     "is_draft",
@@ -639,6 +640,7 @@ pub(crate) const LEDGER_METHODS: &[&str] = &[
     "retarget_change",
     "review_comments",
     "review_standings",
+    "skipped_check_sources",
     "upsert_standing_comment",
     "visibility",
 ];

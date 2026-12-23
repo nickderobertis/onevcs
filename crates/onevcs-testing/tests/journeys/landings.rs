@@ -771,7 +771,16 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let _ = remote.change_standings("main", std::slice::from_ref(&change.id));
     let _ = remote.review_standings("main", &[(change.id.clone(), None)]);
     let _ = remote.follow_checks(&[(change.id.clone(), change.head_sha.clone())]);
+    let _ = remote.skipped_check_sources(&change, &[]);
+    let from_head = remote
+        .find_open_changes_from("feature/one")
+        .expect("listed by head");
+    assert_eq!(from_head, vec![change.clone()], "found whatever its base");
     let _ = remote.retarget_change(&change.id, "release", Some("Moved."));
+    let moved = remote
+        .find_open_changes_from("feature/one")
+        .expect("listed by head");
+    assert_eq!(moved.len(), 1, "still found once its base moved: {moved:?}");
     let _ = remote.merge(&change, MergePolicy::ChangeDirect);
     let _ = remote.merged_at(&change);
     let _ = remote.merged_head(&change);
@@ -796,7 +805,11 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let charge = |method: &str| -> Vec<&HostCall> {
         ledger.iter().filter(|call| call.method == method).collect()
     };
-    for method in ["read_standing_comment", "upsert_standing_comment"] {
+    for method in [
+        "read_standing_comment",
+        "upsert_standing_comment",
+        "skipped_check_sources",
+    ] {
         assert_eq!(charge(method)[0].charge, ReadCost::default());
         assert_eq!(charge(method)[0].changes, vec![change.id.clone()]);
     }
