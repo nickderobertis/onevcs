@@ -243,6 +243,20 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         )
         .expect("executable");
         before_the_real_gh.push(relabelled);
+        // So is one whose mark is its last line, with no newline after it.
+        let unterminated = desk.path("unterminated");
+        std::fs::create_dir(&unterminated).expect("a directory");
+        std::fs::write(
+            unterminated.join("gh"),
+            format!("#!/bin/sh\necho ran >&2\nexit 9\n# {mark}"),
+        )
+        .expect("a marked gh");
+        std::fs::set_permissions(
+            unterminated.join("gh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("executable");
+        before_the_real_gh.push(unterminated);
         let not_runnable = desk.path("not-runnable");
         std::fs::create_dir(&not_runnable).expect("a directory");
         std::fs::write(not_runnable.join("gh"), "#!/bin/sh\nexit 9\n").expect("a gh");
@@ -281,6 +295,39 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
 
     // Once it is gone, the real gh is told the same, says the same, and exits the same.
     passes(&to_the_real_gh, None);
+
+    // A file longer than any shim is no shim, as `onevcs usage shim remove` reads one, whatever
+    // it says: it is the gh that runs.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mark = std::fs::read_to_string(desk.shims().join("gh"))
+            .expect("the shim")
+            .lines()
+            .find(|line| line.contains("onevcs usage shim"))
+            .expect("its mark")
+            .to_owned();
+        let oversized = desk.path("oversized");
+        std::fs::create_dir(&oversized).expect("a directory");
+        let padding = format!("# {}\n", "x".repeat(80)).repeat(16 * 1024 / 80);
+        std::fs::write(
+            oversized.join("gh"),
+            format!("#!/bin/sh\n{mark}\n{padding}echo ran >&2\nexit 9\n"),
+        )
+        .expect("a long gh");
+        std::fs::set_permissions(oversized.join("gh"), std::fs::Permissions::from_mode(0o755))
+            .expect("executable");
+        let calls = desk.gh.calls().len();
+        let ran = through(&path(&[desk.shims(), oversized, desk.gh.bin()]));
+        assert_eq!(text(&ran.stderr), "ran\n", "{ran:?}");
+        assert_eq!(ran.status.code(), Some(9));
+        assert_eq!(
+            desk.gh.calls().len(),
+            calls,
+            "the gh before the real one ran"
+        );
+        assert_eq!(desk.records(), [Value::Null; 0]);
+    }
 
     // A file left where it was that can no longer run is gone just the same.
     #[cfg(unix)]
