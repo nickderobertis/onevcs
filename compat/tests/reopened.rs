@@ -207,7 +207,6 @@ fn a_plain_reopens_event_is_read_by_the_releases_and_never_taken_for_a_restored_
     assert_eq!(reopened.restored_base, None);
     assert_eq!(origin_refs(&origin), refs, "neither branch was written");
 
-    // The event, as this build wrote it.
     let streams = streams(&scratch);
     let (token, lines) = streams
         .iter()

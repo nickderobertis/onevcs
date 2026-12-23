@@ -1219,6 +1219,8 @@ pub struct ChangeReopenArgs {
     pub change: String,
     /// The commit its deleted base branch is restored at — only where the origin no
     /// longer holds that base.
+    // llmlint: ignore[invalid_states_unrepresentable] typed text, parsed into an object
+    // id in `reopen_change`, where the refusal names what the operator typed.
     #[arg(long, value_name = "COMMIT")]
     pub restore_base_at: Option<String>,
     /// The repository: its identity, or a registered checkout's path. Omitted, the one

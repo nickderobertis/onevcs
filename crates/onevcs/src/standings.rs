@@ -835,6 +835,7 @@ pub struct Reopened {
     pub change: Url,
     /// The base branch restored on the origin, which the caller retargets away from —
     /// `None` where the base still existed and nothing was restored.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract amendment fixes this field as `Option<String>`, and released consumers build against exactly that; a value is written only after `branch_name`'s git-grammar check.
     pub restored_base: Option<String>,
     /// What the host charged for the call.
     pub cost: ReadCost,

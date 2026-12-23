@@ -131,7 +131,6 @@ impl Stack {
         self.reopen_with(number, &["--restore-base-at", at, "--json"])
     }
 
-    /// `onevcs change reopen` of change request `number`, with `extra` after its URL.
     fn reopen_with(&self, number: usize, extra: &[&str]) -> Output {
         self.world
             .onevcs()
@@ -1898,6 +1897,32 @@ fn a_host_that_answers_a_move_or_a_reopen_other_than_as_asked_is_refused() {
         world.git(&stack.origin, &["update-ref", "-d", "refs/heads/feature/c"]);
     }
     assert!(kinds(&change_events(world, closed), "change-reopened").is_empty());
+
+    // A plain reopen — head and base both present — the host answers the same ways is
+    // refused the same ways, claiming no restored base and moving no ref.
+    let (plain, _) = closed_by_its_heads_deletion_and_restored(&stack);
+    let refs = stack.origin_refs();
+    for (flag, says) in [
+        (
+            "reopen-ignored",
+            "and answered its state as Some(\"closed\")",
+        ),
+        ("reopen-misreported", "and still reports it closed"),
+        ("patch-readies", "ready for review where it was a draft"),
+    ] {
+        host_misbehaves(world, flag);
+        let output = stack.reopen_with(plain, &["--json"]);
+        refused(&output, 2, says);
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("stays restored"),
+            "a plain reopen restored nothing: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        host_behaves(world, flag);
+        world.close_change_request(plain);
+        assert_eq!(stack.origin_refs(), refs, "no ref moved");
+    }
+    assert!(kinds(&change_events(world, plain), "change-reopened").is_empty());
 }
 
 #[test]
