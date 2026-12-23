@@ -3351,7 +3351,8 @@ fn preserve_and_hand_back(record: &Record, stream: &mut Stream) -> Result<Handed
 /// session made is reachable outside it.
 ///
 /// Detached onto the base — the same integrated ref a fresh cut starts from — reset
-/// hard, and cleaned of untracked files and directories **without** touching ignored
+/// hard, and cleaned of untracked files and directories — nested repositories
+/// included — **without** touching ignored
 /// ones: `.gitignore` is the repository's own declaration of what is build output, and
 /// keeping it is the whole reason a slot exists. Then every configured `delete` path,
 /// for state the ignore file keeps that should not leak between sessions. Then the

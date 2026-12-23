@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use onevcs::rules::RuleMatch;
 use onevcs::{Bound, Git, Lifecycle, Provenance, SessionRequest, SessionToken, Vcs};
+use predicates::prelude::*;
 
 use crate::honesty::inhabit;
 use crate::lifecycle::{local_direct, orphan_working_in, stop_orphan, Fixture};
@@ -2466,4 +2467,106 @@ fn a_session_record_this_host_cannot_read_refuses_a_prune_and_removes_no_slot() 
         String::from_utf8_lossy(&pruned.stderr)
     );
     assert!(!a_slot.exists() && !b_slot.exists(), "both slots go");
+}
+
+/// A session that commits a submodule its `.gitmodules` declares — a nested repository
+/// of its own at `vendor/lib` — beside the build output the ignore file names. Once
+/// its slot is put back on a base that has no such submodule, the repository is left
+/// behind as an untracked nested repository: the thing a return must not hand on.
+fn a_session_with_a_nested_repository(fixture: &Fixture, branch: &str) -> (String, PathBuf) {
+    let (token, worktree, _) = open(fixture, &["--branch", branch]);
+    std::fs::create_dir_all(worktree.join("target/debug")).expect("a target directory");
+    std::fs::write(worktree.join("target/debug/binary"), "built").expect("build output");
+    crate::gitlinks::nested_repository(&fixture.world, &worktree, "vendor/lib");
+    crate::gitlinks::declare(
+        &worktree,
+        "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n",
+    );
+    fixture.world.commit_file(
+        &worktree,
+        "vendored.txt",
+        "uses the submodule\n",
+        "feat: vendor a library",
+    );
+    (token, worktree)
+}
+
+#[test]
+fn a_returned_slot_is_handed_out_without_its_nested_repositories_and_with_its_build_output() {
+    let fixture = pooled(&sized(1, "unlimited"));
+    let (first, worktree) = a_session_with_a_nested_repository(&fixture, "feature/vendored");
+    assert_eq!(slot_of(&worktree), Some(1));
+
+    let closed = close(&fixture, &first);
+    assert_eq!(closed["returned"], serde_json::json!({"slot": 1}));
+    assert!(
+        !worktree.join("vendor/lib").exists(),
+        "the nested repository left the slot with its session"
+    );
+    assert!(
+        worktree.join("target/debug/binary").is_file(),
+        "ignored build output is kept across the return"
+    );
+
+    let (second, again, placement) = open(&fixture, &["--branch", "feature/next"]);
+    assert_eq!(
+        placement,
+        serde_json::json!({"kind": "slot", "slot": 1, "created": false})
+    );
+    assert_eq!(again, worktree);
+    assert!(
+        !again.join("vendor").exists(),
+        "the next session finds no nested repository"
+    );
+    assert!(again.join("target/debug/binary").is_file());
+    assert_eq!(fixture.world.git(&again, &["status", "--porcelain"]), "");
+    close(&fixture, &second);
+}
+
+#[test]
+fn a_slot_whose_cleanup_fails_is_not_handed_to_the_next_session() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = pooled(&sized(1, "unlimited"));
+    let (first, worktree) = a_session_with_a_nested_repository(&fixture, "feature/locked");
+    // A nested repository this process may not empty: git can remove nothing inside it,
+    // so the return cannot clean the tree.
+    let nested = worktree.join("vendor/lib");
+    std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o500))
+        .expect("the nested repository made read-only");
+    fixture
+        .world
+        .onevcs()
+        .args(["session", "close", &first])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("clean"));
+    assert!(
+        nested.join("lib.txt").is_file(),
+        "the cleanup did not happen"
+    );
+
+    // The slot is not idle, so the next session is placed past it rather than in it.
+    assert_ne!(status(&fixture)["slots"][0]["state"]["state"], "idle");
+    let (second, elsewhere, placement) = open(&fixture, &["--branch", "feature/elsewhere"]);
+    assert_eq!(placement, serde_json::json!({"kind": "run-root"}));
+    assert_ne!(elsewhere, worktree);
+    assert!(!elsewhere.join("vendor").exists());
+    close(&fixture, &second);
+
+    // Once the nested repository can be removed the slot is returned and taken again,
+    // clean and with its build output.
+    std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o700))
+        .expect("the nested repository writable again");
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repository removed");
+    close(&fixture, &first);
+    let (third, again, placement) = open(&fixture, &["--branch", "feature/after"]);
+    assert_eq!(
+        placement,
+        serde_json::json!({"kind": "slot", "slot": 1, "created": false})
+    );
+    assert_eq!(again, worktree);
+    assert!(again.join("target/debug/binary").is_file());
+    assert_eq!(fixture.world.git(&again, &["status", "--porcelain"]), "");
+    close(&fixture, &third);
 }

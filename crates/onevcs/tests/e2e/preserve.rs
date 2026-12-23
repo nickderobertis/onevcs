@@ -1067,3 +1067,122 @@ fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names
         world.host_calls()
     );
 }
+
+/// `session close`, which preserves what the worktree still holds onto the session's
+/// branch before it hands the branch back.
+fn close_session(world: &World, token: &str) -> assert_cmd::Command {
+    let mut command = world.onevcs();
+    command.args(["session", "close", token]);
+    command
+}
+
+#[test]
+fn preserving_an_undeclared_nested_repository_is_refused_by_name_and_the_tree_is_left_as_it_was() {
+    use crate::gitlinks::{half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/cloned-into-the-tree";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    let files = [&WORK_FILES[..], &["vendor/lib/lib.txt"]].concat();
+    let before = standing(world, &worktree, &files);
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/lib\""))
+        .stderr(predicate::str::contains("`.gitmodules` does not declare"))
+        .stderr(predicate::str::contains("Remove each one, or declare it"))
+        .stderr(predicate::str::contains("nothing was committed"));
+
+    // No commit, and the index is entry for entry what it was before staging: the
+    // staged half still staged, the unstaged half still unstaged, nothing more.
+    assert_eq!(standing(world, &worktree, &files), before);
+    assert!(
+        world.events_of(&token, "commit-preserved").is_empty(),
+        "nothing was preserved"
+    );
+
+    // A nested repository with no commit yet is one git refuses to stage at all, and
+    // that refusal leaves the index as it was too.
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repository removed");
+    std::fs::create_dir_all(worktree.join("vendor/empty")).expect("a directory");
+    world.git(&worktree.join("vendor/empty"), &["init", "-q"]);
+    let before = standing(world, &worktree, &WORK_FILES);
+    close_session(world, &token).assert().failure();
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+
+    // Removing the nested repository is the way through, and the rest of the work is
+    // then preserved as it always was.
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repository removed");
+    close_session(world, &token).assert().success();
+    let preserved = world.git(&fixture.checkout, &["show", &format!("{branch}:README.md")]);
+    assert_eq!(preserved, "staged edit\nthen more");
+}
+
+#[test]
+fn a_staged_gitlink_declared_with_no_url_or_an_empty_one_is_refused_by_name() {
+    use crate::gitlinks::{declare, half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/half-declared"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/nourl");
+    nested_repository(world, &worktree, "vendor/emptyurl");
+    nested_repository(world, &worktree, "vendor/declared");
+    declare(
+        &worktree,
+        "[submodule \"nourl\"]\n\tpath = vendor/nourl\n\
+         [submodule \"emptyurl\"]\n\tpath = vendor/emptyurl\n\turl =\n\
+         [submodule \"declared\"]\n\tpath = vendor/declared\n\
+         \turl = https://example.invalid/declared.git\n",
+    );
+    let files = [&WORK_FILES[..], &[".gitmodules"]].concat();
+    let before = standing(world, &worktree, &files);
+
+    let refused = close_session(world, &token).assert().failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+    assert!(said.contains("\"vendor/nourl\""), "{said}");
+    assert!(said.contains("\"vendor/emptyurl\""), "{said}");
+    assert!(
+        !said.contains("\"vendor/declared\""),
+        "a submodule declared with its URL is not named: {said}"
+    );
+    assert_eq!(standing(world, &worktree, &files), before);
+}
+
+#[test]
+fn work_holding_a_submodule_declared_with_its_url_is_preserved_with_its_gitlink() {
+    use crate::gitlinks::{declare, entry_at, nested_repository};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/declared-submodule";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    let commit = nested_repository(world, &worktree, "vendor/lib");
+    declare(
+        &worktree,
+        "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n",
+    );
+
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.events_of(&token, "commit-preserved").len(),
+        1,
+        "the work was preserved"
+    );
+    assert!(
+        entry_at(world, &fixture.checkout, branch, "vendor/lib")
+            .starts_with(&format!("160000 commit {commit}")),
+        "the branch carries the declared submodule's gitlink"
+    );
+    assert!(world
+        .git(
+            &fixture.checkout,
+            &["show", &format!("{branch}:.gitmodules")]
+        )
+        .contains("url = https://example.invalid/lib.git"));
+}

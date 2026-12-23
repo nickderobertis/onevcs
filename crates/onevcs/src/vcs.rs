@@ -344,7 +344,7 @@ pub fn preserve_into(
     )?;
     let trailers = provenance::configured()?;
     if git::is_dirty(&record.worktree)? {
-        git::add_all(&record.worktree)?;
+        stage_preservable(&record.worktree)?;
         let message = match kind {
             Provenance::Complete => format!("chore: preserve work on {}", record.branch),
             Provenance::IncompleteStep => provenance::incomplete_message(
@@ -384,6 +384,49 @@ pub fn preserve_into(
         change_url: None,
         change_base: record.change_base.as_ref().map(ToString::to_string),
     })
+}
+
+/// Stage everything in `worktree` for a commit that preserves it, refusing a gitlink
+/// nobody could fetch.
+///
+/// `git add -A` stages an untracked nested repository as a gitlink, and a gitlink
+/// `.gitmodules` does not declare with a URL is a commit of another repository that
+/// no clone of the branch can fill: the host's checkout of it fails before any check
+/// runs, so the work it was meant to keep is lost exactly when it is needed. Each such
+/// path is named, and the index is put back exactly as it stood before staging, so
+/// the staged and unstaged halves of the work are what they were and nothing is
+/// committed. A declared submodule is staged as it always was.
+pub(crate) fn stage_preservable(worktree: &Path) -> Result<()> {
+    let before = git::IndexBackup::take(worktree)?;
+    let undeclared = git::add_all(worktree).and_then(|()| git::undeclared_gitlinks(worktree));
+    match undeclared {
+        Ok(undeclared) if undeclared.is_empty() => {
+            before.discard();
+            Ok(())
+        }
+        Ok(undeclared) => {
+            before.restore()?;
+            let at = worktree.to_string_lossy();
+            let named = undeclared
+                .iter()
+                .map(|path| format!("{path:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            Err(Error::Invalid {
+                reason: format!(
+                    "the worktree {at} holds nested repositories `.gitmodules` does not \
+                     declare with a URL: {named}. Committing them would record gitlinks no \
+                     clone of the branch can fetch, so nothing was committed and the index \
+                     is as it was. Remove each one, or declare it as a submodule with its \
+                     URL (`git submodule add <url> <path>`), then ask again"
+                ),
+            })
+        }
+        Err(failure) => {
+            before.restore()?;
+            Err(failure)
+        }
+    }
 }
 
 /// Refuse to commit or publish `worktree` while it holds a merge nobody concluded.

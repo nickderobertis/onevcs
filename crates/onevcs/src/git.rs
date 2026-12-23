@@ -4010,6 +4010,133 @@ pub fn add_all(cwd: &Path) -> Result<()> {
     checked(&["add", "-A"], Some(cwd)).map(|_| ())
 }
 
+/// The index file exactly as it stood, kept beside it so a staging that has to be
+/// refused can put it back byte for byte — the staged and the unstaged halves of the
+/// work, stat data and intent-to-add entries included, which no tree written from it
+/// would carry.
+pub(crate) struct IndexBackup {
+    /// Where git keeps this worktree's index.
+    index: PathBuf,
+    /// The copy, or `None` where there was no index to copy.
+    kept: Option<PathBuf>,
+}
+
+impl IndexBackup {
+    /// Copy the worktree's index aside.
+    pub(crate) fn take(cwd: &Path) -> Result<Self> {
+        let index = git_owned_path(cwd, "index")?;
+        if !index.exists() {
+            return Ok(Self { index, kept: None });
+        }
+        let mut name = index.file_name().unwrap_or_default().to_owned();
+        name.push(".onevcs-before-staging");
+        let kept = index.with_file_name(name);
+        std::fs::copy(&index, &kept).map_err(error::at("keep the index before staging", &kept))?;
+        Ok(Self {
+            index,
+            kept: Some(kept),
+        })
+    }
+
+    /// Put the index back as it was taken.
+    pub(crate) fn restore(self) -> Result<()> {
+        match &self.kept {
+            Some(kept) => std::fs::rename(kept, &self.index).map_err(error::at(
+                "put the index back as it was before staging",
+                kept,
+            )),
+            None => match std::fs::remove_file(&self.index) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(error::at(
+                    "put the index back as it was before staging",
+                    &self.index,
+                )(e)),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Keep the index as staging left it, and drop the copy.
+    pub(crate) fn discard(self) {
+        if let Some(kept) = &self.kept {
+            let _ = std::fs::remove_file(kept);
+        }
+    }
+}
+
+/// Every gitlink the index stages over `HEAD` that `.gitmodules` — as the index holds
+/// it, which is what a commit would record — does not declare with a non-empty URL.
+///
+/// A gitlink with no URL is a commit of another repository nobody can fetch: a clone
+/// of the branch has no way to fill it, and a host's checkout of it fails before any
+/// check runs. Gitlinks already committed are not asked about; only what this commit
+/// would add or move.
+pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
+    let staged = checked(
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=none",
+        ],
+        Some(cwd),
+    )?;
+    let gitlinks = staged_gitlinks(&staged.stdout);
+    if gitlinks.is_empty() {
+        return Ok(gitlinks);
+    }
+    let declared = declared_submodules(cwd)?;
+    Ok(gitlinks
+        .into_iter()
+        .filter(|path| !declared.contains(path))
+        .collect())
+}
+
+/// The paths a `diff --raw -z` answer stages as gitlinks (mode `160000`).
+fn staged_gitlinks(raw: &str) -> Vec<String> {
+    let mut fields = raw.split('\0');
+    let mut gitlinks = Vec::new();
+    while let Some(meta) = fields.next() {
+        let Some(path) = fields.next() else { break };
+        let new_mode = meta.trim_start_matches(':').split(' ').nth(1);
+        if new_mode == Some("160000") {
+            gitlinks.push(path.to_owned());
+        }
+    }
+    gitlinks
+}
+
+/// The submodule paths the index's `.gitmodules` declares with a non-empty URL.
+fn declared_submodules(cwd: &Path) -> Result<BTreeSet<String>> {
+    if !run(&["rev-parse", "-q", "--verify", ":.gitmodules"], Some(cwd))?.ok() {
+        return Ok(BTreeSet::new());
+    }
+    let listed = checked(
+        &["config", "-z", "--blob", ":.gitmodules", "--list"],
+        Some(cwd),
+    )?;
+    let mut paths: HashMap<String, String> = HashMap::new();
+    let mut urls: HashMap<String, String> = HashMap::new();
+    for entry in listed.stdout.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some(rest) = key.strip_prefix("submodule.") else {
+            continue;
+        };
+        if let Some(name) = rest.strip_suffix(".path") {
+            paths.insert(name.to_owned(), value.to_owned());
+        } else if let Some(name) = rest.strip_suffix(".url") {
+            urls.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    Ok(paths
+        .into_iter()
+        .filter(|(name, _)| urls.get(name).is_some_and(|url| !url.trim().is_empty()))
+        .map(|(_, path)| path)
+        .collect())
+}
+
 /// Commit the staged tree, returning the new HEAD.
 pub fn commit(cwd: &Path, message: &str) -> Result<String> {
     checked(&["commit", "-m", message], Some(cwd))?;
@@ -5276,13 +5403,17 @@ pub fn reset_hard(worktree: &Path, reference: &str) -> Result<()> {
     checked(&["reset", "-q", "--hard", reference], Some(worktree)).map(|_| ())
 }
 
-/// Remove every untracked file and directory the ignore rules do not cover.
+/// Remove every untracked file and directory the ignore rules do not cover, nested
+/// repositories included.
 ///
-/// Deliberately without `-x`: what `.gitignore` names is the repository's own
-/// declaration of its build output, and keeping that across sessions is the whole
-/// point of a warm slot.
+/// Forced twice, because a single `-f` keeps an untracked directory holding a
+/// repository of its own — and a slot that kept one would hand one session's nested
+/// clones to the next. A removal git could not make is git's failure, so a tree that
+/// still holds one is never reported clean. Deliberately without `-x`: what
+/// `.gitignore` names is the repository's own declaration of its build output, and
+/// keeping that across sessions is the whole point of a warm slot.
 pub fn clean_untracked(worktree: &Path) -> Result<()> {
-    checked(&["clean", "-q", "-f", "-d"], Some(worktree)).map(|_| ())
+    checked(&["clean", "-q", "-f", "-f", "-d"], Some(worktree)).map(|_| ())
 }
 
 /// Remove a worktree, forcing past an unclean tree.
