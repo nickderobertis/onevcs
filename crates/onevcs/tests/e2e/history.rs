@@ -1908,12 +1908,35 @@ fn a_working_trees_files_are_what_git_does_not_ignore_with_symlinks_unfollowed()
     write(&nested, "inside.txt", "the nested repository's own\n");
     scratch.commit(&nested, "nested");
 
+    // A tracked submodule is its gitlink: neither it nor anything inside it is listed.
+    let inner = scratch.init("inner");
+    write(&inner, "inside.txt", "the submodule's file\n");
+    scratch.commit(&inner, "the submodule's commit");
+    let inner_url = onevcs::Url::from_directory_path(&inner).expect("a file URL");
+    scratch.git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            inner_url.as_str(),
+            "sub",
+        ],
+    );
+    assert!(
+        repo.join("sub/inside.txt").exists(),
+        "the submodule is checked out"
+    );
+
     let file = |path: &str| WorktreeFile {
         path: PathBuf::from(path),
         kind: WorktreeFileKind::File,
     };
     let mut expected = vec![
         file(".gitignore"),
+        file(".gitmodules"),
         file("dir/.gitignore"),
         file("dir/sub/untracked.txt"),
         file("dir/tracked.txt"),
@@ -2555,5 +2578,75 @@ fn a_call_for_more_change_requests_than_one_listing_names_answers_every_one() {
         })
         .collect();
     assert_eq!(outcomes(&fetched), expected);
+    scratch.assert_home_untouched();
+}
+
+/// A shallow clone, as CI checks one out, fetches every commit a change request's head
+/// reaches above the clone's own boundary. The host's main is one commit, so a depth-1
+/// clone holds it whole and the change's history arrives complete.
+#[test]
+fn a_shallow_clone_fetches_a_change_requests_history() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let url = onevcs::Url::from_directory_path(&hosted.host).expect("a file URL");
+    let shallow = scratch.path("shallow");
+    scratch.git(
+        scratch.dir.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            url.as_str(),
+            shallow.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    let base = scratch.path("hosts");
+    let base = onevcs::Url::from_directory_path(&base).expect("a file URL");
+    scratch.git(
+        &shallow,
+        &[
+            "config",
+            &format!("url.{base}.insteadOf"),
+            "https://github.com/",
+        ],
+    );
+    scratch.git(
+        &shallow,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme-corp/widget.git",
+        ],
+    );
+    assert!(history::is_shallow(&shallow).expect("the read answers"));
+    assert_eq!(
+        history::commit(&shallow, &hosted.first.0).expect("the read answers"),
+        None,
+        "the change's commits are not in the clone before the fetch"
+    );
+
+    let fetched = history::fetch_changes(&shallow, &[change(1)]).expect("the fetch answers");
+    assert_eq!(
+        outcomes(&fetched),
+        vec![(
+            1,
+            ChangeFetch::Available {
+                head: hosted.first.clone()
+            }
+        )]
+    );
+    let summaries: Vec<String> = history::log(&shallow, None, &hosted.first, false)
+        .expect("the history is here")
+        .into_iter()
+        .map(|commit| commit.summary)
+        .collect();
+    assert_eq!(summaries, vec!["first, two", "first, one", "base"]);
+    assert!(
+        history::is_shallow(&shallow).expect("the read answers"),
+        "still a shallow clone"
+    );
     scratch.assert_home_untouched();
 }
