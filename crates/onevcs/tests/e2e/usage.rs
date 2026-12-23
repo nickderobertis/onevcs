@@ -222,6 +222,8 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     let through_naming = |path: &std::ffi::OsStr, real: Option<&Path>| fed(naming(path, real));
     let through = |path: &std::ffi::OsStr| through_naming(path, None);
     let asked = "api repos/acme/alpha/merges --input -";
+    #[cfg(unix)]
+    let unreadable = desk.path("unreadable").join("gh");
     #[cfg(not(unix))]
     let before_the_real_gh = vec![desk.shims(), stale.clone(), not_a_file];
     #[cfg(unix)]
@@ -272,6 +274,12 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         )
         .expect("not executable");
         before_the_real_gh.push(not_runnable);
+        // Nor is one that can be run and not read, which may be a shim.
+        std::fs::create_dir(unreadable.parent().expect("its directory")).expect("a directory");
+        std::fs::write(&unreadable, "#!/bin/sh\necho ran >&2\nexit 9\n").expect("a gh");
+        std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o111))
+            .expect("unreadable");
+        before_the_real_gh.push(desk.path("unreadable"));
         before_the_real_gh
     };
     let to_the_real_gh = path(&[before_the_real_gh, vec![desk.gh.bin()]].concat());
@@ -481,16 +489,17 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     let shim = desk
         .shims()
         .join(if cfg!(windows) { "gh.cmd" } else { "gh" });
-    // A drive is no root outside Windows: `C:/gh` is the real gh below where the shim runs.
+    // Outside Windows, one it cannot read; and a drive is no root there: `C:/gh` is the real gh
+    // below where the shim runs.
     #[cfg(unix)]
-    let drive_relative = {
+    let refused_on_unix = {
         std::fs::create_dir(desk.path("C:")).expect("a directory named like a drive");
         std::os::unix::fs::symlink(desk.gh.program(), desk.path("C:").join("gh"))
             .expect("the real gh under it");
-        Some(PathBuf::from("C:/gh"))
+        [unreadable, PathBuf::from("C:/gh")]
     };
     #[cfg(not(unix))]
-    let drive_relative = None;
+    let refused_on_unix: [PathBuf; 0] = [];
     let calls = desk.gh.calls().len();
     for override_ in [
         relative,
@@ -499,7 +508,7 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         shim,
     ]
     .into_iter()
-    .chain(drive_relative)
+    .chain(refused_on_unix)
     {
         let refused = through_naming(&path(&[desk.shims(), desk.gh.bin()]), Some(&override_));
         assert_eq!(

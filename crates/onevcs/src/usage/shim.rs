@@ -83,7 +83,8 @@ case $real in *\\*) real=${real%\\*}/${real##*\\} ;; esac"
 /// `ONEVCS_USAGE_REAL_GH` names that `gh` here as it does to `onevcs gh`. Only the shell's own
 /// builtins are used past that point, because a `PATH` holding nothing but this directory has
 /// no `grep` to run, and a mark check that could not run would hand this script itself back.
-/// `ours` is [`is_shim`] in those builtins: the mark on any line of a file of at most
+/// `not_gh` is [`is_shim`] in those builtins, and true too of a file it cannot read, which may be
+/// a shim: the mark on any line of a file of at most
 /// [`LONGEST`] bytes, read no further than that, so the real `gh` costs one long line at most.
 /// It counts bytes as `is_shim` does, so it runs in a subshell under `LC_ALL=C`, and a last line
 /// with no newline after it counts no newline.
@@ -93,9 +94,9 @@ onevcs='@ONEVCS@'
 if [ -f "$onevcs" ] && [ -x "$onevcs" ]; then
     exec "$onevcs" gh "$@"
 fi
-ours() (
+not_gh() (
     LC_ALL=C
-    [ -r "$1" ] || exit 1
+    [ -r "$1" ] || exit 0
     size=0 found= last=
     while [ -z "$last" ]; do
         if IFS= read -r line; then
@@ -114,7 +115,7 @@ real=${ONEVCS_USAGE_REAL_GH:-}@SLASHED@
 if [ -n "$real" ]; then
     case $real in
     @ABSOLUTE@)
-        if [ -f "$real" ] && [ -x "$real" ] && ! ours "$real"; then
+        if [ -f "$real" ] && [ -x "$real" ] && ! not_gh "$real"; then
             exec "$real" "$@"
         fi
         ;;
@@ -129,7 +130,7 @@ IFS=:
 for directory in $PATH; do
     directory=${directory:-.}
     candidate="$directory/gh"
-    if [ -f "$candidate" ] && [ -x "$candidate" ] && [ "$(cd -P -- "$directory" 2>/dev/null && pwd -P)" != "$here" ] && ! ours "$candidate"; then
+    if [ -f "$candidate" ] && [ -x "$candidate" ] && [ "$(cd -P -- "$directory" 2>/dev/null && pwd -P)" != "$here" ] && ! not_gh "$candidate"; then
         exec "$candidate" "$@"
     fi
 done
