@@ -160,6 +160,111 @@ fn a_shim_runs_an_onevcs_whose_path_holds_what_its_script_would_read() {
     assert_eq!(desk.records().len(), 1);
 }
 
+/// A shim left behind by an `onevcs` that has since been removed — a temporary build, an
+/// uninstalled release — runs the real `gh` as it is and records nothing, rather than breaking
+/// every `gh` on the host until somebody finds it.
+#[cfg(unix)]
+#[test]
+fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
+    use std::io::Write as _;
+
+    let desk = Desk::new();
+    let answer = desk
+        .captured("rest-query")
+        .with("reads", "piped in\n")
+        .with("stdout", "merged\n")
+        .with("said", "gh: it is not mergeable\n")
+        .with("status", "4");
+    desk.gh.answers("--input -", &answer);
+    // A second name for the binary, which this journey can take away without taking the build.
+    let built = assert_cmd::cargo::cargo_bin("onevcs");
+    let doomed = built.with_file_name(format!("onevcs-{}-doomed", std::process::id()));
+    std::fs::hard_link(&built, &doomed).expect("another name for the binary");
+    // A second shim of the same onevcs, before the real gh: stale too, and passed over.
+    let stale = desk.path("stale");
+    for directory in [desk.shims(), stale.clone()] {
+        let installed = run(desk
+            .command(&doomed)
+            .args(["usage", "shim", "install", "--dir"])
+            .arg(directory));
+        assert!(installed.status.success(), "{installed:?}");
+    }
+    let path =
+        |directories: &[std::path::PathBuf]| std::env::join_paths(directories).expect("a PATH");
+    let through_naming = |path: &std::ffi::OsStr, real: Option<&std::path::Path>| {
+        let mut command = desk.shim(&["api", "repos/acme/alpha/merges", "--input", "-"]);
+        command.env("PATH", path);
+        if let Some(real) = real {
+            command.env("ONEVCS_USAGE_REAL_GH", real);
+        }
+        let mut running = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the shim");
+        let mut stdin = running.stdin.take().expect("its standard input");
+        // A shim that never runs gh never reads it.
+        let _ = stdin.write_all(b"piped in\n");
+        drop(stdin);
+        running.wait_with_output().expect("it ends")
+    };
+    let through = |path: &std::ffi::OsStr| through_naming(path, None);
+    let asked = "api repos/acme/alpha/merges --input -";
+    let to_the_real_gh = path(&[desk.shims(), stale.clone(), desk.gh.bin()]);
+
+    // While its onevcs is there, the shim records through it.
+    let recorded = through(&to_the_real_gh);
+    let gone = std::fs::remove_file(&doomed);
+    assert_eq!(text(&recorded.stdout), "merged\n", "{recorded:?}");
+    assert_eq!(text(&recorded.stderr), "gh: it is not mergeable\n");
+    assert_eq!(recorded.status.code(), Some(4));
+    assert_eq!(desk.records().len(), 1, "recorded as before");
+    desk.forgets();
+    gone.expect("the onevcs the shim names is removed");
+
+    // Once it is gone, the real gh is told the same, says the same, and exits the same.
+    let before = desk.gh.calls().len();
+    let passed = through(&to_the_real_gh);
+    assert_eq!(text(&passed.stdout), "merged\n", "{passed:?}");
+    assert_eq!(text(&passed.stderr), "gh: it is not mergeable\n");
+    assert_eq!(passed.status.code(), Some(4));
+    assert_eq!(
+        desk.gh.calls()[before..],
+        [asked],
+        "the real gh ran once, with the arguments given"
+    );
+    assert_eq!(desk.records(), [Value::Null; 0], "and nothing was recorded");
+
+    // With no gh but shims, it says what is missing rather than running itself.
+    for only_shims in [path(&[desk.shims()]), path(&[desk.shims(), stale.clone()])] {
+        let refused = through(&only_shims);
+        assert_eq!(refused.status.code(), Some(127), "{refused:?}");
+        assert_eq!(text(&refused.stdout), "");
+        let said = text(&refused.stderr);
+        assert!(said.contains(&doomed.display().to_string()), "{said}");
+        assert!(said.contains("is gone"), "{said}");
+        assert!(said.contains("no other gh on PATH"), "{said}");
+    }
+    assert_eq!(
+        desk.gh.calls().len(),
+        before + 1,
+        "the real gh was not run again"
+    );
+
+    // The real gh named for it is the one it runs, as it is for `onevcs gh`.
+    let named = through_naming(&path(&[desk.shims()]), Some(&desk.gh.program()));
+    assert_eq!(text(&named.stdout), "merged\n", "{named:?}");
+    assert_eq!(named.status.code(), Some(4));
+    let shim = desk.shims().join("gh");
+    let refused = through_naming(&path(&[desk.shims(), desk.gh.bin()]), Some(&shim));
+    assert_eq!(refused.status.code(), Some(127), "{refused:?}");
+    let said = text(&refused.stderr);
+    assert!(said.contains(&shim.display().to_string()), "{said}");
+    assert!(said.contains("not the GitHub CLI"), "{said}");
+    assert_eq!(desk.records(), [Value::Null; 0]);
+}
+
 #[test]
 fn what_is_piped_to_the_shim_reaches_gh_whole_and_gh_s_answer_comes_back() {
     use std::io::Write as _;

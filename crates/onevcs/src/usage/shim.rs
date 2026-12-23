@@ -43,15 +43,69 @@ impl Script {
                 } else {
                     path
                 };
-                format!("#!/bin/sh\n# {MARK}\nexec '{path}' gh \"$@\"\n")
+                POSIX.replace("@MARK@", MARK).replace("@ONEVCS@", &path)
             }
-            Self::Batch => {
-                let path = onevcs.replace('%', "%%");
-                format!("@echo off\r\nrem {MARK}\r\n\"{path}\" gh %*\r\n")
-            }
+            Self::Batch => BATCH
+                .replace("@MARK@", MARK)
+                .replace("@ONEVCS@", &onevcs.replace('%', "%%"))
+                .replace('\n', "\r\n"),
         }
     }
 }
+
+/// The shim for a POSIX shell. While the `onevcs` that installed it is there it records through
+/// it; once that is gone it runs the first `gh` on `PATH` that is neither in its own directory
+/// nor a shim, so that removing an `onevcs` never takes every `gh` on the host with it.
+/// `ONEVCS_USAGE_REAL_GH` names that `gh` here as it does to `onevcs gh`. Only the shell's own
+/// builtins are used past that point, because a `PATH` holding nothing but this directory has
+/// no `grep` to run, and a mark check that could not run would hand this script itself back.
+const POSIX: &str = r##"#!/bin/sh
+# @MARK@
+onevcs='@ONEVCS@'
+if [ -f "$onevcs" ] && [ -x "$onevcs" ]; then
+    exec "$onevcs" gh "$@"
+fi
+ours() { { IFS= read -r first && IFS= read -r second; } <"$1" 2>/dev/null && [ "$second" = "# @MARK@" ]; }
+if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
+    if [ -f "$ONEVCS_USAGE_REAL_GH" ] && [ -x "$ONEVCS_USAGE_REAL_GH" ] && ! ours "$ONEVCS_USAGE_REAL_GH"; then
+        exec "$ONEVCS_USAGE_REAL_GH" "$@"
+    fi
+    echo "gh: $onevcs, which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ($ONEVCS_USAGE_REAL_GH) is not the GitHub CLI" >&2
+    exit 127
+fi
+case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+here=$(cd -P -- "$here" 2>/dev/null && pwd -P)
+set -f
+IFS=:
+for directory in $PATH; do
+    directory=${directory:-.}
+    candidate="$directory/gh"
+    if [ -f "$candidate" ] && [ -x "$candidate" ] && [ "$(cd -P -- "$directory" 2>/dev/null && pwd -P)" != "$here" ] && ! ours "$candidate"; then
+        exec "$candidate" "$@"
+    fi
+done
+echo "gh: $onevcs, which this shim records through, is gone, and there is no other gh on PATH; 'onevcs usage shim remove --dir $here' deletes this shim" >&2
+exit 127
+"##;
+
+/// The same for `cmd.exe`: `findstr`, by its own path for the reason above, reads a candidate
+/// for the mark, and the directory the script is in (`%~dp0`) is passed over.
+const BATCH: &str = r##"@echo off
+rem @MARK@
+if not exist "@ONEVCS@" goto gone
+"@ONEVCS@" gh %*
+exit /b
+:gone
+setlocal
+set "real=%ONEVCS_USAGE_REAL_GH%"
+if defined real goto run
+for %%D in ("%PATH:;=" "%") do if not defined real for %%N in (gh.exe gh.cmd gh.bat) do if not defined real if exist "%%~D\%%N" if /i not "%%~fD\"=="%~dp0" ("%SystemRoot%\System32\findstr.exe" /m /c:"@MARK@" "%%~D\%%N" >nul 2>nul || set "real=%%~D\%%N")
+if defined real goto run
+echo gh: "@ONEVCS@", which this shim records through, is gone, and there is no other gh on PATH 1>&2
+exit /b 127
+:run
+endlocal & "%real%" %*
+"##;
 
 /// Whether the file at `path` is one [`install`] wrote.
 pub(super) fn is_shim(path: &Path) -> bool {

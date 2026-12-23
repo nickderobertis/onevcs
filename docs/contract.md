@@ -8878,7 +8878,12 @@ it. The real one is `ONEVCS_USAGE_REAL_GH`, an absolute path, where that is set,
 `gh` on `PATH` that is no shim. Where there is none it exits `127`, as a shell does.
 
 **The shim** is a `gh`, and on Windows a `gh.cmd` too, that runs `onevcs gh` by the absolute path
-of the `onevcs` that installed it. `install` makes `DIR` where it is not there, replaces a shim
+of the `onevcs` that installed it, while that is an executable file. Where it is not — that
+`onevcs` was removed — the shim runs the real `gh` with the same arguments and standard streams
+and exits as it does, recording nothing: `ONEVCS_USAGE_REAL_GH` where that is set, else the
+first `gh` on `PATH` that lies outside the shim's own directory and carries no shim's mark.
+Where there is none it exits `127` with a message naming the `onevcs` that is gone and the `gh`
+that is missing, and never runs itself. `install` makes `DIR` where it is not there, replaces a shim
 already in it, and refuses with exit 2, writing nothing, where either name is anything else.
 `remove` deletes the shim alone, and refuses where all that is there is somebody else's `gh`.
 Both print each file they wrote or deleted. `ONEVCS_USAGE_DISABLE=1`, or the real `gh`'s own path,
