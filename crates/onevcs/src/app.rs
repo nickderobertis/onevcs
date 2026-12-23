@@ -1749,8 +1749,8 @@ fn change_retarget(args: &ChangeRetargetArgs, providers: &Providers<'_>) -> Resu
     Ok(0)
 }
 
-/// Restore a closed change request's base and reopen it, the way `onevcs change reopen`
-/// reports it.
+/// Reopen a closed change request — restoring its base where it was deleted — the way
+/// `onevcs change reopen` reports it.
 fn change_reopen(args: &ChangeReopenArgs, providers: &Providers<'_>) -> Result<u8> {
     let change = change_url(&args.change)?;
     let reopened = crate::reopen_change(
@@ -1758,7 +1758,7 @@ fn change_reopen(args: &ChangeReopenArgs, providers: &Providers<'_>) -> Result<u
         &crate::ReopenRequest {
             repo: repository_of(args.repo.as_ref(), &change)?,
             change,
-            restore_base_at: crate::Sha(args.restore_base_at.clone()),
+            restore_base_at: args.restore_base_at.clone().map(crate::Sha),
         },
     )?;
     if args.json {
@@ -1768,10 +1768,13 @@ fn change_reopen(args: &ChangeReopenArgs, providers: &Providers<'_>) -> Result<u
         );
         return Ok(0);
     }
-    println!(
-        "{} reopened over {}, restored on the origin",
-        reopened.change, reopened.restored_base
-    );
+    match &reopened.restored_base {
+        Some(base) => println!(
+            "{} reopened over {base}, restored on the origin",
+            reopened.change
+        ),
+        None => println!("{} reopened over its existing base", reopened.change),
+    }
     println!(
         "cost: {} graphql point(s), {} REST request(s)",
         reopened.cost.graphql_points, reopened.cost.rest_requests

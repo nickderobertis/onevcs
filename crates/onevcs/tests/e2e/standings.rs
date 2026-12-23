@@ -128,16 +128,15 @@ impl Stack {
     }
 
     fn reopen(&self, number: usize, at: &str) -> Output {
+        self.reopen_with(number, &["--restore-base-at", at, "--json"])
+    }
+
+    /// `onevcs change reopen` of change request `number`, with `extra` after its URL.
+    fn reopen_with(&self, number: usize, extra: &[&str]) -> Output {
         self.world
             .onevcs()
-            .args([
-                "change",
-                "reopen",
-                &url(number),
-                "--restore-base-at",
-                at,
-                "--json",
-            ])
+            .args(["change", "reopen", &url(number)])
+            .args(extra)
             .output()
             .expect("the binary runs")
     }
@@ -2320,11 +2319,171 @@ fn a_draft_closed_by_its_parents_deletion_is_reopened_and_moved_off_the_restored
     refused(
         &stack.reopen(kept, &parent_head),
         2,
-        "still holds \"feature/keep\"",
+        "still holds \"feature/keep\", the base of",
     );
     assert!(writes(&since(world, before)).is_empty());
     assert_eq!(stack.origin_refs(), refs);
     assert!(kinds(&change_events(world, kept), "change-reopened").is_empty());
+}
+
+/// A draft on `feature/x` into `main` whose head a person deleted — which closes it on
+/// the host — and then pushed back at the same commit; answers its number and that tip.
+fn closed_by_its_heads_deletion_and_restored(stack: &Stack) -> (usize, String) {
+    let world = &stack.world;
+    let tip = stack.branch("feature/x", "main", "x.txt");
+    let number = stack.open("feature/x", "main", true);
+    world.git(&stack.origin, &["update-ref", "-d", "refs/heads/feature/x"]);
+    world.close_change_request(number);
+    world.git(
+        &stack.checkout,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{tip}:refs/heads/feature/x"),
+        ],
+    );
+    (number, tip)
+}
+
+#[test]
+fn a_draft_whose_head_was_restored_reopens_over_its_base_with_neither_branch_written() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+    let (draft, tip) = closed_by_its_heads_deletion_and_restored(&stack);
+    let refs = stack.origin_refs();
+    assert!(
+        refs.contains(&format!("refs/heads/feature/x {tip}")),
+        "{refs}"
+    );
+
+    let before = world.ledger().len();
+    let output = stack.reopen_with(draft, &["--json"]);
+    let reopened = succeeded(&output);
+    assert_eq!(reopened["change"], url(draft));
+    assert_eq!(
+        reopened.get("restored_base"),
+        Some(&Value::Null),
+        "a plain reopen restored no base, and says so: {reopened}"
+    );
+    assert_eq!(
+        writes(&since(world, before)).len(),
+        1,
+        "one write to the host, the reopen"
+    );
+    assert_eq!(stack.origin_refs(), refs, "neither branch was written");
+    let held = world.change_request(draft);
+    assert_eq!(
+        (held["CLOSED"].as_str(), held["DRAFT"].as_str()),
+        ("false", "true"),
+        "open again, and still a draft"
+    );
+    let recorded = kinds(&change_events(world, draft), "change-reopened");
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0]["payload"],
+        json!({"change_url": url(draft), "restored_base": null, "at": null})
+    );
+
+    // The text rendering says no base was restored.
+    world.close_change_request(draft);
+    let text = stack.reopen_with(draft, &[]);
+    assert!(
+        text.status.success(),
+        "{}",
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .contains(&format!("{} reopened over its existing base", url(draft))),
+        "{}",
+        String::from_utf8_lossy(&text.stdout)
+    );
+
+    // A plain reopen restored nothing, so a later move removes no base.
+    refused(
+        &stack.retarget(draft, "feature/other", &["--remove-restored-base"]),
+        2,
+        "\"main\" is not a base `onevcs change reopen` restored",
+    );
+    assert_eq!(stack.origin_refs(), refs, "no base was removed");
+}
+
+#[test]
+fn a_reopen_is_refused_before_any_write_where_the_base_or_head_says_it_cannot_be_made() {
+    let stack = Stack::new(HELD_FOR_REVIEW);
+    let world = &stack.world;
+
+    // The base is present: a commit to restore it at is refused.
+    let (present, tip) = closed_by_its_heads_deletion_and_restored(&stack);
+    let refs = stack.origin_refs();
+    let before = world.ledger().len();
+    refused(
+        &stack.reopen(present, &tip),
+        2,
+        "still holds \"main\", the base of",
+    );
+    assert!(writes(&since(world, before)).is_empty(), "no change moved");
+    assert_eq!(stack.origin_refs(), refs, "no ref moved");
+    assert_eq!(world.change_request(present)["CLOSED"], "true");
+
+    // The head is absent: refused, naming it and how to restore it, whether or not the
+    // base is.
+    world.git(&stack.origin, &["update-ref", "-d", "refs/heads/feature/x"]);
+    let refs = stack.origin_refs();
+    let before = world.ledger().len();
+    for extra in [&[][..], &["--restore-base-at", tip.as_str()][..]] {
+        refused(
+            &stack.reopen_with(present, extra),
+            2,
+            &format!(
+                "holds no \"feature/x\", the head of {}, and a change request whose head is \
+                 gone cannot reopen: restore the head first — push its last commit back, \
+                 `git push origin <COMMIT>:refs/heads/feature/x`",
+                url(present)
+            ),
+        );
+    }
+    assert!(writes(&since(world, before)).is_empty(), "no change moved");
+    assert_eq!(stack.origin_refs(), refs, "no ref moved");
+    assert_eq!(world.change_request(present)["CLOSED"], "true");
+
+    // The base is absent: reopening without a commit to restore it at is refused.
+    let parent_head = stack.branch("feature/a", "main", "a.txt");
+    stack.branch("feature/b", "feature/a", "b.txt");
+    let parent = stack.open("feature/a", "main", true);
+    let child = stack.open("feature/b", "feature/a", true);
+    world.person_merges(
+        parent,
+        PersonMerge::Squash,
+        MERGED_AT,
+        HeadAfter::Deleted(Dependants::Closed),
+    );
+    let refs = stack.origin_refs();
+    let before = world.ledger().len();
+    refused(
+        &stack.reopen_with(child, &["--json"]),
+        2,
+        "holds no \"feature/a\", the base of",
+    );
+    refused(
+        &stack.reopen_with(child, &[]),
+        2,
+        "pass --restore-base-at <COMMIT>",
+    );
+    assert!(writes(&since(world, before)).is_empty(), "no change moved");
+    assert_eq!(stack.origin_refs(), refs, "no ref moved");
+    for number in [present, child] {
+        assert!(kinds(&change_events(world, number), "change-reopened").is_empty());
+    }
+
+    // …and with one, the base is restored and the draft reopens, as before.
+    let reopened = succeeded(&stack.reopen(child, &parent_head));
+    assert_eq!(reopened["restored_base"], "feature/a");
+    assert!(stack
+        .origin_refs()
+        .contains(&format!("refs/heads/feature/a {parent_head}")));
+    assert_eq!(world.change_request(child)["CLOSED"], "false");
 }
 
 /// A deferred publication's world: a session on `branch` whose draft is open, a new

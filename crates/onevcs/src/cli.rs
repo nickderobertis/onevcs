@@ -1131,7 +1131,8 @@ pub enum ChangeCommand {
     FollowChecks(ChangeFollowChecksArgs),
     /// Move a change request onto another base, writing its description with it.
     Retarget(ChangeRetargetArgs),
-    /// Restore a closed change request's deleted base and reopen it as the draft it was.
+    /// Reopen a closed change request as the draft it was, restoring its deleted base
+    /// where the origin no longer holds it.
     Reopen(ChangeReopenArgs),
     /// Close a change request saying why, and delete its head branch from the origin
     /// and from everywhere this host holds it.
@@ -1214,11 +1215,12 @@ pub struct ChangeReopenArgs {
     /// The change request, by URL.
     // llmlint: ignore[invalid_states_unrepresentable] typed text, parsed into a `Url` in
     // `app::change_url`, where the refusal names what the operator typed.
-    #[arg(value_name = "URL")]
+    #[arg(value_name = "CHANGE")]
     pub change: String,
-    /// The commit its deleted base branch is restored at.
-    #[arg(long, value_name = "SHA")]
-    pub restore_base_at: String,
+    /// The commit its deleted base branch is restored at — only where the origin no
+    /// longer holds that base.
+    #[arg(long, value_name = "COMMIT")]
+    pub restore_base_at: Option<String>,
     /// The repository: its identity, or a registered checkout's path. Omitted, the one
     /// the URL names.
     #[arg(long, value_name = "R")]

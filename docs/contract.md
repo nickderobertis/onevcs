@@ -6405,8 +6405,12 @@ pub struct Retargeted {
 pub enum RetargetOutcome { Retargeted, Unchanged }       // serde: kebab-case
 pub fn retarget_change(providers: &Providers, request: &RetargetRequest) -> Result<Retargeted>;
 
-pub struct ReopenRequest { pub repo: String, pub change: Url, pub restore_base_at: Sha }
-pub struct Reopened { pub change: Url, pub restored_base: String, pub cost: ReadCost }
+pub struct ReopenRequest {
+    pub repo: String,
+    pub change: Url,
+    pub restore_base_at: Option<Sha>,                    // omitted when None
+}
+pub struct Reopened { pub change: Url, pub restored_base: Option<String>, pub cost: ReadCost }
 pub fn reopen_change(providers: &Providers, request: &ReopenRequest) -> Result<Reopened>;
 
 pub struct PublishRequest {              // two more fields, both #[serde(default)], omitted when unset:
@@ -6440,7 +6444,7 @@ break for this release.
 ```
 onevcs change standings <REPO> --root <R> --change <URL> [--change <URL>]... [--review] [--json]
 onevcs change retarget <URL> --base <B> [--body-file <PATH>] [--remove-restored-base] [--repo <R>] [--json]
-onevcs change reopen <URL> --restore-base-at <SHA> [--repo <R>] [--json]
+onevcs change reopen <CHANGE> [--restore-base-at <COMMIT>] [--repo <R>] [--json]
 onevcs publish <SESSION> --defer-checks --adopt <URL>
 ```
 
@@ -6554,18 +6558,31 @@ read of the repository's visibility is the boundary's, as it is for every write.
 
 **Recovery of a draft the host closed.** Deleting a merged parent's branch through
 GitHub's refs API **closes** the drafts based on it rather than retargeting them, and a
-closed change request's base cannot be changed (`spike-quota-round`). `reopen_change`
-reads the change request's standing and is refused, with nothing written, unless it is
-closed and its base branch is gone from the origin; it pushes `restore_base_at` to the
-deleted base branch's name — through the boundary check, leased so that a branch created
-meanwhile is not replaced, fetching the commit by id first where the checkout does not
-hold it — reopens the change request (one `PATCH` of its state), reads its standing
-again, and is an error unless it is open and still a draft where it was one. It returns
-the restored branch, which the caller then retargets away from with
-`remove_restored_base`. The restoring push is the third that skips the `pre-push` hook,
-inside `preserve`'s exception: it lands nothing, and the commit was already on the
-origin. `spike-quota-round` measured it on GitHub at 2 REST requests beyond the pushes,
-the draft ending open, a draft, and its diff its own.
+closed change request's base cannot be changed (`spike-quota-round`); deleting a change
+request's own head closes it too. `reopen_change` reads the change request's standing
+and is refused, with nothing written, unless it is closed and unmerged. Which branches
+the origin holds decides the rest, asked before anything is written:
+
+- **Head absent:** refused, naming the head and saying it must be restored — pushed back
+  to the origin — before the change request can reopen. Nothing is written, whether or
+  not the base exists.
+- **Head and base both present:** it reopens the change request (one `PATCH` of its
+  state) writing neither branch, reads its standing again, and is an error unless it is
+  open and still a draft where it was one. `restore_base_at` given in this case is
+  refused before any write, saying that the base exists. It returns `restored_base:
+  None` — `"restored_base": null` in `--json` — and its `change-reopened` records
+  `restored_base` and `at` as `null`, so `remove_restored_base` never deletes a base a
+  plain reopen left in place.
+- **Base absent:** `restore_base_at` is required, and refused when absent with nothing
+  written. It pushes `restore_base_at` to the deleted base branch's name — through the
+  boundary check, leased so that a branch created meanwhile is not replaced, fetching the
+  commit by id first where the checkout does not hold it — reopens the change request
+  (one `PATCH` of its state), reads its standing again, and is an error unless it is open
+  and still a draft where it was one. It returns the restored branch, which the caller
+  then retargets away from with `remove_restored_base`. The restoring push is the third
+  that skips the `pre-push` hook, inside `preserve`'s exception: it lands nothing, and
+  the commit was already on the origin. `spike-quota-round` measured it on GitHub at 2
+  REST requests beyond the pushes, the draft ending open, a draft, and its diff its own.
 
 **Deferred checks.** A publication with `defer_checks` and `adopt` of a change request
 held for review — a `change-open` identity whose approvals are required — pushes, adopts
@@ -6598,7 +6615,8 @@ requests whose landing this call recorded. `review_standings` also emits one
 `review-comments-read` per change request on its own stream, exactly as `review_comments`
 records one for a change request named by URL. Each `retarget_change` call that returns
 emits one `change-retargeted` `{change_url, from, to, outcome, body_written}`, and each
-`reopen_change` call that returns one `change-reopened` `{change_url, restored_base, at}`,
+`reopen_change` call that returns one `change-reopened` `{change_url, restored_base, at}`
+(both `null` for a reopen that restored no base),
 both on the change request's own stream labelled with its URL and identity. A call that
 fails emits none, and emitting never fails a call. All three are in the Review phase,
 beside the review amendment's.
