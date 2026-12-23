@@ -206,6 +206,14 @@ impl RemoteHost for Patient<'_> {
         self.ask(|| self.host.find_open_changes_from(head))
     }
 
+    fn skipped_check_sources(
+        &self,
+        cr: &ChangeRequest,
+        checks: &[crate::host::Check],
+    ) -> Result<Vec<Option<crate::host::SkippedCheckSource>>> {
+        self.ask(|| self.host.skipped_check_sources(cr, checks))
+    }
+
     // `find_merged_changes` is deliberately not forwarded: no publication asks it, and
     // the trait's default — unanswered, never "nothing merged" — is the safe answer if
     // one ever does through this wrapper.

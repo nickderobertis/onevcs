@@ -558,6 +558,32 @@ pub trait RemoteHost {
         })
     }
 
+    /// Where each of `checks` — required checks the host reported **skipped** on the
+    /// change request's head commit, `cr.head_sha` — came from: the workflow run each is
+    /// a job of, whether that run has completed and how it ended, and the workflow file
+    /// it ran from as that file stands at the head commit. One answer per check, in the
+    /// order asked; `None` for a check the host cannot tie to a run on that commit.
+    ///
+    /// What a draft's watch asks once a draft lifted early still carries skips from
+    /// while it was a draft, to tell a job skipped by a path filter — whose skip GitHub
+    /// counts as passing, and which no lift will run again — from one skipped *because*
+    /// the change was a draft. The host reports no job's reason for skipping, so that is
+    /// decided from the workflow file by the caller; this only reads it. Each run and
+    /// each workflow file is read once per call however many checks share it, and a run
+    /// that did not complete successfully is answered without its file.
+    ///
+    /// Defaulted to the refusal for the reason every other added method is, which a
+    /// caller reads as a skip it cannot classify — never as one that passed.
+    fn skipped_check_sources(
+        &self,
+        _cr: &ChangeRequest,
+        _checks: &[Check],
+    ) -> Result<Vec<Option<SkippedCheckSource>>> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::skipped_check_sources",
+        })
+    }
+
     /// Every check the host reports on each change request's named head commit, one
     /// [`FollowedChange`](crate::FollowedChange) per change request asked about, in the
     /// order asked, with what the read cost.
@@ -596,6 +622,27 @@ pub struct HeadActivity {
     // field as `complete: bool` for the three consumers that restate it; it has exactly
     // two states, both meaningful, and no third a named type could exclude.
     pub complete: bool,
+}
+
+/// Where a required check the host reported skipped came from, as
+/// [`RemoteHost::skipped_check_sources`] answers it.
+///
+/// `#[non_exhaustive]` so that a later fact about the run is not a breaking change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SkippedCheckSource {
+    /// The workflow file the check's run was started from, as the host names it.
+    pub workflow_path: String,
+    /// Whether the run has completed.
+    pub run_completed: bool,
+    /// How the run ended, in the host's own words, once it has.
+    // llmlint: ignore[invalid_states_unrepresentable] the host's conclusion vocabulary,
+    // passed through as `Check::conclusion` is, for the same open question: the one word
+    // read out of it is `success`, by the caller that classifies.
+    pub run_conclusion: Option<String>,
+    /// That workflow file's text at the change request's head commit, or `None` where
+    /// it was not read because the run did not complete successfully.
+    pub workflow: Option<String>,
 }
 
 /// Whether a change request can merge into its base, as
@@ -1361,6 +1408,36 @@ impl PartialEq for Listed {
 impl Eq for Listed {}
 
 impl GitHub {
+    /// The text of workflow file `path` at commit `sha`, as GitHub's contents API hands
+    /// it over raw. A path that does not name a workflow file is refused before it is
+    /// put in a request.
+    fn workflow_file(&self, path: &str, sha: &str) -> Result<String> {
+        let workflow = path
+            .strip_prefix(".github/workflows/")
+            .filter(|name| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                    && !name.starts_with('.')
+            })
+            .ok_or_else(|| {
+                invalid(format!(
+                    "GitHub named {path:?} as a workflow run's file, which is not a file under \
+                     .github/workflows/"
+                ))
+            })?;
+        gh::invoke(&[
+            "api",
+            &format!(
+                "repos/{}/contents/.github/workflows/{workflow}?ref={sha}",
+                self.repo
+            ),
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+        ])
+    }
+
     /// One REST listing of the open change requests from `head`, into `base` where one
     /// is named and into any base where none is.
     ///
@@ -2150,6 +2227,14 @@ fn actions_job<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'li
         }
         _ => None,
     }
+}
+
+/// The id of the GitHub Actions run `link` is a job page of, held to the same whole
+/// shape [`actions_job`] holds it to.
+fn actions_run<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'link str> {
+    actions_job(link, change, repo)?;
+    let segments: Vec<&str> = link.path_segments()?.filter(|s| !s.is_empty()).collect();
+    segments.get(4).copied()
 }
 
 /// One workflow job, as the Actions API reports it.
@@ -2988,6 +3073,71 @@ impl RemoteHost for GitHub {
             in_progress,
             complete,
         })
+    }
+
+    /// One REST read of each distinct run the checks are jobs of — its workflow file,
+    /// where it is, how it ended, and the commit it ran against — and, for a run that
+    /// completed successfully on the head commit, one read of that workflow file at the
+    /// head commit, once per distinct file.
+    fn skipped_check_sources(
+        &self,
+        cr: &ChangeRequest,
+        checks: &[Check],
+    ) -> Result<Vec<Option<SkippedCheckSource>>> {
+        let sha = commit(&cr.head_sha)?;
+        let mut runs: BTreeMap<String, Option<(String, bool, Option<String>)>> = BTreeMap::new();
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
+        let mut answers = Vec::new();
+        for check in checks {
+            let Some(run) = check
+                .url
+                .as_ref()
+                .and_then(|link| actions_run(link, &cr.url, &self.repo))
+            else {
+                answers.push(None);
+                continue;
+            };
+            if !runs.contains_key(run) {
+                let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
+                let on_the_head = reported_sha(&record, "head_sha")?.is_some_and(|at| at.0 == sha);
+                let path = record
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|path| !path.is_empty());
+                let read = match (on_the_head, path) {
+                    (true, Some(path)) => Some((
+                        path.to_owned(),
+                        is_completed(&record),
+                        record
+                            .get("conclusion")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned),
+                    )),
+                    _ => None,
+                };
+                runs.insert(run.to_owned(), read);
+            }
+            let Some((path, completed, conclusion)) = runs.get(run).cloned().flatten() else {
+                answers.push(None);
+                continue;
+            };
+            let succeeded = completed && conclusion.as_deref() == Some("success");
+            let workflow = if succeeded {
+                if !files.contains_key(&path) {
+                    files.insert(path.clone(), self.workflow_file(&path, sha)?);
+                }
+                files.get(&path).cloned()
+            } else {
+                None
+            };
+            answers.push(Some(SkippedCheckSource {
+                workflow_path: path,
+                run_completed: completed,
+                run_conclusion: conclusion,
+                workflow,
+            }));
+        }
+        Ok(answers)
     }
 
     /// One GraphQL query document, paged — see `review::github`.

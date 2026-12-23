@@ -3834,3 +3834,362 @@ fn a_check_that_first_appears_after_the_watch_ended_is_recorded_once() {
     assert_eq!(again.changes[0].recorded, 0, "{again:?}");
     assert_eq!(check_records(&session).len(), records.len());
 }
+
+/// A workflow on `pull_request` with no `ready_for_review`, whose required `test` runs
+/// only where a path filter says the change touched source, and whose `lint` always runs.
+const PATH_FILTERED: &str = "\
+name: ci
+on:
+  pull_request:
+    branches: [main]
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      src: ${{ steps.filter.outputs.src }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            src: ['src/**']
+  test:
+    needs: changes
+    if: needs.changes.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+";
+
+/// The same workflow, run again when a draft is marked ready for review.
+const PATH_FILTERED_ON_READY: &str = "\
+name: ci
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo changes
+  test:
+    needs: changes
+    if: needs.changes.outputs.src == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+";
+
+/// A workflow that runs `lint` only on a ready change, and again when a draft is lifted.
+const LINT_ON_READY: &str = "\
+name: lint
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+jobs:
+  lint:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+";
+
+/// `onevcs publish TOKEN` with the draft's grace window at `grace` seconds, answering
+/// whether it succeeded and everything it printed.
+fn published_through_the_binary(
+    hosted: &crate::host::Hosted,
+    token: &str,
+    grace: &str,
+) -> (bool, String) {
+    let output = hosted
+        .world
+        .onevcs()
+        .env("ONEVCS_DRAFT_CHECKS_GRACE_SECONDS", grace)
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "60")
+        .args(["publish", token])
+        .output()
+        .expect("the binary runs");
+    let said = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), said)
+}
+
+/// The calls the substituted host was asked whose request path, its query aside,
+/// ends with `path`.
+fn calls_containing(hosted: &crate::host::Hosted, path: &str) -> Vec<String> {
+    hosted
+        .world
+        .host_calls()
+        .into_iter()
+        .filter(|call| {
+            call.split_whitespace()
+                .nth(1)
+                .is_some_and(|asked| asked.split('?').next().is_some_and(|p| p.ends_with(path)))
+        })
+        .collect()
+}
+
+#[test]
+fn a_path_filtered_skip_in_a_completed_run_no_lift_reruns_settles_passed_with_skipped_after_the_lift(
+) {
+    // GitHub's own verdict on the draft is green: `changes` ran, `test` was skipped by
+    // the path filter, and the run concluded. Nothing runs `ci` again on a lift.
+    let hosted = crate::host::Hosted::new(AUTO);
+    hosted.world.host_requires_on("main", &["test"]);
+    hosted.world.host_checks(&[
+        row("changes", Some("success"), false),
+        row("test", Some("skipped"), true),
+    ]);
+    hosted.world.host_workflow_file("ci", PATH_FILTERED);
+    let token = hosted.change("feature/workflow-only", "ci: tune the workflow alone");
+
+    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+    assert!(succeeded && said.contains("merged at"), "{said}");
+    assert!(said.contains("lifted out of its draft"), "{said}");
+    let settled = hosted.world.events_of(&token, "checks-settled");
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
+    assert_eq!(
+        settled[0]["payload"]["skipped"],
+        serde_json::json!(["test"])
+    );
+    // Decided from the completed run and its workflow file at the head commit.
+    let head = settled[0]["payload"]["head"].as_str().expect("a head");
+    assert_eq!(calls_containing(&hosted, "/actions/runs/1").len(), 1);
+    let read = calls_containing(&hosted, "/contents/.github/workflows/ci.yml");
+    assert_eq!(read.len(), 1, "{read:?}");
+    assert!(read[0].contains(&format!("ref={head}")), "{read:?}");
+    assert_eq!(
+        hosted.origin_log().len(),
+        2,
+        "the base advanced by the merge"
+    );
+}
+
+#[test]
+fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
+    // Two workflows. `ci` skipped `test` by its path filter and does not run on a lift;
+    // `lint` skipped its job because the change was a draft, and runs again on the lift
+    // — a run that takes many polls to finish. The watch classifies both skips at the
+    // first reading after the lift, waits on `lint`'s run, and reads neither workflow
+    // file nor either run again while it does.
+    let hosted = crate::host::Hosted::new(AUTO);
+    let world = &hosted.world;
+    world.host_requires_on("main", &["test", "lint"]);
+    world.host_rows(
+        "checks.rows",
+        &[
+            "changes|completed|success|false|job|1",
+            "test|completed|skipped|true|job|1",
+            "lint|completed|skipped|true|job|2",
+        ],
+    );
+    world.host_rows(
+        "runs.rows",
+        &["ci|completed|success", "lint|completed|success"],
+    );
+    // Once lifted, `lint` runs again as run 3 while `test` keeps the draft's run.
+    let kept_test = "test|completed|skipped|true|job|1|2026-09-30T12:00:00Z";
+    world.host_rows(
+        "checks.rows.after-ready",
+        &[
+            "changes|completed|success|false|job|1|2026-09-30T12:00:00Z",
+            kept_test,
+            "lint|in_progress||true|job|3",
+        ],
+    );
+    world.host_rows(
+        "runs.rows.after-ready",
+        &[
+            "ci|completed|success",
+            "lint|completed|success",
+            "lint|in_progress|",
+        ],
+    );
+    world.host_rows(
+        "timeline/40/checks.rows.after-ready",
+        &[
+            "changes|completed|success|false|job|1|2026-09-30T12:00:00Z",
+            kept_test,
+            "lint|completed|success|true|job|3",
+        ],
+    );
+    world.host_rows(
+        "timeline/40/runs.rows.after-ready",
+        &[
+            "ci|completed|success",
+            "lint|completed|success",
+            "lint|completed|success",
+        ],
+    );
+    world.host_workflow_file("ci", PATH_FILTERED);
+    world.host_workflow_file("lint", LINT_ON_READY);
+    let token = hosted.change("feature/two-workflows", "ci: tune two workflows");
+
+    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.05");
+
+    assert!(succeeded && said.contains("merged at"), "{said}");
+    let calls = world.host_calls();
+    let lifted = calls
+        .iter()
+        .position(|call| call.starts_with("pr ready "))
+        .expect("the draft was lifted");
+    let polls_after = calls[lifted..]
+        .iter()
+        .filter(|call| call.contains("/check-runs?per_page"))
+        .count();
+    assert!(polls_after > 10, "the watch went on polling: {polls_after}");
+    for once in [
+        "/actions/runs/1",
+        "/actions/runs/2",
+        "/contents/.github/workflows/ci.yml",
+        "/contents/.github/workflows/lint.yml",
+    ] {
+        assert_eq!(
+            calls_containing(&hosted, once).len(),
+            1,
+            "{once} was asked once: {calls:#?}"
+        );
+    }
+    let settled = world.events_of(&token, "checks-settled");
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
+    assert_eq!(
+        settled[0]["payload"]["skipped"],
+        serde_json::json!(["test"])
+    );
+}
+
+#[test]
+fn a_path_filtered_skip_from_a_workflow_that_runs_on_ready_for_review_waits_for_that_run() {
+    let hosted = crate::host::Hosted::new(AUTO);
+    hosted.world.host_requires_on("main", &["test"]);
+    hosted.world.host_checks(&[
+        row("changes", Some("success"), false),
+        row("test", Some("skipped"), true),
+    ]);
+    // The lift starts the workflow again, and this time `test` runs and passes.
+    hosted.world.host_checks_after_ready(&[
+        row("changes", Some("success"), false),
+        row("test", Some("success"), true),
+    ]);
+    hosted
+        .world
+        .host_workflow_file("ci", PATH_FILTERED_ON_READY);
+    let token = hosted.change("feature/rerun-on-ready", "feat: land on the ready run");
+
+    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+    assert!(succeeded && said.contains("merged at"), "{said}");
+    let settled = hosted.world.events_of(&token, "checks-settled");
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(
+        settled[0]["payload"]["verdict"], "passed",
+        "the verdict is the ready run's, not the draft's skip: {settled:?}"
+    );
+}
+
+/// A workflow on `pull_request` with no `ready_for_review` whose required `test` is
+/// skipped while the change is a draft — by `condition` on `test` itself, or by one on
+/// a job further up its `needs`.
+fn draft_skipping(own: &str, upstream: &str) -> String {
+    format!(
+        "\
+name: ci
+on: [pull_request]
+jobs:
+  prepare:
+    if: {upstream}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo prepare
+  build:
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - run: make build
+  test:
+    needs: [build]
+    if: {own}
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+"
+    )
+}
+
+#[test]
+fn a_draft_skip_or_one_that_cannot_be_classified_leaves_the_lifted_change_unsettled_and_unmerged() {
+    let always = "${{ always() }}";
+    let not_draft = "${{ !github.event.pull_request.draft }}";
+    let cases: [(&str, Option<String>, &str); 5] = [
+        (
+            "its own condition on the draft",
+            Some(draft_skipping(not_draft, always)),
+            "job \"test\" condition",
+        ),
+        (
+            "a draft condition two jobs up its needs",
+            Some(draft_skipping("success()", not_draft)),
+            "job \"test\" needs \"prepare\"",
+        ),
+        (
+            "a condition that cannot be read",
+            Some(draft_skipping("[not, a, condition]", always)),
+            "has a condition this could not read",
+        ),
+        (
+            "a job the workflow does not define",
+            Some(PATH_FILTERED.replace("  test:", "  unit:")),
+            "no job in .github/workflows/ci.yml reports as \"test\"",
+        ),
+        (
+            "a workflow file the host will not hand over",
+            None,
+            "could not be read",
+        ),
+    ];
+    for (label, workflow, why) in cases {
+        let hosted = crate::host::Hosted::new(AUTO);
+        hosted.world.host_requires_on("main", &["test"]);
+        hosted.world.host_checks(&[
+            row("prepare", Some("success"), false),
+            row("build", Some("success"), false),
+            row("test", Some("skipped"), true),
+        ]);
+        if let Some(workflow) = &workflow {
+            hosted.world.host_workflow_file("ci", workflow);
+        }
+        let token = hosted.change("feature/draft-skipped", "feat: land what never ran");
+        let base = hosted.origin_log();
+
+        let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+        assert!(!succeeded, "{label}: {said}");
+        assert!(
+            said.contains("did not re-run after its draft was lifted"),
+            "{label}: {said}"
+        );
+        assert!(
+            said.contains("Not yet run: \"test\"") && said.contains(why),
+            "{label}: the ending names the job and why: {said}"
+        );
+        assert!(
+            said.contains("publishing a new commit") && said.contains("ready_for_review"),
+            "{label}: and how to run it: {said}"
+        );
+        assert!(
+            hosted.world.events_of(&token, "checks-settled").is_empty(),
+            "{label}"
+        );
+        assert!(
+            hosted.world.events_of(&token, "merge-armed").is_empty(),
+            "{label}"
+        );
+        assert_eq!(hosted.origin_log(), base, "{label}: nothing merged");
+    }
+}

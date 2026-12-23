@@ -771,6 +771,25 @@ impl World {
         self.write_activity("gh-state/runs.rows", &workflow_runs(runs));
     }
 
+    /// Rows the substituted host reads exactly as given, at `gh-state/<at>`: a check
+    /// as `name|status|conclusion|required|kind|run|started`, or a workflow run as
+    /// `name|status|conclusion` — for a journey that needs a check's run or its start,
+    /// which the typed writers above leave to the host.
+    pub fn host_rows(&self, at: &str, rows: &[&str]) {
+        let path = self.path("gh-state").join(at);
+        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a host directory");
+        let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        std::fs::write(path, text).expect("a host's rows");
+    }
+
+    /// The workflow file `.github/workflows/<name>.yml` as the substituted host hands
+    /// it over at any commit — the file a run named `name` ran from.
+    pub fn host_workflow_file(&self, name: &str, text: &str) {
+        let dir = self.path("gh-state/workflows");
+        std::fs::create_dir_all(&dir).expect("a workflows directory");
+        std::fs::write(dir.join(format!("{name}.yml")), text).expect("a workflow file");
+    }
+
     /// The check suites the substituted host reports on a change request's head, one
     /// `(app, status, conclusion, latest_check_runs_count)` each, as GitHub's "List
     /// check suites for a Git reference" lists them. Unset, a head carries none.

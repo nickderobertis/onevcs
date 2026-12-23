@@ -14,7 +14,8 @@ const schema = JSON.parse(readFileSync(new URL("./draft-early-lift-budget.schema
 const scratch = () => process.env.ONEPIPELINE_NODE_SCRATCH_DIR || tmpdir();
 const scenario = (shape, activity_reads, extra = {}) => ({
   shape, outcome: "checks-unsettled", lifted_early: false, polls: 120, check_read_requests: 240,
-  watch_requests: 280, activity_reads, reused_reads: 90, activity_requests: 2 * activity_reads, wall_ms: 60000, ...extra,
+  watch_requests: 280, activity_reads, reused_reads: 90, activity_requests: 2 * activity_reads, classification_requests: 0,
+  wall_ms: 60000, ...extra,
 });
 function fixture() {
   const root = mkdtempSync(join(scratch(), "draft-hold-reader-"));
@@ -23,11 +24,11 @@ function fixture() {
   const build = { run_id: sha("invocation"), binary: "onevcs", binary_sha256: sha(binary), source_sha256: sourceFingerprint() };
   const workload = schema["x-workload"];
   const record = {
-    version: 1, build, scale: workload.scale, poll_seconds: workload.poll_seconds, grace_seconds: workload.grace_seconds,
+    version: 2, build, scale: workload.scale, poll_seconds: workload.poll_seconds, grace_seconds: workload.grace_seconds,
     wait_seconds: workload.wait_seconds, reuse_seconds: workload.reuse_seconds,
     scenarios: [
       scenario("needs-gated", 3, { outcome: "merged" }),
-      scenario("two-phase", 13, { lifted_early: true }),
+      scenario("two-phase", 12, { lifted_early: true, classification_requests: 2 }),
       scenario("draft-skipping", 1, { outcome: "merged", lifted_early: true }),
       scenario("never-idle", 12),
     ],
@@ -55,7 +56,8 @@ const refusals = {
   "a foreign invocation": f => { f.invocation.run_id = sha("another invocation"); f.save(); },
   "stale source inputs": f => { f.record.build.source_sha256 = sha("another source tree"); f.save(); },
   "a stale binary": f => writeFileSync(join(f.root, "onevcs"), "another build"),
-  "a foreign format": f => { f.record.version = 2; f.save(); },
+  "a foreign format": f => { f.record.version = 1; f.save(); },
+  "a record without its classification requests": f => { delete f.record.scenarios[1].classification_requests; f.save(); },
   "another poll": f => { f.record.poll_seconds = 5; f.save(); },
   "another reuse window": f => { f.record.reuse_seconds = 30; f.save(); },
   "a missing scenario": f => { f.record.scenarios[3].shape = "two-phase"; f.save(); },
@@ -88,9 +90,10 @@ test("the CLI reports the worst workload's added requests and each watch through
     const accepted = run();
     assert.equal(accepted.status, 0, accepted.stderr);
     const reported = JSON.parse(readFileSync(result, "utf8"));
-    assert.equal(reported.value, 26, "the two-phase watch's 13 reads at two requests each");
+    assert.equal(reported.value, 26, "the two-phase watch's 12 reads at two requests each and its 2 classification requests");
     for (const phrase of ["worst is two-phase", "needs-gated (merged): 120 polls", "2.0 check-read requests a poll",
-      "280 requests in the whole watch", "13 head-activity reads", "90 polls answered from the reuse", "2.0 requests a read"]) {
+      "280 requests in the whole watch", "12 head-activity reads", "90 polls answered from the reuse", "2.0 requests a read",
+      "2 classification requests, 26 added"]) {
       assert.ok(reported.detail.includes(phrase), `${phrase}: ${reported.detail}`);
     }
     const misused = spawnSync(process.execPath, [join(f.root, "crates", "onevcs", "scripts", "draft-early-lift-budget.mjs"), "extra"], {

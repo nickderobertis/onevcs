@@ -943,6 +943,47 @@ pub trait RemoteHost {                                 // beside find_changes:
   it was verified against.** One moved elsewhere takes the whole path, which moves it
   back.
 
+## A skip kept as GitHub's verdict: where a draft-era skip came from
+
+After an early lift, a publication used to drop every required check skipped on the draft
+and wait for a re-run. A path-filtered workflow never starts one, so a change whose checks
+had all concluded ended `ChecksUnsettled` (onevcs#831). The planner directed that the
+skip be kept where the completed run and the workflow file show it was not skipped for the
+draft. `RemoteHost` gains one defaulted read, and one `#[non_exhaustive]` answer type:
+
+```rust
+pub trait RemoteHost {                                 // beside head_activity:
+    fn skipped_check_sources(&self, cr: &ChangeRequest, checks: &[Check])
+        -> Result<Vec<Option<SkippedCheckSource>>>;    // default: NotImplemented
+}
+#[non_exhaustive]
+pub struct SkippedCheckSource {
+    pub workflow_path: String, pub run_completed: bool,
+    pub run_conclusion: Option<String>, pub workflow: Option<String>,
+}
+```
+
+What was inferred:
+
+- **The host reads, and the crate decides.** GitHub answers from `GET
+  actions/runs/{run}`, where the run is read off the check's job link, and from the raw
+  workflow file at the head commit (`contents/.github/workflows/<file>?ref=<sha>`). Each
+  distinct run and file is read once per call, and a file only for a run that completed
+  `success` on that commit. The run record is read rather than its jobs listing because
+  it is the record that names the workflow file. What the file means is decided in the
+  private `skip_cause` module.
+- **A skip is kept only where every test passes.** The run completed successfully. The
+  workflow's `pull_request`/`pull_request_target` types do not name `ready_for_review`
+  (where they do, the lift's run replaces the skip and is waited for). The check matches
+  exactly one job by its `name:` or key. No `if:` on that job or up its transitive `needs`
+  mentions `draft`, and where a condition reads `needs.` outputs, neither those jobs'
+  `outputs` nor their `steps` do. Anything unread, unmatched or refused is work not yet
+  run, and the "did not re-run" ending names each such job, why, and how to run it.
+- **A watch asks once.** Every check the lift's snapshot holds skipped is classified in
+  one call, the first time a reading after the lift needs it, and the answer is kept for
+  the rest of the watch. A host without the method answers the refusal, which reads as
+  "cannot say", so every implementation written before it waits exactly as before.
+
 ## Open questions for the planner
 
 These are reported rather than resolved. One that has since been resolved is kept

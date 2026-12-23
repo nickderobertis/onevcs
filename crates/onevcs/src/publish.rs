@@ -4477,6 +4477,10 @@ struct Watcher<'a> {
     busy_since: Option<std::time::Instant>,
     /// How long such an answer is reused: [`gh::head_activity_reuse`].
     reuse: std::time::Duration,
+    /// What each draft-era skipped check was skipped for, by name, read once for the
+    /// pushed head and kept for the rest of the watch: a workflow file at a commit and
+    /// a completed run never change, so a later poll asks the host nothing about them.
+    skips: Option<BTreeMap<String, crate::skip_cause::Skip>>,
 }
 
 impl<'a> Watcher<'a> {
@@ -4509,6 +4513,34 @@ impl<'a> Watcher<'a> {
             skipped_at_elapse: Vec::new(),
             busy_since: None,
             reuse: std::time::Duration::from_secs_f64(gh::head_activity_reuse()?),
+            skips: None,
+        })
+    }
+
+    /// Why each check `snapshot` reported skipped while the change was a draft was
+    /// skipped, read from the host the first time it is asked and remembered after.
+    fn draft_skips(&mut self, snapshot: &[Check]) -> &BTreeMap<String, crate::skip_cause::Skip> {
+        let (host, change, pushed) = (self.host, self.change, self.pushed);
+        self.skips.get_or_insert_with(|| {
+            let skipped: Vec<Check> = snapshot
+                .iter()
+                .filter(|check| check.state() == CheckState::Skipped)
+                .cloned()
+                .collect();
+            if skipped.is_empty() {
+                return BTreeMap::new();
+            }
+            let at_the_push = ChangeRequest {
+                head_sha: pushed.clone(),
+                ..change.clone()
+            };
+            let answer = host
+                .skipped_check_sources(&at_the_push, &skipped)
+                .map_err(|unread| match unread {
+                    Error::NotImplemented { .. } => "this host cannot say".to_owned(),
+                    unread => unread.to_string(),
+                });
+            crate::skip_cause::classify_all(&skipped, answer)
         })
     }
 
@@ -5058,10 +5090,37 @@ fn settle_after_early_lift(
     loop {
         let reading = watcher.read(stream)?;
         let checks = reading.reported.checks();
-        // A draft-era skip is not a verdict, so it is as though it were not there.
+        let everything: Vec<&Check> = checks.iter().collect();
+        let required: BTreeSet<String> = standings(&everything, declared)
+            .iter()
+            .map(|standing| standing.name.clone())
+            .collect();
+        // The required checks standing on nothing but a skip from while it was a draft:
+        // no run of theirs has been attached since the lift.
+        let draft_skipped: Vec<&Check> = checks
+            .iter()
+            .filter(|check| {
+                from_the_draft(check)
+                    && check.state() == CheckState::Skipped
+                    && required.contains(&check.name)
+                    && !checks
+                        .iter()
+                        .any(|other| other.name == check.name && !from_the_draft(other))
+            })
+            .collect();
+        let skips = if draft_skipped.is_empty() {
+            BTreeMap::new()
+        } else {
+            watcher.draft_skips(snapshot).clone()
+        };
+        let kept = |check: &Check| skips.get(&check.name).is_some_and(|skip| skip.passed());
+        // A draft-era skip is not a verdict, so it is as though it were not there —
+        // unless it is GitHub's successful skip of a job no lift will run again.
         let counted: Vec<&Check> = checks
             .iter()
-            .filter(|check| !(from_the_draft(check) && check.state() == CheckState::Skipped))
+            .filter(|check| {
+                !(from_the_draft(check) && check.state() == CheckState::Skipped) || kept(check)
+            })
             .collect();
         let standing = standings(&counted, declared);
         if let Some(failed) = red(&standing) {
@@ -5071,7 +5130,11 @@ fn settle_after_early_lift(
             !from_the_draft(check)
                 && (standing.is_empty() || standing.iter().any(|s| s.name == check.name))
         });
-        if rerun
+        // Every required check the lift left standing on a draft-era skip is one whose
+        // skip is kept, so there is nothing for a run to come and decide.
+        let nothing_to_rerun =
+            !draft_skipped.is_empty() && draft_skipped.iter().all(|check| kept(check));
+        if (rerun || nothing_to_rerun)
             && standing.iter().all(|standing| {
                 matches!(
                     standing.state,
@@ -5089,11 +5152,12 @@ fn settle_after_early_lift(
                     "the required checks on {url} did not re-run after its draft was lifted: no \
                      run the host attached to {commit} after the lift appeared within {seconds}s \
                      and nothing on it is still running, while the runs from while it was a \
-                     draft were skipped or never started, which is not a verdict. {DRAFT_CI}; \
-                     or run the checks by hand",
+                     draft were skipped or never started, which is not a verdict.{unrun} \
+                     {DRAFT_CI}; or run the checks by hand",
                     url = watcher.change.url,
                     commit = watcher.pushed.0,
                     seconds = grace.as_secs_f64(),
+                    unrun = not_yet_run(&draft_skipped, &skips),
                 ),
             });
         }
@@ -5117,6 +5181,37 @@ fn settle_after_early_lift(
             return Err(unsettled);
         }
         watcher.pause()?;
+    }
+}
+
+/// Each required check still standing on a draft-era skip, named with why that skip
+/// is not a verdict and how to run it — or nothing where there is none to name.
+fn not_yet_run(
+    draft_skipped: &[&Check],
+    skips: &BTreeMap<String, crate::skip_cause::Skip>,
+) -> String {
+    use crate::skip_cause::Skip;
+    let named: Vec<String> = draft_skipped
+        .iter()
+        .filter_map(|check| {
+            let why = match skips.get(&check.name)? {
+                Skip::Passed => return None,
+                Skip::Replaced { workflow } => format!(
+                    "{workflow} runs on `ready_for_review`, and the run the lift starts did not \
+                     appear; re-run that workflow on the change"
+                ),
+                Skip::NotRun { because } => format!(
+                    "{because}; run it on the ready change by publishing a new commit, or by \
+                     adding `ready_for_review` to its workflow's `pull_request` types"
+                ),
+            };
+            Some(format!("{:?}: {why}", check.name))
+        })
+        .collect();
+    if named.is_empty() {
+        String::new()
+    } else {
+        format!(" Not yet run: {}.", named.join("; "))
     }
 }
 
