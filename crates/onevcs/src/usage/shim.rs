@@ -68,7 +68,7 @@ fi
 ours() { { IFS= read -r first && IFS= read -r second; } <"$1" 2>/dev/null && [ "$second" = "# @MARK@" ]; }
 if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
     case $ONEVCS_USAGE_REAL_GH in
-    /* | [A-Za-z]:*)
+    /* | [A-Za-z]:[\\/]*)
         if [ -f "$ONEVCS_USAGE_REAL_GH" ] && [ -x "$ONEVCS_USAGE_REAL_GH" ] && ! ours "$ONEVCS_USAGE_REAL_GH"; then
             exec "$ONEVCS_USAGE_REAL_GH" "$@"
         fi
@@ -108,18 +108,27 @@ if not defined real goto search
 for %%R in ("%real%") do if /i not "%%~fR"=="%%~R" goto refused
 if not exist "%real%" goto refused
 if exist "%real%\*" goto refused
-"%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul && goto refused
+"%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul
+if errorlevel 2 goto refused
+if not errorlevel 1 goto refused
 goto run
 :refused
 echo gh: "@ONEVCS@", which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ("%real%") is not the GitHub CLI 1>&2
 exit /b 127
 :search
-for %%D in ("%PATH:;=" "%") do if not defined real for %%N in (gh.exe gh.cmd gh.bat) do if not defined real if exist "%%~D\%%N" if not exist "%%~D\%%N\*" if /i not "%%~fD\"=="%~dp0" ("%findstr%" /m /c:"@MARK@" "%%~D\%%N" >nul 2>nul || set "real=%%~D\%%N")
+for %%D in ("%PATH:;=" "%") do if not defined real for %%N in (gh.exe gh.cmd gh.bat) do if not defined real if exist "%%~D\%%N" if not exist "%%~D\%%N\*" if /i not "%%~fD\"=="%~dp0" call :consider "%%~D\%%N"
 if defined real goto run
 echo gh: "@ONEVCS@", which this shim records through, is gone, and there is no other gh on PATH 1>&2
 exit /b 127
 :run
 endlocal & "%real%" %*
+exit /b
+:consider
+rem findstr answers 1 for a file without the mark, and 2 for one it could not read.
+"%findstr%" /m /c:"@MARK@" %1 >nul 2>nul
+if errorlevel 2 exit /b
+if errorlevel 1 set "real=%~1"
+exit /b
 "##;
 
 /// Whether the file at `path` is one [`install`] wrote.
