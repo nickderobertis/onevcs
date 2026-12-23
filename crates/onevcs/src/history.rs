@@ -1354,9 +1354,11 @@ pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>> {
 /// [`change_head`] answers it with no network.
 ///
 /// This is the one write this module makes into the repository it is pointed at, and
-/// it writes only objects and the refs `refs/onevcs/changes/<N>/head`; never a branch, a
+/// it writes only objects and refs under `refs/onevcs/changes/`; never a branch, a
 /// remote-tracking ref, a tag, HEAD, `FETCH_HEAD`, the index, the working tree or
-/// config. GitHub is the one host it fetches from: any other origin answers
+/// config. A shallow clone gets the commits below its boundary too and stays shallow:
+/// they are held under `refs/onevcs/changes/ancestors/`, and [`commit`] and
+/// [`Snapshot::open`] read them by id. GitHub is the one host it fetches from: any other origin answers
 /// `UnsupportedHost`. One answer per requested change, in order; a change the host
 /// cannot provide never stops the others. A failure git reports in words this build
 /// cannot classify, or `repo` not being a repository, is an `Err`.
@@ -1394,17 +1396,26 @@ pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<Fetche
         Ok(advertised) => advertised,
         Err(outcome) => return Ok(every(outcome)),
     };
-    let present: Vec<ChangeNumber> = wanted
-        .into_iter()
-        .filter(|change| advertised.contains(change))
-        .collect();
+    let boundary = shallow_boundary(repo)?;
     let mut outcomes = std::collections::BTreeMap::new();
+    let mut present = Vec::new();
+    for (change, head) in advertised {
+        // Asked only of a shallow clone: elsewhere git's own negotiation decides what
+        // is missing, and a head already held costs nothing to fetch again.
+        if !boundary.is_empty() && holds_whole(repo, &[&head.0])? {
+            checked(repo, &["update-ref", &local_change_ref(change), &head.0])?;
+            outcomes.insert(change, ChangeFetch::Available { head });
+        } else {
+            present.push(change);
+        }
+    }
     if !present.is_empty() {
+        let negotiation = negotiation(repo, &boundary)?;
         let refspecs: String = present
             .iter()
             .map(|&change| format!("{}\n", refspec(change)))
             .collect();
-        let mut args = fetch_args();
+        let mut args = fetch_args(negotiation);
         args.push("--stdin");
         args.push(ORIGIN);
         let output = run_given(repo, &args, refspecs.as_bytes())?;
@@ -1416,10 +1427,11 @@ pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<Fetche
             // One refspec the host stopped serving since it was listed fails the whole
             // fetch, so each is asked on its own and answered for itself.
             for &change in &present {
-                outcomes.insert(change, fetch_one(repo, change)?);
+                outcomes.insert(change, fetch_one(repo, change, negotiation)?);
             }
         }
     }
+    keep_ancestors(repo, &boundary)?;
     Ok(changes
         .iter()
         .map(|&change| FetchedChange {
@@ -1441,8 +1453,12 @@ fn on_github(url: &str) -> bool {
 /// none of the side effects a plain fetch has — no tags, no `FETCH_HEAD`, no
 /// remote-tracking ref moved by the configured refspecs (`--refmap=`), no pruning, no
 /// submodule fetched and no housekeeping run.
-fn fetch_args() -> Vec<&'static str> {
-    vec![
+fn fetch_args(negotiation: Negotiation) -> Vec<&'static str> {
+    let mut args = match negotiation {
+        Negotiation::Ordinary => vec![],
+        Negotiation::PastBoundary | Negotiation::Afresh => UNSHALLOWED.to_vec(),
+    };
+    args.extend([
         "fetch",
         "--quiet",
         "--no-tags",
@@ -1451,7 +1467,98 @@ fn fetch_args() -> Vec<&'static str> {
         "--no-prune",
         "--no-recurse-submodules",
         "--no-auto-gc",
-    ]
+    ]);
+    if negotiation == Negotiation::Afresh {
+        args.push("--refetch");
+    }
+    args
+}
+
+/// Run git as though the repository had no shallow boundary, which its `shallow` file
+/// goes on recording untouched. A commit-graph is neither read nor written, since one
+/// may describe history from the other side of that boundary.
+const UNSHALLOWED: &[&str] = &[
+    "-c",
+    "core.commitGraph=false",
+    "-c",
+    "fetch.writeCommitGraph=false",
+    "--shallow-file",
+    "",
+];
+
+/// What a fetch may tell the host this repository already holds. The host sends nothing
+/// below a commit it is told is held, so a shallow clone that names its own commits is
+/// never sent the ancestors it lacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Negotiation {
+    /// Not a shallow clone.
+    Ordinary,
+    /// A shallow clone already holding everything below its boundary.
+    PastBoundary,
+    /// A shallow clone that does not: nothing is claimed, and the whole history is sent.
+    Afresh,
+}
+
+fn negotiation(repo: &Path, boundary: &[String]) -> Result<Negotiation> {
+    let ids: Vec<&str> = boundary.iter().map(String::as_str).collect();
+    Ok(if ids.is_empty() {
+        Negotiation::Ordinary
+    } else if holds_whole(repo, &ids)? {
+        Negotiation::PastBoundary
+    } else {
+        Negotiation::Afresh
+    })
+}
+
+/// The commits `repo`'s history is cut at; none where it is not a shallow clone.
+fn shallow_boundary(repo: &Path) -> Result<Vec<String>> {
+    if !is_shallow(repo)? {
+        return Ok(Vec::new());
+    }
+    let path = git_owned(repo, "shallow")?;
+    let listed = std::fs::read_to_string(&path).map_err(crate::error::at("read", &path))?;
+    listed
+        .lines()
+        .map(|line| object_name(&Sha(line.trim().to_owned())).map(str::to_owned))
+        .collect()
+}
+
+/// Whether every commit these reach is held, looking past the shallow boundary.
+fn holds_whole(repo: &Path, ids: &[&str]) -> Result<bool> {
+    let mut args = UNSHALLOWED.to_vec();
+    args.extend(["rev-list", "--quiet", "--stdin"]);
+    let input = ids.iter().map(|id| format!("{id}\n")).collect::<String>();
+    Ok(run_given(repo, &args, input.as_bytes())?.status == 0)
+}
+
+/// Keep what a shallow clone now holds below its boundary: git counts nothing there as
+/// reachable, so without a ref of its own the next `git gc` could delete it. A parent
+/// whose own history is incomplete is left alone, as a ref to it would be broken.
+fn keep_ancestors(repo: &Path, boundary: &[String]) -> Result<()> {
+    let mut parents = std::collections::BTreeSet::new();
+    for id in boundary {
+        if let Some(cut) = commit(repo, id)? {
+            parents.extend(cut.parents.into_iter().map(|parent| parent.0));
+        }
+    }
+    let mut updates = String::new();
+    for parent in &parents {
+        if holds_whole(repo, &[parent])? {
+            updates.push_str(&format!(
+                "update {CHANGES_NAMESPACE}/ancestors/{parent} {parent}\n"
+            ));
+        }
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let args = ["update-ref", "--stdin"];
+    let output = run_given(repo, &args, updates.as_bytes())?;
+    if output.status == 0 {
+        Ok(())
+    } else {
+        Err(failed(repo, &args, &output))
+    }
 }
 
 /// Forced, so a head force-pushed on the host replaces the copy kept here.
@@ -1476,9 +1583,9 @@ fn available(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
 }
 
 /// Fetch one change request on its own, answering for it alone.
-fn fetch_one(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
+fn fetch_one(repo: &Path, change: ChangeNumber, negotiation: Negotiation) -> Result<ChangeFetch> {
     let spec = refspec(change);
-    let mut args = fetch_args();
+    let mut args = fetch_args(negotiation);
     args.push(ORIGIN);
     args.push(&spec);
     let output = run(repo, &args)?;
@@ -1491,13 +1598,13 @@ fn fetch_one(repo: &Path, change: ChangeNumber) -> Result<ChangeFetch> {
     classify(&output.stderr).ok_or_else(|| failed(repo, &args, &output))
 }
 
-/// Which of `wanted` the host advertises a head for, or the host's refusal of the whole
+/// The head the host advertises for each of `wanted` it has, or the host's refusal of the whole
 /// question, which is every change request's answer.
 fn advertised(
     repo: &Path,
     wanted: &[ChangeNumber],
-) -> Result<std::result::Result<std::collections::BTreeSet<ChangeNumber>, ChangeFetch>> {
-    let mut found = std::collections::BTreeSet::new();
+) -> Result<std::result::Result<std::collections::BTreeMap<ChangeNumber, Sha>, ChangeFetch>> {
+    let mut found = std::collections::BTreeMap::new();
     for batch in wanted.chunks(ADVERTISED_BATCH) {
         let names: Vec<String> = batch
             .iter()
@@ -1516,7 +1623,7 @@ fn advertised(
         // held to the exact name asked.
         let listing = String::from_utf8_lossy(&output.stdout);
         for line in listing.lines() {
-            let Some((_, name)) = line.split_once('\t') else {
+            let Some((id, name)) = line.split_once('\t') else {
                 continue;
             };
             if let Some(&change) = batch
@@ -1524,7 +1631,9 @@ fn advertised(
                 .zip(&names)
                 .find_map(|(change, asked)| (asked == name.trim()).then_some(change))
             {
-                found.insert(change);
+                let head = Sha(id.trim().to_owned());
+                object_name(&head)?;
+                found.insert(change, head);
             }
         }
     }
@@ -1824,9 +1933,10 @@ mod checkout_state_agrees {
 /// [`classify`] held to the words git really prints when GitHub refuses or cannot be
 /// reached. A journey cannot reach these: a real refusal needs GitHub itself and a
 /// credential it turns down, which no offline tier has, and the stand-in host the
-/// journeys fetch from is a local path that never refuses. So the messages are git's
-/// own, copied from real runs against `github.com`, and asked of the private classifier
-/// they decide through.
+/// journeys fetch from is a local path that never refuses. So git's words are asked of
+/// the private classifier they decide through. The HTTPS refusals of a bad credential, a
+/// hidden repository and no credential, and the SSH refusal of a key, are as git 2.43
+/// printed them for `github.com`, with only the repository's name changed.
 #[cfg(test)]
 mod change_fetch_classification {
     use super::*;

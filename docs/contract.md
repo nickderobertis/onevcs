@@ -8337,7 +8337,7 @@ pub mod history {
   to remove what it points at.
 
 The working-tree reads and the change-request history beside them are additive: no
-existing item or answer changes. Six things about how they hold:
+existing item or answer changes. Seven things about how they hold:
 
 - **A working tree is the one git reports.** `worktree_root` resolves symlinks in
   `start` first and asks git for the top level of the directory it names (its parent,
@@ -8361,9 +8361,13 @@ existing item or answer changes. Six things about how they hold:
   moves no remote-tracking ref however `origin`'s refspecs are configured
   (`--refmap=`), prunes nothing, fetches no submodule and runs no housekeeping. It is
   the one write this module makes into the repository it is pointed at, and like
-  every read here it reads nothing under `ONEVCS_HOME`. In a shallow clone the history
-  fetched is every commit the head reaches down to the clone's own shallow boundary,
-  which the fetch leaves where it was; `shallow_remedy` names how to move it.
+  every read here it reads nothing under `ONEVCS_HOME`.
+- **A shallow clone gets the commits below its boundary too, and stays shallow.** The
+  fetch claims nothing to the host that would hide what the clone lacks, so every commit
+  the head reaches, with its files, is held in `repo`; `.git/shallow` is not written.
+  Each held parent of a boundary commit is kept from garbage collection by
+  `refs/onevcs/changes/ancestors/<commit>`, in the same namespace. `commit` and
+  `Snapshot::open` read those commits by id.
 - **GitHub is the one host it fetches change requests from**, by the ref GitHub keeps
   for a pull request's head, `refs/pull/<N>/head`. The host is decided from `origin`'s
   URL as configured and as git rewrites it (`url.<base>.insteadOf`): where either is a

@@ -2072,6 +2072,7 @@ struct Untouchable {
     tree: BTreeMap<PathBuf, Vec<u8>>,
     config: String,
     fetch_head: bool,
+    shallow: Option<String>,
 }
 
 fn untouchable(scratch: &Scratch, repo: &Path) -> Untouchable {
@@ -2095,6 +2096,7 @@ fn untouchable(scratch: &Scratch, repo: &Path) -> Untouchable {
         tree,
         config: std::fs::read_to_string(repo.join(".git/config")).expect("the config"),
         fetch_head: repo.join(".git/FETCH_HEAD").exists(),
+        shallow: std::fs::read_to_string(repo.join(".git/shallow")).ok(),
     }
 }
 
@@ -2581,72 +2583,90 @@ fn a_call_for_more_change_requests_than_one_listing_names_answers_every_one() {
     scratch.assert_home_untouched();
 }
 
-/// A shallow clone, as CI checks one out, fetches every commit a change request's head
-/// reaches above the clone's own boundary. The host's main is one commit, so a depth-1
-/// clone holds it whole and the change's history arrives complete.
+/// A depth-1 clone, as CI checks one out, fetches every commit a change request's head
+/// reaches, those below the clone's own boundary included, and stays the shallow clone it
+/// was. What it fetched outlives a `git gc`, which counts nothing below a boundary as
+/// reachable.
 #[test]
-fn a_shallow_clone_fetches_a_change_requests_history() {
+fn a_shallow_clone_fetches_a_change_requests_whole_history_and_stays_shallow() {
     use history::ChangeFetch;
     let scratch = Scratch::new();
     let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let author = &hosted.author;
+    scratch.git(author, &["checkout", "--quiet", "main"]);
+    let base = id_of(author, "HEAD");
+    write(author, "middle.txt", "middle\n");
+    let middle = scratch.commit(author, "middle");
+    write(author, "tip.txt", "tip\n");
+    let tip = scratch.commit(author, "tip");
+    scratch.git(author, &["push", "--quiet", host, "main"]);
+    write(author, "third.txt", "third\n");
+    let third = scratch.commit(author, "third");
+    scratch.git(author, &["push", "--quiet", host, "HEAD:refs/pull/3/head"]);
+
     let url = onevcs::Url::from_directory_path(&hosted.host).expect("a file URL");
     let shallow = scratch.path("shallow");
+    let at = shallow.to_str().expect("a UTF-8 path");
     scratch.git(
         scratch.dir.path(),
-        &[
-            "clone",
-            "--quiet",
-            "--depth",
-            "1",
-            url.as_str(),
-            shallow.to_str().expect("a UTF-8 path"),
-        ],
+        &["clone", "--quiet", "--depth", "1", url.as_str(), at],
     );
-    let base = scratch.path("hosts");
-    let base = onevcs::Url::from_directory_path(&base).expect("a file URL");
-    scratch.git(
-        &shallow,
-        &[
-            "config",
-            &format!("url.{base}.insteadOf"),
-            "https://github.com/",
-        ],
-    );
-    scratch.git(
-        &shallow,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "https://github.com/acme-corp/widget.git",
-        ],
-    );
+    let hosts = onevcs::Url::from_directory_path(&hosted.hosts).expect("a file URL");
+    let rewrite = format!("url.{hosts}.insteadOf");
+    scratch.git(&shallow, &["config", &rewrite, "https://github.com/"]);
+    let origin = "https://github.com/acme-corp/widget.git";
+    scratch.git(&shallow, &["remote", "set-url", "origin", origin]);
+
+    let held = |id: &Sha| {
+        history::commit(&shallow, &id.0)
+            .expect("the read answers")
+            .is_some()
+    };
     assert!(history::is_shallow(&shallow).expect("the read answers"));
+    assert!(held(&tip) && !held(&middle) && !held(&base));
+    let before = untouchable(&scratch, &shallow);
+    let fetch = |number: u64, head: &Sha| {
+        let fetched = history::fetch_changes(&shallow, &[change(number)]).expect("it answers");
+        let available = ChangeFetch::Available { head: head.clone() };
+        assert_eq!(outcomes(&fetched), vec![(number, available)]);
+    };
+
+    // Cut from below the boundary, so it reaches the oldest commit and not the middle one.
+    fetch(1, &hosted.first);
+    assert!(held(&base) && !held(&middle));
+    // Cut from the boundary commit itself, which the clone holds and whose parent it lacks.
+    fetch(3, &third);
+    assert!(held(&middle), "the boundary commit's parent is here");
+    // Asked again with its history held, and once more after its head moved on the host.
+    fetch(3, &third);
+    write(author, "third.txt", "third, again\n");
+    let moved = scratch.commit(author, "third, again");
+    scratch.git(author, &["push", "--quiet", host, "HEAD:refs/pull/3/head"]);
+    fetch(3, &moved);
     assert_eq!(
-        history::commit(&shallow, &hosted.first.0).expect("the read answers"),
-        None,
-        "the change's commits are not in the clone before the fetch"
+        untouchable(&scratch, &shallow),
+        before,
+        "the fetch moved something it must not"
     );
 
-    let fetched = history::fetch_changes(&shallow, &[change(1)]).expect("the fetch answers");
-    assert_eq!(
-        outcomes(&fetched),
-        vec![(
-            1,
-            ChangeFetch::Available {
-                head: hosted.first.clone()
-            }
-        )]
-    );
-    let summaries: Vec<String> = history::log(&shallow, None, &hosted.first, false)
-        .expect("the history is here")
-        .into_iter()
-        .map(|commit| commit.summary)
-        .collect();
-    assert_eq!(summaries, vec!["first, two", "first, one", "base"]);
-    assert!(
-        history::is_shallow(&shallow).expect("the read answers"),
-        "still a shallow clone"
-    );
+    scratch.git(&shallow, &["gc", "--quiet", "--prune=now"]);
+    std::fs::remove_dir_all(&hosted.hosts).expect("the host goes away");
+    // Every parent named from the head down to the root commit is here, read by id.
+    let mut walked = Vec::new();
+    let mut next = history::change_head(&shallow, change(3)).expect("the read answers");
+    while let Some(id) = next {
+        let commit = history::commit(&shallow, &id.0)
+            .expect("the read answers")
+            .unwrap_or_else(|| panic!("{} is not held", id.0));
+        next = commit.parents.first().cloned();
+        walked.push(id);
+    }
+    assert_eq!(walked, vec![moved, third, tip, middle.clone(), base]);
+    let snapshot = Snapshot::open(&shallow, Some(&middle)).expect("its files are here too");
+    assert!(snapshot.path().join("middle.txt").exists());
+    assert!(!snapshot.path().join("tip.txt").exists());
+    snapshot.close().expect("it closes");
+    assert!(history::is_shallow(&shallow).expect("the read answers"));
     scratch.assert_home_untouched();
 }
