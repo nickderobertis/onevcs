@@ -116,6 +116,7 @@
     "compatSource": [
       "{projectRoot}/**/*",
       "{workspaceRoot}/crates/onevcs/**/*",
+      "{workspaceRoot}/crates/onevcs-testing/**/*",
       "{workspaceRoot}/crates/onevcs-usage/**/*",
       "{workspaceRoot}/crates/onevcs-usage-report/**/*",
       "{workspaceRoot}/Cargo.toml",
