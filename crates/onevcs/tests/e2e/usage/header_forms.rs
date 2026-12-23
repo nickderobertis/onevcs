@@ -6,6 +6,10 @@
 //! rate limit when it was sent authorized, as GitHub's documentation of conditional requests
 //! says, so its record charges nothing; sent without a credential it is counted as any other.
 
+// llmlint: ignore-file[e2e_not_mocked] `desk.rs` says in full what the one substituted program
+// is and why — GitHub itself is the other end of `gh`, and the gate is offline with no
+// credential; the shim, the binary and the store these journeys read are real.
+
 mod lists;
 
 pub use lists::*;

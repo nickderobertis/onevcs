@@ -67,9 +67,13 @@ if [ -f "$onevcs" ] && [ -x "$onevcs" ]; then
 fi
 ours() { { IFS= read -r first && IFS= read -r second; } <"$1" 2>/dev/null && [ "$second" = "# @MARK@" ]; }
 if [ -n "${ONEVCS_USAGE_REAL_GH:-}" ]; then
-    if [ -f "$ONEVCS_USAGE_REAL_GH" ] && [ -x "$ONEVCS_USAGE_REAL_GH" ] && ! ours "$ONEVCS_USAGE_REAL_GH"; then
-        exec "$ONEVCS_USAGE_REAL_GH" "$@"
-    fi
+    case $ONEVCS_USAGE_REAL_GH in
+    /* | [A-Za-z]:*)
+        if [ -f "$ONEVCS_USAGE_REAL_GH" ] && [ -x "$ONEVCS_USAGE_REAL_GH" ] && ! ours "$ONEVCS_USAGE_REAL_GH"; then
+            exec "$ONEVCS_USAGE_REAL_GH" "$@"
+        fi
+        ;;
+    esac
     echo "gh: $onevcs, which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ($ONEVCS_USAGE_REAL_GH) is not the GitHub CLI" >&2
     exit 127
 fi
@@ -89,7 +93,8 @@ exit 127
 "##;
 
 /// The same for `cmd.exe`: `findstr`, by its own path for the reason above, reads a candidate
-/// for the mark, and the directory the script is in (`%~dp0`) is passed over.
+/// for the mark, and the directory the script is in (`%~dp0`) is passed over. An override is
+/// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim.
 const BATCH: &str = r##"@echo off
 rem @MARK@
 if not exist "@ONEVCS@" goto gone
@@ -97,9 +102,19 @@ if not exist "@ONEVCS@" goto gone
 exit /b
 :gone
 setlocal
+set "findstr=%SystemRoot%\System32\findstr.exe"
 set "real=%ONEVCS_USAGE_REAL_GH%"
-if defined real goto run
-for %%D in ("%PATH:;=" "%") do if not defined real for %%N in (gh.exe gh.cmd gh.bat) do if not defined real if exist "%%~D\%%N" if /i not "%%~fD\"=="%~dp0" ("%SystemRoot%\System32\findstr.exe" /m /c:"@MARK@" "%%~D\%%N" >nul 2>nul || set "real=%%~D\%%N")
+if not defined real goto search
+for %%R in ("%real%") do if /i not "%%~fR"=="%%~R" goto refused
+if not exist "%real%" goto refused
+if exist "%real%\*" goto refused
+"%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul && goto refused
+goto run
+:refused
+echo gh: "@ONEVCS@", which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ("%real%") is not the GitHub CLI 1>&2
+exit /b 127
+:search
+for %%D in ("%PATH:;=" "%") do if not defined real for %%N in (gh.exe gh.cmd gh.bat) do if not defined real if exist "%%~D\%%N" if not exist "%%~D\%%N\*" if /i not "%%~fD\"=="%~dp0" ("%findstr%" /m /c:"@MARK@" "%%~D\%%N" >nul 2>nul || set "real=%%~D\%%N")
 if defined real goto run
 echo gh: "@ONEVCS@", which this shim records through, is gone, and there is no other gh on PATH 1>&2
 exit /b 127

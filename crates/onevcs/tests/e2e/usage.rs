@@ -163,10 +163,10 @@ fn a_shim_runs_an_onevcs_whose_path_holds_what_its_script_would_read() {
 /// A shim left behind by an `onevcs` that has since been removed — a temporary build, an
 /// uninstalled release — runs the real `gh` as it is and records nothing, rather than breaking
 /// every `gh` on the host until somebody finds it.
-#[cfg(unix)]
 #[test]
 fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     use std::io::Write as _;
+    use std::path::{Path, PathBuf};
 
     let desk = Desk::new();
     let answer = desk
@@ -178,7 +178,11 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     desk.gh.answers("--input -", &answer);
     // A second name for the binary, which this journey can take away without taking the build.
     let built = assert_cmd::cargo::cargo_bin("onevcs");
-    let doomed = built.with_file_name(format!("onevcs-{}-doomed", std::process::id()));
+    let doomed = built.with_file_name(format!(
+        "onevcs-{}-doomed{}",
+        std::process::id(),
+        std::env::consts::EXE_SUFFIX
+    ));
     std::fs::hard_link(&built, &doomed).expect("another name for the binary");
     // A second shim of the same onevcs, before the real gh: stale too, and passed over.
     let stale = desk.path("stale");
@@ -189,9 +193,12 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
             .arg(directory));
         assert!(installed.status.success(), "{installed:?}");
     }
-    let path =
-        |directories: &[std::path::PathBuf]| std::env::join_paths(directories).expect("a PATH");
-    let through_naming = |path: &std::ffi::OsStr, real: Option<&std::path::Path>| {
+    // Before the real gh too: a directory by gh's name, which no shell can run.
+    let named_gh = if cfg!(windows) { "gh.exe" } else { "gh" };
+    let not_a_file = desk.path("not-a-file");
+    std::fs::create_dir_all(not_a_file.join(named_gh)).expect("a directory named gh");
+    let path = |directories: &[PathBuf]| std::env::join_paths(directories).expect("a PATH");
+    let through_naming = |path: &std::ffi::OsStr, real: Option<&Path>| {
         let mut command = desk.shim(&["api", "repos/acme/alpha/merges", "--input", "-"]);
         command.env("PATH", path);
         if let Some(real) = real {
@@ -211,7 +218,35 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     };
     let through = |path: &std::ffi::OsStr| through_naming(path, None);
     let asked = "api repos/acme/alpha/merges --input -";
-    let to_the_real_gh = path(&[desk.shims(), stale.clone(), desk.gh.bin()]);
+    let mut before_the_real_gh = vec![desk.shims(), stale.clone(), not_a_file];
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let not_runnable = desk.path("not-runnable");
+        std::fs::create_dir(&not_runnable).expect("a directory");
+        std::fs::write(not_runnable.join("gh"), "#!/bin/sh\nexit 9\n").expect("a gh");
+        std::fs::set_permissions(
+            not_runnable.join("gh"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .expect("not executable");
+        before_the_real_gh.push(not_runnable);
+    }
+    let to_the_real_gh = path(&[before_the_real_gh, vec![desk.gh.bin()]].concat());
+    // Whatever runs, the real gh was told exactly what the shim was, once, and said the same.
+    let passes = |path: &std::ffi::OsStr, real: Option<&Path>| {
+        let calls_before = desk.gh.calls().len();
+        let passed = through_naming(path, real);
+        assert_eq!(text(&passed.stdout), "merged\n", "{passed:?}");
+        assert_eq!(text(&passed.stderr), "gh: it is not mergeable\n");
+        assert_eq!(passed.status.code(), Some(4));
+        assert_eq!(
+            desk.gh.calls()[calls_before..],
+            [asked],
+            "the real gh ran once, with the arguments given"
+        );
+        assert_eq!(desk.records(), [Value::Null; 0], "and nothing was recorded");
+    };
 
     // While its onevcs is there, the shim records through it.
     let recorded = through(&to_the_real_gh);
@@ -224,19 +259,18 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
     gone.expect("the onevcs the shim names is removed");
 
     // Once it is gone, the real gh is told the same, says the same, and exits the same.
-    let before = desk.gh.calls().len();
-    let passed = through(&to_the_real_gh);
-    assert_eq!(text(&passed.stdout), "merged\n", "{passed:?}");
-    assert_eq!(text(&passed.stderr), "gh: it is not mergeable\n");
-    assert_eq!(passed.status.code(), Some(4));
-    assert_eq!(
-        desk.gh.calls()[before..],
-        [asked],
-        "the real gh ran once, with the arguments given"
-    );
-    assert_eq!(desk.records(), [Value::Null; 0], "and nothing was recorded");
+    passes(&to_the_real_gh, None);
+
+    // A file left where it was that can no longer run is gone just the same.
+    #[cfg(unix)]
+    {
+        std::fs::write(&doomed, "not a program any more").expect("a file in its place");
+        passes(&to_the_real_gh, None);
+        std::fs::remove_file(&doomed).expect("the file is taken back");
+    }
 
     // With no gh but shims, it says what is missing rather than running itself.
+    let calls = desk.gh.calls().len();
     for only_shims in [path(&[desk.shims()]), path(&[desk.shims(), stale.clone()])] {
         let refused = through(&only_shims);
         assert_eq!(refused.status.code(), Some(127), "{refused:?}");
@@ -246,22 +280,40 @@ fn a_shim_whose_onevcs_is_gone_runs_the_real_gh_and_records_nothing() {
         assert!(said.contains("is gone"), "{said}");
         assert!(said.contains("no other gh on PATH"), "{said}");
     }
-    assert_eq!(
-        desk.gh.calls().len(),
-        before + 1,
-        "the real gh was not run again"
-    );
+    assert_eq!(desk.gh.calls().len(), calls, "the real gh was not run");
 
     // The real gh named for it is the one it runs, as it is for `onevcs gh`.
-    let named = through_naming(&path(&[desk.shims()]), Some(&desk.gh.program()));
-    assert_eq!(text(&named.stdout), "merged\n", "{named:?}");
-    assert_eq!(named.status.code(), Some(4));
-    let shim = desk.shims().join("gh");
-    let refused = through_naming(&path(&[desk.shims(), desk.gh.bin()]), Some(&shim));
-    assert_eq!(refused.status.code(), Some(127), "{refused:?}");
-    let said = text(&refused.stderr);
-    assert!(said.contains(&shim.display().to_string()), "{said}");
-    assert!(said.contains("not the GitHub CLI"), "{said}");
+    let shims_only = path(&[desk.shims()]);
+    passes(&shims_only, Some(&desk.gh.program()));
+    // And one that is not the GitHub CLI is refused, never searched past: a relative path,
+    // though from where the shim runs it names the real gh, nothing, a directory, and a shim.
+    let relative = desk
+        .gh
+        .program()
+        .strip_prefix(desk.path(""))
+        .expect("the real gh is on the desk")
+        .to_path_buf();
+    let shim = desk
+        .shims()
+        .join(if cfg!(windows) { "gh.cmd" } else { "gh" });
+    let calls = desk.gh.calls().len();
+    for override_ in [
+        relative,
+        desk.path("nothing-here"),
+        desk.path("stale"),
+        shim,
+    ] {
+        let refused = through_naming(&path(&[desk.shims(), desk.gh.bin()]), Some(&override_));
+        assert_eq!(
+            refused.status.code(),
+            Some(127),
+            "{override_:?}: {refused:?}"
+        );
+        let said = text(&refused.stderr);
+        assert!(said.contains(&override_.display().to_string()), "{said}");
+        assert!(said.contains("not the GitHub CLI"), "{said}");
+    }
+    assert_eq!(desk.gh.calls().len(), calls, "the real gh was not run");
     assert_eq!(desk.records(), [Value::Null; 0]);
 }
 
