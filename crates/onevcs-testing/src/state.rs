@@ -641,9 +641,9 @@ pub(crate) const LEDGER_METHODS: &[&str] = &[
     "retarget_change",
     "review_comments",
     "review_standings",
+    "same_workflow",
     "upsert_standing_comment",
     "visibility",
-    "workflow_behind",
 ];
 
 /// One host call a host answered, as its ledger records it.

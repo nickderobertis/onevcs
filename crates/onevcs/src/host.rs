@@ -576,17 +576,21 @@ pub trait RemoteHost {
         })
     }
 
-    /// The workflow `check` came from, spelled as the host spells it, so two runs of one
-    /// name can be told to be one workflow's or two's.
+    /// Whether `one` and `other`, two runs of one check name, came from the same workflow.
     ///
     /// What a watch asks of a run beside a skip that awaits one: only a run of the skip's
-    /// own workflow replaces it. `None` is a check no workflow of the host's is behind, one
-    /// an app or a commit status reported; an `Err` other than the default's is a read that
-    /// failed, which says nothing. Asked at every poll that needs it, and defaulted, as
-    /// [`reruns_on_ready`](RemoteHost::reruns_on_ready) is.
-    fn workflow_behind(&self, _cr: &ChangeRequest, _check: &Check) -> Result<Option<String>> {
+    /// own workflow replaces it. `None` is a host with no way to say, since no workflow of
+    /// its is behind one of them: an app or a commit status reported it. An `Err` other than
+    /// the default's is a read that failed, which says nothing. Asked at every poll that
+    /// needs it, and defaulted, as [`reruns_on_ready`](RemoteHost::reruns_on_ready) is.
+    fn same_workflow(
+        &self,
+        _cr: &ChangeRequest,
+        _one: &Check,
+        _other: &Check,
+    ) -> Result<Option<bool>> {
         Err(Error::NotImplemented {
-            operation: "RemoteHost::workflow_behind",
+            operation: "RemoteHost::same_workflow",
         })
     }
 
@@ -1438,25 +1442,32 @@ impl GitHub {
             .map_err(invalid)
     }
 
-    /// The text of workflow file `path` at commit `sha`, as GitHub's contents API hands
-    /// it over raw. A path that does not name a workflow file is refused before it is
-    /// put in a request.
-    fn workflow_file(&self, path: &str, sha: &str) -> Result<String> {
-        let workflow = path
-            .strip_prefix(".github/workflows/")
-            .filter(|name| {
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-                    && !name.starts_with('.')
-            })
-            .ok_or_else(|| {
-                invalid(format!(
-                    "GitHub named {path:?} as a workflow run's file, which is not a file under \
-                     .github/workflows/"
-                ))
-            })?;
+    /// The name under `.github/workflows/` of the workflow file `check` ran from, off the
+    /// record of the workflow run it is a job of — one REST read per run and operation — or
+    /// `None` where no run of this repository is behind it. A record naming no such file is
+    /// refused here, so nothing else is ever put in a request or compared as a workflow.
+    fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>> {
+        let Some(run) = check
+            .url
+            .as_ref()
+            .and_then(|link| actions_run(link, &cr.url, &self.repo))
+        else {
+            return Ok(None);
+        };
+        self.fixed(&format!("run {run}"), || {
+            let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
+            let path = record
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| invalid(format!("workflow run {run} names no workflow file")))?;
+            workflow_name(path).map(str::to_owned)
+        })
+        .map(Some)
+    }
+
+    /// The text of `.github/workflows/<workflow>` at commit `sha`, as GitHub's contents
+    /// API hands it over raw. `workflow` is a name [`workflow_name`] accepted.
+    fn workflow_file(&self, workflow: &str, sha: &str) -> Result<String> {
         gh::invoke(&[
             "api",
             &format!(
@@ -2252,6 +2263,25 @@ fn actions_run<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'li
     actions_job(link, change, repo)?;
     let segments: Vec<&str> = link.path_segments()?.filter(|s| !s.is_empty()).collect();
     segments.get(4).copied()
+}
+
+/// The file name `path`, which GitHub named as a workflow run's file, has directly under
+/// `.github/workflows/`, refused where it is not one that is safe in a request.
+fn workflow_name(path: &str) -> Result<&str> {
+    path.strip_prefix(".github/workflows/")
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                && !name.starts_with('.')
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "GitHub named {path:?} as a workflow run's file, which is not a file under \
+                 .github/workflows/"
+            ))
+        })
 }
 
 /// Whether a workflow file's `on:` runs it when a draft is marked ready for review;
@@ -3127,19 +3157,20 @@ impl RemoteHost for GitHub {
     }
 
     /// Two REST reads, each made once per operation however often it is asked: the
-    /// check's workflow file, as [`workflow_behind`](RemoteHost::workflow_behind) reads
-    /// it, and that file at the head commit, whose `on:` answers.
+    /// workflow run the check is a job of, for the workflow file it ran from, and that
+    /// file at the head commit, whose `on:` answers.
     fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool> {
         let sha = commit(&cr.head_sha)?;
-        let path = self.workflow_behind(cr, check)?.ok_or_else(|| {
+        let name = self.workflow_behind(cr, check)?.ok_or_else(|| {
             invalid(format!(
                 "the host names no GitHub Actions run of {} behind it",
                 self.repo
             ))
         })?;
-        let text = self.fixed(&format!("{path} at {sha}"), || {
-            self.workflow_file(&path, sha)
+        let text = self.fixed(&format!("{name} at {sha}"), || {
+            self.workflow_file(&name, sha)
         })?;
+        let path = format!(".github/workflows/{name}");
         let workflow: serde_json::Value = crate::yaml::from_str(&text)
             .map_err(|unread| invalid(format!("{path} is not a workflow file: {unread}")))?;
         workflow
@@ -3148,25 +3179,19 @@ impl RemoteHost for GitHub {
             .ok_or_else(|| invalid(format!("which events {path} runs on could not be read")))
     }
 
-    /// The path of the workflow file it ran from, off the record of the workflow run it is
-    /// a job of: one REST read per run and operation.
-    fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>> {
-        let Some(run) = check
-            .url
-            .as_ref()
-            .and_then(|link| actions_run(link, &cr.url, &self.repo))
-        else {
+    /// Whether both ran from one workflow file, each read off its own run's record.
+    fn same_workflow(
+        &self,
+        cr: &ChangeRequest,
+        one: &Check,
+        other: &Check,
+    ) -> Result<Option<bool>> {
+        let Some(own) = self.workflow_behind(cr, one)? else {
             return Ok(None);
         };
-        self.fixed(&format!("run {run}"), || {
-            let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
-            record
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| invalid(format!("workflow run {run} names no workflow file")))
-        })
-        .map(Some)
+        Ok(self
+            .workflow_behind(cr, other)?
+            .map(|workflow| workflow == own))
     }
 
     /// One GraphQL query document, paged — see `review::github`.

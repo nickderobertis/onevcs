@@ -632,10 +632,15 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
     }
 
     /// Record the read and answer that this host holds no workflows to say.
-    fn workflow_behind(&self, cr: &ChangeRequest, _check: &Check) -> Result<Option<String>> {
-        self.called("workflow_behind", &[&cr.id], ReadCost::default())?;
+    fn same_workflow(
+        &self,
+        cr: &ChangeRequest,
+        _one: &Check,
+        _other: &Check,
+    ) -> Result<Option<bool>> {
+        self.called("same_workflow", &[&cr.id], ReadCost::default())?;
         Err(Error::NotImplemented {
-            operation: "RemoteHost::workflow_behind",
+            operation: "RemoteHost::same_workflow",
         })
     }
 

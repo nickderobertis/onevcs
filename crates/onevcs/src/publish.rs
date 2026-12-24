@@ -4575,19 +4575,15 @@ impl<'a> Watcher<'a> {
         only: bool,
         ran: &[&Check],
     ) -> Result<bool> {
-        let behind = |check| match self.host.workflow_behind(at_the_push, check) {
-            Err(Error::NotImplemented { .. }) => Ok(None),
-            answered => answered,
-        };
         let mut unread = None;
         for run in ran.iter().filter(|run| run.name == skip.name) {
-            match behind(skip).and_then(|own| Ok((own, behind(run)?))) {
-                Ok((Some(own), Some(other))) if own != other => {}
-                Ok((Some(_), Some(_))) => return Ok(true),
-                Ok(_) if only => return Ok(true),
-                Ok(_) => {
+            match self.host.same_workflow(at_the_push, skip, run) {
+                Ok(Some(true)) => return Ok(true),
+                Ok(Some(false)) => {}
+                Ok(None) | Err(Error::NotImplemented { .. }) if only => return Ok(true),
+                Ok(None) => {
                     unread = Some(Error::NotImplemented {
-                        operation: "RemoteHost::workflow_behind",
+                        operation: "RemoteHost::same_workflow",
                     });
                 }
                 Err(error) => unread = Some(error),

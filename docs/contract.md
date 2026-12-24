@@ -4551,15 +4551,16 @@ wait asks whether a skip awaits a run, before it arms a merge over one.
 ```rust
 pub trait RemoteHost {                                 // beside head_activity:
     fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool>;  // default: NotImplemented
-    fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>>;  // default: NotImplemented
+    fn same_workflow(&self, cr: &ChangeRequest, one: &Check, other: &Check) -> Result<Option<bool>>;  // default: NotImplemented
 }
 ```
 
 `GitHub` answers `reruns_on_ready` from two reads, each made once in a publication however often it polls: the
 workflow run the check is a job of, for the file it ran from, and that file at the pushed head,
 whose `pull_request` or `pull_request_target` `types` either name `ready_for_review` or do not.
-`workflow_behind` is the first of the two, asked of another run only beside a skip that awaits
-one, and `None` where no Actions run is behind the check. An `Err` of `reruns_on_ready` is "cannot say", and is waited on. `onevcs-testing`'s host holds no workflow files and
+`same_workflow` compares the file each run ran from, the first of the two reads, and is asked of
+another run only beside a skip that awaits one; it is `None` where no Actions run is behind one
+of them. An `Err` of `reruns_on_ready` is "cannot say", and is waited on. `onevcs-testing`'s host holds no workflow files and
 answers the default, so a consumer's skipped check on a draft awaits its run.
 
 Event kinds added: none.

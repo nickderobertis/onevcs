@@ -11818,12 +11818,12 @@ fn the_draft_hold_amendment_declares_what_a_host_says_is_running_and_the_code_ha
         Earlier.reruns_on_ready(&change, &skipped),
         Err(Error::NotImplemented { operation }) if operation == "RemoteHost::reruns_on_ready"
     ));
-    assert!(amendment_declaring("fn workflow_behind").contains(
-        "fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>>;  // default: NotImplemented"
+    assert!(amendment_declaring("fn same_workflow").contains(
+        "fn same_workflow(&self, cr: &ChangeRequest, one: &Check, other: &Check) -> Result<Option<bool>>;  // default: NotImplemented"
     ));
     assert!(matches!(
-        Earlier.workflow_behind(&change, &skipped),
-        Err(Error::NotImplemented { operation }) if operation == "RemoteHost::workflow_behind"
+        Earlier.same_workflow(&change, &skipped, &skipped),
+        Err(Error::NotImplemented { operation }) if operation == "RemoteHost::same_workflow"
     ));
 
     // The prose the decision is held to, and the reuse window the code reuses for.
