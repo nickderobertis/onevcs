@@ -846,3 +846,52 @@ fn a_merge_armed_by_the_watch_ends_unmarked_when_a_required_check_was_skipped() 
     );
     assert!(!asked_auto_merge(&hosted.world) && !asked(&hosted.world, "pr ready"));
 }
+
+#[test]
+fn a_merge_armed_by_the_watch_over_a_satisfied_skip_ends_marked_armed_when_the_wait_elapses() {
+    // Every required check stays satisfied, a skip no lift runs again among them, and the
+    // host holds the merge its watch armed until the bound: the skip takes nothing from an
+    // ending that says that merge is armed, which is asked for once and lands nothing yet.
+    let hosted =
+        Hosted::new("{publication: change-auto, approvals: none, drafts: {disabled: true}}");
+    let skipped = Check {
+        name: "lint",
+        status: "completed",
+        conclusion: Some("skipped"),
+        required: true,
+    };
+    hosted.world.host_checks(&[passed(), skipped]);
+    hosted
+        .world
+        .host_workflow_file("ci", "name: ci\non: [push, pull_request]\njobs: {}\n");
+    hosted.world.host_mergeability("UNKNOWN", "UNKNOWN");
+    let token = hosted.change("feature/armed-satisfied", "feat: the armed satisfied thing");
+
+    // Spent before the merge is armed, so the first reading after it ends the wait.
+    hosted
+        .world
+        .onevcs()
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "0.05")
+        .args(["publish", &token])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("the host had not merged"))
+        .stderr(predicate::str::contains("Its merge is armed"))
+        .stderr(predicate::str::contains("concluded skipped").not());
+    let settled = hosted.world.events_of(&token, "checks-settled");
+    assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
+    let head = hosted
+        .branch_on_origin("feature/armed-satisfied")
+        .expect("the branch was pushed");
+    assert_eq!(armed_event(&hosted.world, &token)["head"], head.as_str());
+    let calls = hosted.world.host_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with("pr merge 1"))
+            .count(),
+        1,
+        "only the watch's own arming: {calls:?}"
+    );
+    assert_eq!(hosted.origin_log().len(), 1, "nothing landed yet");
+}

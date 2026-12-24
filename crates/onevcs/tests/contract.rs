@@ -5926,6 +5926,13 @@ fn the_amendment_declares_the_merged_lookup_and_its_default_is_unanswered() {
         declared.contains("default: NotImplemented"),
         "the amendment says what the default answers: {declared}"
     );
+    // The head-only lookup of open ones is declared beside it, and defaulted the same way.
+    assert!(
+        declared.contains(
+            "fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>>;           // default: NotImplemented"
+        ),
+        "the amendment no longer declares the head-only lookup: {declared}"
+    );
     let (amendments, _) = regions();
     for promise in [
         "`find_changes` keeps its open-only answer",
@@ -5960,6 +5967,10 @@ fn the_amendment_declares_the_merged_lookup_and_its_default_is_unanswered() {
             unreachable!("the earlier surface is not driven here")
         }
     }
+    assert!(matches!(
+        Earlier.find_open_changes_from("feature/open"),
+        Err(Error::NotImplemented { operation }) if operation == "RemoteHost::find_open_changes_from"
+    ));
     assert!(
         matches!(
             Earlier.find_merged_changes("feature/landed", "main"),
