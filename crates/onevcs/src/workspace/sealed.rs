@@ -199,7 +199,7 @@ fn commit_work(record: &Record) -> Result<()> {
         ));
     }
     if git::is_dirty(&record.worktree)? {
-        git::add_all(&record.worktree)?;
+        crate::vcs::stage_preservable(&record.worktree)?;
         let trailers = provenance::configured()?;
         let message = provenance::incomplete_message("sealed session work", None, &trailers);
         git::commit(&record.worktree, &message)?;

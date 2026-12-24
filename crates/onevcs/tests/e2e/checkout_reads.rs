@@ -3,6 +3,7 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,26 @@ fn fifo(path: &Path) {
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
 }
 
+/// How long a journey waits to be told of a moment. Each comes within seconds, so past
+/// this it is not coming: a git command renamed under its `HOLD_ARGS` is never held.
+const MOMENT_BOUND_MS: i32 = 60_000;
+
+/// The next line a FIFO is written, or a failure at the caller naming what never came.
+#[track_caller]
+fn next_notice(pipe: &File, awaited: &str) -> String {
+    let mut readable = libc::pollfd {
+        fd: pipe.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one initialized pollfd, whose descriptor `pipe` holds open for this call.
+    let ready = unsafe { libc::poll(&mut readable, 1, MOMENT_BOUND_MS) };
+    assert_eq!(ready, 1, "waited {MOMENT_BOUND_MS}ms for {awaited}");
+    let mut line = String::new();
+    BufReader::new(pipe).read_line(&mut line).unwrap();
+    line
+}
+
 struct Entries(File);
 
 impl Entries {
@@ -50,9 +71,9 @@ impl Entries {
     }
 
     /// Stop at the contender's lock open, or at its exit on the unfixed tree.
+    #[track_caller]
     fn entered_or_finished(&mut self) -> bool {
-        let mut line = String::new();
-        BufReader::new(&mut self.0).read_line(&mut line).unwrap();
+        let line = next_notice(&self.0, "a contender to open its lock or end");
         assert!(matches!(line.as_str(), "entered\n" | "finished\n"));
         line == "entered\n"
     }
@@ -301,11 +322,12 @@ exec "$REAL_GIT" "$@"
         command
     }
 
+    #[track_caller]
     fn entered(&self) {
-        let mut entered = String::new();
-        BufReader::new(&self.ready_pipe)
-            .read_line(&mut entered)
-            .unwrap();
+        let entered = next_notice(
+            &self.ready_pipe,
+            "the command to be held where HOLD_ARGS or READ_PAUSE_FILE says",
+        );
         assert_eq!(entered, "inside\n");
     }
 
@@ -769,10 +791,7 @@ fn an_in_process_landing_read_keeps_the_clone_it_read_until_it_completes() {
         .env("HOLD_READER", "1")
         .env("HOLD_ARGS", "diff --shortstat");
     let reading = notifying(read, vec![shim.ready.clone()]);
-    let mut entered = String::new();
-    BufReader::new(&shim.ready_pipe)
-        .read_line(&mut entered)
-        .unwrap();
+    let entered = next_notice(&shim.ready_pipe, "the held read to pause, or end");
     if entered != "inside\n" {
         let output = reading.join().unwrap();
         panic!("the in-process read must reach its held git: {output:?}");
@@ -792,7 +811,7 @@ fn an_in_process_landing_read_keeps_the_clone_it_read_until_it_completes() {
                 .any(|line| line.contains(&*clone.to_string_lossy())),
         "the held git is the checkout's, started after the clone was read: {log}"
     );
-    let mut notices = Entries::watching(&fixture.world.path(""));
+    let notices = Entries::watching(&fixture.world.path(""));
     let mut close = shim.command(&fixture, &clone);
     close
         .args(["session", "close", &token])
@@ -801,10 +820,7 @@ fn an_in_process_landing_read_keeps_the_clone_it_read_until_it_completes() {
         .env("READ_TURN_NOTICE", fixture.world.path("turn-notices"))
         .env("READ_TURN_PROBE", "1");
     let closing = notifying(close, vec![fixture.world.path("turn-notices")]);
-    let mut state = String::new();
-    BufReader::new(&mut notices.0)
-        .read_line(&mut state)
-        .unwrap();
+    let state = next_notice(&notices.0, "the second operation to try its turn");
     let present_while_read = worktree.exists();
     shim.release();
     let read = reading.join().unwrap();
@@ -885,7 +901,7 @@ fn pooled_ordering(reader_first: bool) {
         let mut close = shim.command(&fixture, &worktree);
         close
             .env("HOLD_READER", "1")
-            .env("HOLD_ARGS", "clean -q -f -d")
+            .env("HOLD_ARGS", "clean -q -f -f -d")
             .args(["session", "close", &token]);
         close
     };
@@ -1110,10 +1126,7 @@ fn retirement_fetch_ordering(end: FetchEnd) {
         .env("READ_LOG", fixture.world.path("status.log"))
         .env("ONEVCS_LOCK_TIMEOUT_SECONDS", "1");
     let status = notifying(status, vec![status_git.ready.clone()]);
-    let mut notice = String::new();
-    BufReader::new(&status_git.ready_pipe)
-        .read_line(&mut notice)
-        .unwrap();
+    let notice = next_notice(&status_git.ready_pipe, "the status read to be held, or end");
     let admitted = notice == "inside\n";
     if opening.is_some() {
         opening_git.release();
@@ -1356,15 +1369,12 @@ fn session_read_then_close(addressed: bool) {
         },
     );
     let reading = notifying(read, vec![shim.ready.clone()]);
-    let mut entered = String::new();
-    BufReader::new(&shim.ready_pipe)
-        .read_line(&mut entered)
-        .unwrap();
+    let entered = next_notice(&shim.ready_pipe, "the held read to pause, or end");
     if entered != "inside\n" {
         let output = reading.join().unwrap();
         panic!("the real read must reach its between-step pause: {output:?}");
     }
-    let mut notices = Entries::watching(&fixture.world.path(""));
+    let notices = Entries::watching(&fixture.world.path(""));
     let mut close = shim.command(&fixture, &clone);
     close
         .args(["session", "close", &token])
@@ -1373,10 +1383,7 @@ fn session_read_then_close(addressed: bool) {
         .env("READ_TURN_NOTICE", fixture.world.path("turn-notices"))
         .env("READ_TURN_PROBE", "1");
     let closing = notifying(close, vec![fixture.world.path("turn-notices")]);
-    let mut state = String::new();
-    BufReader::new(&mut notices.0)
-        .read_line(&mut state)
-        .unwrap();
+    let state = next_notice(&notices.0, "the second operation to try its turn");
     shim.release();
     let read = reading.join().unwrap();
     let closed = closing.join().unwrap();
@@ -1408,10 +1415,7 @@ fn two_identity_readers_share_their_turn_and_close_waits_for_both() {
         .env("HOLD_READER", "1")
         .env("ONEVCS_LOCK_TIMEOUT_SECONDS", "0.1");
     let reading_second = notifying(read, vec![second.ready.clone()]);
-    let mut admitted = String::new();
-    BufReader::new(&second.ready_pipe)
-        .read_line(&mut admitted)
-        .unwrap();
+    let admitted = next_notice(&second.ready_pipe, "the second read to enter, or end");
     if admitted != "inside\n" {
         first.release();
         success(reading_first.join().unwrap());
@@ -1530,17 +1534,14 @@ fn listing_during_sweep(mode: Listing) {
         .env("READ_PAUSE_FILE", &record)
         .env("READ_PAUSE_BEFORE", "1");
     let reading = notifying(read, vec![shim.ready.clone()]);
-    let mut ready = String::new();
-    BufReader::new(&shim.ready_pipe)
-        .read_line(&mut ready)
-        .unwrap();
+    let ready = next_notice(&shim.ready_pipe, "the held read to pause, or end");
     if ready != "inside\n" {
         panic!(
             "the listing must reach its enumerated record: {:?}",
             reading.join().unwrap()
         );
     }
-    let mut removed = Entries::watching(&fixture.world.path(""));
+    let removed = Entries::watching(&fixture.world.path(""));
     let mut sweep = shim.command(&fixture, &worktree);
     sweep
         .args(["sweep", "--min-age-hours", "0"])
@@ -1548,10 +1549,7 @@ fn listing_during_sweep(mode: Listing) {
         .env("READ_REMOVED_FILE", &record)
         .env("READ_REMOVED_NOTICE", fixture.world.path("turn-notices"));
     let sweeping = notifying(sweep, vec![fixture.world.path("turn-notices")]);
-    let mut notice = String::new();
-    BufReader::new(&mut removed.0)
-        .read_line(&mut notice)
-        .unwrap();
+    let notice = next_notice(&removed.0, "the sweep to remove the record, or end");
     let gone = !record.exists();
     shim.release();
     let read = reading.join().unwrap();
@@ -1829,10 +1827,7 @@ impl YieldedRead {
             .env("LD_PRELOAD", observer())
             .env("READ_PAUSE_FILE", clone.join(".git/onevcs-fetch.lock"));
         let read = notifying(command, vec![held.ready.clone()]);
-        let mut ready = String::new();
-        BufReader::new(&held.ready_pipe)
-            .read_line(&mut ready)
-            .unwrap();
+        let ready = next_notice(&held.ready_pipe, "the change read to pause, or end");
         assert_eq!(
             ready, "inside\n",
             "the real change read yields its identity turn"
@@ -2121,7 +2116,7 @@ fn title_policy_then_close(reject: bool) {
     ]);
     let describing = notifying(describe, vec![held.ready.clone()]);
     held.entered();
-    let mut notices = Entries::watching(&fixture.world.path(""));
+    let notices = Entries::watching(&fixture.world.path(""));
     let mut close = held.command(&fixture, &root.join("clone"));
     close
         .args(["session", "close", &token])
@@ -2130,10 +2125,7 @@ fn title_policy_then_close(reject: bool) {
         .env("READ_TURN_PROBE", "1")
         .env("READ_TURN_NOTICE", fixture.world.path("turn-notices"));
     let closing = notifying(close, vec![fixture.world.path("turn-notices")]);
-    let mut state = String::new();
-    BufReader::new(&mut notices.0)
-        .read_line(&mut state)
-        .unwrap();
+    let state = next_notice(&notices.0, "the second operation to try its turn");
     held.release();
     let description = describing.join().unwrap();
     let closed = closing.join().unwrap();
@@ -2256,7 +2248,7 @@ fn pool_query_ordering(capacity: bool, read_first: bool) {
     };
     let first = notifying(first, vec![held.ready.clone()]);
     held.entered();
-    let mut notices = Entries::watching(&fixture.world.path(""));
+    let notices = Entries::watching(&fixture.world.path(""));
     let mut next = next;
     next.env("LD_PRELOAD", observer())
         .env("READ_TURN_PROBE", "1")
@@ -2270,10 +2262,7 @@ fn pool_query_ordering(capacity: bool, read_first: bool) {
         )
         .env("READ_TURN_NOTICE", fixture.world.path("turn-notices"));
     let next = notifying(next, vec![fixture.world.path("turn-notices")]);
-    let mut state = String::new();
-    BufReader::new(&mut notices.0)
-        .read_line(&mut state)
-        .unwrap();
+    let state = next_notice(&notices.0, "the second operation to try its turn");
     held.release();
     let (closed, query) = if read_first {
         let query = first.join().unwrap();

@@ -1101,4 +1101,109 @@ fn sealed_record_reader_rejects_inconsistent_metadata_and_paths_before_touching_
 }
 // llmlint: ignore-end[tests_mirror_real_usage]
 
+#[test]
+fn sealed_commit_refuses_gitlinks_nobody_declared_with_a_url_and_leaves_the_tree_as_it_was() {
+    use crate::gitlinks::{declare, half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    let (token, worktree) = open(&fixture, &root, &[]);
+    half_staged_work(&fixture.world, &worktree);
+    nested_repository(&fixture.world, &worktree, "vendor/undeclared");
+    let files = [&WORK_FILES[..], &["vendor/undeclared/lib.txt"]].concat();
+    let before = standing(&fixture.world, &worktree, &files);
+    fixture
+        .world
+        .onevcs()
+        .args(["session", "prepare-release", &token])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/undeclared\""))
+        .stderr(predicate::str::contains("Remove each one, or declare it"));
+    assert_eq!(standing(&fixture.world, &worktree, &files), before);
+
+    // Declared, but with no URL for one and an empty one for the other: both named.
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repository removed");
+    nested_repository(&fixture.world, &worktree, "vendor/nourl");
+    nested_repository(&fixture.world, &worktree, "vendor/emptyurl");
+    declare(
+        &worktree,
+        "[submodule \"nourl\"]\n\tpath = vendor/nourl\n\
+         [submodule \"emptyurl\"]\n\tpath = vendor/emptyurl\n\turl =\n",
+    );
+    let files = [&WORK_FILES[..], &[".gitmodules"]].concat();
+    let before = standing(&fixture.world, &worktree, &files);
+    fixture
+        .world
+        .onevcs()
+        .args(["session", "prepare-release", &token])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/nourl\""))
+        .stderr(predicate::str::contains("\"vendor/emptyurl\""));
+    assert_eq!(standing(&fixture.world, &worktree, &files), before);
+    no_branch(&fixture, &fixture.checkout);
+
+    // With the nested repositories gone the same work is committed as it always was.
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repositories removed");
+    std::fs::remove_file(worktree.join(".gitmodules")).expect("the declarations removed");
+    prepare(&fixture, &token);
+    assert_eq!(
+        fixture.world.git(&worktree, &["status", "--porcelain"]),
+        "",
+        "the work is committed"
+    );
+    json(&fixture, &["session", "close", &token]);
+}
+
+#[test]
+fn sealed_commit_refuses_a_committed_submodule_whose_declaration_was_taken_away() {
+    use crate::gitlinks::{
+        committed_submodule, declare, half_staged_work, standing, undeclare, DECLARED,
+        UNDECLARINGS, WORK_FILES,
+    };
+
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    let (token, worktree) = open(&fixture, &root, &[]);
+    committed_submodule(&fixture.world, &worktree);
+    let head = fixture.world.git(&worktree, &["rev-parse", "HEAD"]);
+    half_staged_work(&fixture.world, &worktree);
+    let files = [&WORK_FILES[..], &[".gitmodules", "vendor/lib/lib.txt"]].concat();
+
+    for (how, undeclaring) in UNDECLARINGS {
+        undeclare(&worktree, undeclaring);
+        let before = standing(&fixture.world, &worktree, &files);
+        fixture
+            .world
+            .onevcs()
+            .args(["session", "prepare-release", &token])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("\"vendor/lib\""))
+            .stderr(predicate::str::contains("nothing was committed"));
+        assert_eq!(
+            standing(&fixture.world, &worktree, &files),
+            before,
+            "{how}: the tree is as it was"
+        );
+        assert_eq!(
+            fixture.world.git(&worktree, &["rev-parse", "HEAD"]),
+            head,
+            "{how}"
+        );
+        declare(&worktree, DECLARED);
+    }
+    no_branch(&fixture, &fixture.checkout);
+
+    // Declared again, the same work is committed as it always was.
+    prepare(&fixture, &token);
+    assert_eq!(
+        fixture.world.git(&worktree, &["status", "--porcelain"]),
+        "",
+        "the work is committed"
+    );
+    json(&fixture, &["session", "close", &token]);
+}
+
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

@@ -4010,6 +4010,177 @@ pub fn add_all(cwd: &Path) -> Result<()> {
     checked(&["add", "-A"], Some(cwd)).map(|_| ())
 }
 
+/// The index file exactly as it stood, kept beside it so a staging that has to be
+/// refused can put it back byte for byte — the staged and the unstaged halves of the
+/// work, stat data and intent-to-add entries included, which no tree written from it
+/// would carry.
+pub(crate) struct IndexBackup {
+    /// Where git keeps this worktree's index.
+    index: PathBuf,
+    /// The copy, or `None` where there was no index to copy.
+    kept: Option<PathBuf>,
+}
+
+impl IndexBackup {
+    /// Copy the worktree's index aside.
+    pub(crate) fn take(cwd: &Path) -> Result<Self> {
+        let index = git_owned_path(cwd, "index")?;
+        if !index.exists() {
+            return Ok(Self { index, kept: None });
+        }
+        let mut name = index.file_name().unwrap_or_default().to_owned();
+        name.push(".onevcs-before-staging");
+        let kept = index.with_file_name(name);
+        std::fs::copy(&index, &kept).map_err(error::at("keep the index before staging", &kept))?;
+        Ok(Self {
+            index,
+            kept: Some(kept),
+        })
+    }
+
+    /// Put the index back as it was taken.
+    pub(crate) fn restore(self) -> Result<()> {
+        match &self.kept {
+            Some(kept) => std::fs::rename(kept, &self.index).map_err(error::at(
+                "put the index back as it was before staging",
+                kept,
+            )),
+            None => match std::fs::remove_file(&self.index) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(error::at(
+                    "put the index back as it was before staging",
+                    &self.index,
+                )(e)),
+                _ => Ok(()),
+            },
+        }
+    }
+
+    /// Keep the index as staging left it, and drop the copy.
+    pub(crate) fn discard(self) {
+        if let Some(kept) = &self.kept {
+            let _ = std::fs::remove_file(kept);
+        }
+    }
+}
+
+/// Every gitlink the staged index holds that `.gitmodules` — as the index holds it,
+/// which is what a commit would record — does not declare with a non-empty URL.
+///
+/// A gitlink with no URL is a commit of another repository nobody can fetch: a clone
+/// of the branch has no way to fill it, and a host's checkout of it fails before any
+/// check runs. Every gitlink is asked about, including one `HEAD` already carries
+/// unchanged: the commit records the whole tree, so removing `.gitmodules` or its URL
+/// beside an unchanged gitlink makes an undeclared gitlink exactly as adding one does.
+pub(crate) fn undeclared_gitlinks(cwd: &Path) -> Result<Vec<String>> {
+    let staged = checked(&["ls-files", "--stage", "-z"], Some(cwd))?;
+    if !staged_listing_whole(cwd, &staged)? {
+        return Err(Error::Invalid {
+            reason: format!(
+                "the staged index of {} could not be read whole as text — a path in it is \
+                 not UTF-8, or git's answer was cut short — so whether it holds a gitlink \
+                 `.gitmodules` does not declare cannot be told, and nothing was committed. \
+                 Rename any path that is not UTF-8, then ask again",
+                cwd.display()
+            ),
+        });
+    }
+    let gitlinks = staged_gitlinks(&staged.stdout);
+    if gitlinks.is_empty() {
+        return Ok(gitlinks);
+    }
+    let declared = declared_submodules(cwd)?;
+    Ok(gitlinks
+        .into_iter()
+        .filter(|path| !declared.contains(path))
+        .collect())
+}
+
+/// Whether a `ls-files --stage -z` answer is the whole listing.
+///
+/// A listing that is not text reads as empty, which would read as an index holding no
+/// gitlink at all — so an empty one is held to the quoted listing, which
+/// `core.quotePath` keeps ASCII whatever the paths' bytes, and a pipe that failed is
+/// never whole.
+fn staged_listing_whole(cwd: &Path, listed: &Output) -> Result<bool> {
+    if !arrived_whole(listed) {
+        return Ok(false);
+    }
+    if !listed.stdout.is_empty() {
+        return Ok(true);
+    }
+    let quoted = checked(
+        &["-c", "core.quotePath=true", "ls-files", "--stage"],
+        Some(cwd),
+    )?;
+    Ok(arrived_whole(&quoted) && quoted.stdout.is_empty())
+}
+
+/// Whether git's answer was read to its end, rather than up to a pipe that failed.
+///
+/// No journey arranges the other answer, and the cost is why: a pipe read failing under
+/// a git that exited cleanly is an I/O fault real git over a real pipe cannot be made to
+/// produce, and faking one means substituting the collector under test. What proves the
+/// refusal instead is that it is the one `Err` every unreadable listing takes, whose
+/// restoration of the index the undecodable-listing journey in `tests/e2e/preserve.rs`
+/// drives through the binary.
+fn arrived_whole(output: &Output) -> bool {
+    output.read_failures.is_empty()
+}
+
+/// The paths a `ls-files --stage -z` answer holds as gitlinks (mode `160000`), each
+/// once whatever stages it is listed at.
+fn staged_gitlinks(listed: &str) -> Vec<String> {
+    let mut gitlinks: Vec<String> = listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\t'))
+        .filter(|(meta, _)| meta.split(' ').next() == Some("160000"))
+        .map(|(_, path)| path.to_owned())
+        .collect();
+    gitlinks.dedup();
+    gitlinks
+}
+
+/// The submodule paths the index's `.gitmodules` declares with a non-empty URL.
+fn declared_submodules(cwd: &Path) -> Result<BTreeSet<String>> {
+    if !run(&["rev-parse", "-q", "--verify", ":.gitmodules"], Some(cwd))?.ok() {
+        return Ok(BTreeSet::new());
+    }
+    let listed = checked(
+        &["config", "-z", "--blob", ":.gitmodules", "--list"],
+        Some(cwd),
+    )?;
+    // A declaration read in part could keep a URL a later entry emptied, so only a whole
+    // one declares anything.
+    if !arrived_whole(&listed) {
+        return Err(Error::Invalid {
+            reason: format!(
+                "the staged .gitmodules of {} could not be read whole: {}. Nothing was \
+                 committed; ask again",
+                cwd.display(),
+                listed.read_failures.join("; ")
+            ),
+        });
+    }
+    let mut paths: HashMap<String, String> = HashMap::new();
+    let mut urls: HashMap<String, String> = HashMap::new();
+    for entry in listed.stdout.split('\0').filter(|entry| !entry.is_empty()) {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let Some(rest) = key.strip_prefix("submodule.") else {
+            continue;
+        };
+        if let Some(name) = rest.strip_suffix(".path") {
+            paths.insert(name.to_owned(), value.to_owned());
+        } else if let Some(name) = rest.strip_suffix(".url") {
+            urls.insert(name.to_owned(), value.to_owned());
+        }
+    }
+    Ok(paths
+        .into_iter()
+        .filter(|(name, _)| urls.get(name).is_some_and(|url| !url.trim().is_empty()))
+        .map(|(_, path)| path)
+        .collect())
+}
+
 /// Commit the staged tree, returning the new HEAD.
 pub fn commit(cwd: &Path, message: &str) -> Result<String> {
     checked(&["commit", "-m", message], Some(cwd))?;
@@ -5276,13 +5447,17 @@ pub fn reset_hard(worktree: &Path, reference: &str) -> Result<()> {
     checked(&["reset", "-q", "--hard", reference], Some(worktree)).map(|_| ())
 }
 
-/// Remove every untracked file and directory the ignore rules do not cover.
+/// Remove every untracked file and directory the ignore rules do not cover, nested
+/// repositories included.
 ///
-/// Deliberately without `-x`: what `.gitignore` names is the repository's own
-/// declaration of its build output, and keeping that across sessions is the whole
-/// point of a warm slot.
+/// Forced twice, because a single `-f` keeps an untracked directory holding a
+/// repository of its own — and a slot that kept one would hand one session's nested
+/// clones to the next. A removal git could not make is git's failure, so a tree that
+/// still holds one is never reported clean. Deliberately without `-x`: what
+/// `.gitignore` names is the repository's own declaration of its build output, and
+/// keeping that across sessions is the whole point of a warm slot.
 pub fn clean_untracked(worktree: &Path) -> Result<()> {
-    checked(&["clean", "-q", "-f", "-d"], Some(worktree)).map(|_| ())
+    checked(&["clean", "-q", "-f", "-f", "-d"], Some(worktree)).map(|_| ())
 }
 
 /// Remove a worktree, forcing past an unclean tree.

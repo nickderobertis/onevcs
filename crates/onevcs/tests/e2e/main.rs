@@ -137,6 +137,9 @@ mod concurrent_sessions;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod cost;
+// Every platform, for `sealed`'s sake: the nested repositories the preservation, sealed
+// commit and slot return journeys build, in real worktrees with real git.
+mod gitlinks;
 // Unix only, like `cost`, whose counting `git` it installs: the shim is a POSIX shell
 // script.
 #[cfg(unix)]

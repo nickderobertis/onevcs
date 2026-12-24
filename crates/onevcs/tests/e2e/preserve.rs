@@ -28,6 +28,11 @@ use crate::lifecycle::{local_direct, Fixture};
 use crate::support::{documented_default_prefix, documented_report_version, documented_trailer};
 use crate::world::World;
 
+/// The mode and object a branch's tree records at `path`, as `ls-tree` prints them.
+fn entry_at(world: &World, repo: &Path, branch: &str, path: &str) -> String {
+    world.git(repo, &["ls-tree", branch, "--", path])
+}
+
 /// Where a branch stands on a bare origin, or nothing where the origin has no such
 /// branch.
 ///
@@ -1065,5 +1070,445 @@ fn a_commit_made_after_the_screen_never_reaches_the_origin_and_the_receipt_names
             .any(|call| call.starts_with("pr ")),
         "no change request was opened or read: {:?}",
         world.host_calls()
+    );
+}
+
+/// `session close`, which preserves what the worktree still holds onto the session's
+/// branch before it hands the branch back.
+fn close_session(world: &World, token: &str) -> assert_cmd::Command {
+    let mut command = world.onevcs();
+    command.args(["session", "close", token]);
+    command
+}
+
+#[test]
+fn preserving_an_undeclared_nested_repository_is_refused_by_name_and_the_tree_is_left_as_it_was() {
+    use crate::gitlinks::{half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/cloned-into-the-tree";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    let files = [&WORK_FILES[..], &["vendor/lib/lib.txt"]].concat();
+    let before = standing(world, &worktree, &files);
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/lib\""))
+        .stderr(predicate::str::contains("`.gitmodules` does not declare"))
+        .stderr(predicate::str::contains("Remove each one, or declare it"))
+        .stderr(predicate::str::contains("nothing was committed"));
+
+    // No commit, and the index is entry for entry what it was before staging: the
+    // staged half still staged, the unstaged half still unstaged, nothing more.
+    assert_eq!(standing(world, &worktree, &files), before);
+    assert!(
+        world.events_of(&token, "commit-preserved").is_empty(),
+        "nothing was preserved"
+    );
+
+    // A nested repository with no commit yet is one git refuses to stage at all, and
+    // that refusal leaves the index as it was too.
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repository removed");
+    std::fs::create_dir_all(worktree.join("vendor/empty")).expect("a directory");
+    world.git(&worktree.join("vendor/empty"), &["init", "-q"]);
+    let before = standing(world, &worktree, &WORK_FILES);
+    close_session(world, &token).assert().failure();
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+
+    // Removing the nested repository is the way through, and the rest of the work is
+    // then preserved as it always was.
+    std::fs::remove_dir_all(worktree.join("vendor")).expect("the nested repository removed");
+    close_session(world, &token).assert().success();
+    let preserved = world.git(&fixture.checkout, &["show", &format!("{branch}:README.md")]);
+    assert_eq!(preserved, "staged edit\nthen more");
+}
+
+#[test]
+fn a_staged_gitlink_declared_with_no_url_or_an_empty_one_is_refused_by_name() {
+    use crate::gitlinks::{declare, half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/half-declared"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/nourl");
+    nested_repository(world, &worktree, "vendor/emptyurl");
+    nested_repository(world, &worktree, "vendor/declared");
+    nested_repository(world, &worktree, "vendor/blankurl");
+    nested_repository(world, &worktree, "vendor/emptiedurl");
+    nested_repository(world, &worktree, "vendor/redeclared");
+    // As git reads a repeated key, the last value is the one that counts: a URL a later
+    // line empties declares nothing, and one a later line supplies declares the path.
+    declare(
+        &worktree,
+        "[submodule \"nourl\"]\n\tpath = vendor/nourl\n\
+         [submodule \"emptyurl\"]\n\tpath = vendor/emptyurl\n\turl =\n\
+         [submodule \"declared\"]\n\tpath = vendor/declared\n\
+         \turl = https://example.invalid/declared.git\n\
+         [submodule \"blankurl\"]\n\tpath = vendor/blankurl\n\turl = \"   \"\n\
+         [submodule \"emptiedurl\"]\n\tpath = vendor/emptiedurl\n\
+         \turl = https://example.invalid/emptied.git\n\
+         [submodule \"emptiedurl\"]\n\turl =\n\
+         [submodule \"redeclared\"]\n\tpath = vendor/elsewhere\n\turl =\n\
+         [submodule \"redeclared\"]\n\tpath = vendor/redeclared\n\
+         \turl = https://example.invalid/redeclared.git\n",
+    );
+    let files = [&WORK_FILES[..], &[".gitmodules"]].concat();
+    let before = standing(world, &worktree, &files);
+
+    let refused = close_session(world, &token).assert().failure();
+    let said = String::from_utf8_lossy(&refused.get_output().stderr).into_owned();
+    assert!(said.contains("\"vendor/nourl\""), "{said}");
+    assert!(said.contains("\"vendor/emptyurl\""), "{said}");
+    assert!(
+        said.contains("\"vendor/blankurl\""),
+        "a URL of only whitespace declares nothing: {said}"
+    );
+    assert!(
+        said.contains("\"vendor/emptiedurl\""),
+        "a URL a later line empties declares nothing: {said}"
+    );
+    assert!(
+        !said.contains("\"vendor/declared\""),
+        "a submodule declared with its URL is not named: {said}"
+    );
+    assert!(
+        !said.contains("\"vendor/redeclared\""),
+        "the path and URL the last lines give are the declaration: {said}"
+    );
+    assert_eq!(standing(world, &worktree, &files), before);
+}
+
+#[test]
+fn work_holding_a_submodule_declared_with_its_url_is_preserved_with_its_gitlink() {
+    use crate::gitlinks::{declare, nested_repository};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/declared-submodule";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    let commit = nested_repository(world, &worktree, "vendor/lib");
+    declare(
+        &worktree,
+        "[submodule \"lib\"]\n\tpath = vendor/lib\n\turl = https://example.invalid/lib.git\n",
+    );
+
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.events_of(&token, "commit-preserved").len(),
+        1,
+        "the work was preserved"
+    );
+    assert!(
+        entry_at(world, &fixture.checkout, branch, "vendor/lib")
+            .starts_with(&format!("160000 commit {commit}")),
+        "the branch carries the declared submodule's gitlink"
+    );
+    assert!(world
+        .git(
+            &fixture.checkout,
+            &["show", &format!("{branch}:.gitmodules")]
+        )
+        .contains("url = https://example.invalid/lib.git"));
+}
+
+#[test]
+fn a_refused_staging_over_a_worktree_with_no_index_leaves_it_with_none() {
+    use crate::gitlinks::{index_file, nested_repository};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/no-index"]);
+    nested_repository(world, &worktree, "vendor/lib");
+    let index = index_file(world, &worktree);
+    std::fs::remove_file(&index).expect("the index removed, as a crash mid-write leaves it");
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/lib\""));
+    assert!(
+        !index.exists(),
+        "the index staging wrote is removed, as there was none before"
+    );
+}
+
+#[test]
+fn taking_a_committed_submodules_declaration_away_is_refused_though_its_gitlink_is_unchanged() {
+    use crate::gitlinks::{
+        committed_submodule, declare, half_staged_work, standing, undeclare, DECLARED,
+        UNDECLARINGS, WORK_FILES,
+    };
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/undeclared-submodule";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    let commit = committed_submodule(world, &worktree);
+    let head = world.git(&worktree, &["rev-parse", "HEAD"]);
+    half_staged_work(world, &worktree);
+    let files = [&WORK_FILES[..], &[".gitmodules", "vendor/lib/lib.txt"]].concat();
+
+    for (how, undeclaring) in UNDECLARINGS {
+        undeclare(&worktree, undeclaring);
+        let before = standing(world, &worktree, &files);
+        close_session(world, &token)
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("\"vendor/lib\""))
+            .stderr(predicate::str::contains("nothing was committed"));
+        assert_eq!(
+            standing(world, &worktree, &files),
+            before,
+            "{how}: the tree is as it was"
+        );
+        assert_eq!(world.git(&worktree, &["rev-parse", "HEAD"]), head, "{how}");
+        declare(&worktree, DECLARED);
+    }
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+
+    // Declared again, the same work is preserved with the submodule's gitlink.
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.git(&fixture.checkout, &["show", &format!("{branch}:README.md")]),
+        "staged edit\nthen more"
+    );
+    assert!(entry_at(world, &fixture.checkout, branch, "vendor/lib")
+        .starts_with(&format!("160000 commit {commit}")));
+}
+
+#[test]
+fn an_undeclared_gitlink_already_committed_is_refused_even_where_the_work_leaves_it_alone() {
+    use crate::gitlinks::{nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/committed-gitlink"]);
+    // The worker committed the nested repository itself, with git, before anything
+    // here was asked: the branch already carries an undeclared gitlink.
+    nested_repository(world, &worktree, "vendor/lib");
+    world.git(&worktree, &["add", "vendor/lib"]);
+    world.git(
+        &worktree,
+        &["commit", "-q", "-m", "feat: vendor it by hand"],
+    );
+    let head = world.git(&worktree, &["rev-parse", "HEAD"]);
+
+    std::fs::write(worktree.join("README.md"), "beside it\n").expect("unrelated work");
+    let before = standing(world, &worktree, &WORK_FILES);
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("\"vendor/lib\""));
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+    assert_eq!(world.git(&worktree, &["rev-parse", "HEAD"]), head);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn a_gitmodules_file_git_cannot_read_refuses_the_staging_and_restores_the_index() {
+    use crate::gitlinks::{declare, half_staged_work, nested_repository, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/garbled-gitmodules"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    declare(&worktree, "[submodule \"lib\"\n\tpath = vendor/lib\n");
+    let files = [&WORK_FILES[..], &[".gitmodules"]].concat();
+    let before = standing(world, &worktree, &files);
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("gitmodules"));
+    assert_eq!(standing(world, &worktree, &files), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn a_staged_listing_git_cannot_hand_back_as_text_is_refused_rather_than_read_as_no_gitlinks() {
+    use crate::gitlinks::{half_staged_work, nested_repository, standing, WORK_FILES};
+    use std::os::unix::ffi::OsStrExt;
+
+    if cfg!(target_vendor = "apple") {
+        // Apple's filesystems refuse a name that is not UTF-8, which is this
+        // journey's whole premise.
+        return;
+    }
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/undecodable-path"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    std::fs::write(
+        worktree.join(std::ffi::OsStr::from_bytes(b"latin-\xe9.txt")),
+        "a name that is not UTF-8\n",
+    )
+    .expect("a file whose name is not UTF-8");
+    let before = standing(world, &worktree, &WORK_FILES);
+
+    // Read as no gitlinks at all, the listing would have let the undeclared nested
+    // repository beside that file be committed.
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("could not be read whole as text"))
+        .stderr(predicate::str::contains("nothing was committed"));
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn an_index_that_cannot_be_copied_aside_refuses_before_anything_is_staged() {
+    use crate::gitlinks::{half_staged_work, index_backup, standing, WORK_FILES};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/no-room-for-the-copy"]);
+    half_staged_work(world, &worktree);
+    // A directory where the copy goes, which no copy can be written over.
+    let backup = index_backup(world, &worktree);
+    std::fs::create_dir_all(backup.join("occupied")).expect("a directory in the copy's place");
+    let before = standing(world, &worktree, &WORK_FILES);
+
+    close_session(world, &token)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("keep the index before staging"));
+    // Nothing was staged: the index is byte for byte what it was, unstaged work and all.
+    assert_eq!(standing(world, &worktree, &WORK_FILES), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+
+    std::fs::remove_dir_all(&backup).expect("the directory removed");
+    close_session(world, &token).assert().success();
+}
+
+#[test]
+fn an_index_that_cannot_be_put_back_is_reported_and_its_copy_is_kept() {
+    use crate::gitlinks::{half_staged_work, index_backup, index_file, nested_repository, AtGit};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/index-in-the-way"]);
+    half_staged_work(world, &worktree);
+    nested_repository(world, &worktree, "vendor/lib");
+    let before = std::fs::read(index_file(world, &worktree)).expect("the index's bytes");
+    // As the staged listing is asked for, the index's path becomes a directory: the
+    // listing fails, and the copy cannot be renamed over it.
+    let moment = AtGit::new(
+        world,
+        "ls-files --stage -z",
+        "rm -f \"$INDEX\" && mkdir -p \"$INDEX/occupied\"\n",
+    );
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+
+    let backup = index_backup(world, &worktree);
+    close
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "put the index back as it was before staging",
+        ))
+        .stderr(predicate::str::contains(
+            backup.file_name().unwrap().to_string_lossy().into_owned(),
+        ));
+    assert!(moment.reached(), "the index was taken away mid-staging");
+    assert_eq!(
+        std::fs::read(&backup).expect("the copy is kept where the refusal names it"),
+        before,
+        "the copy is the index as it was before staging"
+    );
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn a_failed_staging_over_no_index_leaves_none_and_an_index_it_cannot_remove_is_reported() {
+    use crate::gitlinks::{index_file, AtGit};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let (token, worktree) = fixture.open(&["--branch", "feature/no-index-and-no-staging"]);
+    std::fs::write(worktree.join("work.txt"), "work\n").expect("some work");
+    let index = index_file(world, &worktree);
+    std::fs::remove_file(&index).expect("the index removed, as a crash mid-write leaves it");
+
+    // Staging is refused by a lock somebody else holds, and writes no index: there is
+    // still none afterwards, and the refusal is git's own.
+    let moment = AtGit::new(world, "add -A", ": >\"$INDEX.lock\"\n");
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+    close
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("index.lock"));
+    assert!(moment.reached());
+    assert!(!index.exists(), "no index was there, and none is now");
+    let mut lock = index.clone().into_os_string();
+    lock.push(".lock");
+    std::fs::remove_file(lock).expect("the lock released");
+
+    // Staging leaves something at the index's path that cannot be removed: the
+    // refusal says the index could not be put back, naming where.
+    let moment = AtGit::new(world, "add -A", "mkdir -p \"$INDEX/occupied\"\n");
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+    close.assert().failure().stderr(predicate::str::contains(
+        "put the index back as it was before staging",
+    ));
+    assert!(moment.reached());
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+}
+
+#[test]
+fn work_that_empties_the_index_is_preserved_and_an_unreadable_quoted_listing_restores_it() {
+    use crate::gitlinks::{standing, AtGit};
+
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let branch = "feature/everything-removed";
+    let (token, worktree) = fixture.open(&["--branch", branch]);
+    // The work removes every tracked file, so the staged index lists nothing at all —
+    // the one answer an unreadable listing is held to git's quoted listing over.
+    world.git(&worktree, &["rm", "-rq", "--cached", "."]);
+    let tracked: Vec<String> = world
+        .git(&fixture.checkout, &["ls-files"])
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    for file in &tracked {
+        std::fs::remove_file(worktree.join(file)).expect("a tracked file removed");
+    }
+    let files: Vec<&str> = tracked.iter().map(String::as_str).collect();
+    let before = standing(world, &worktree, &files);
+
+    // As the quoted listing is asked for, the index is overwritten with bytes git cannot
+    // read, so git itself refuses the listing; the copy is then put back over them.
+    let moment = AtGit::new(
+        world,
+        "ls-files --stage",
+        "printf 'not an index' >\"$INDEX\"\n",
+    );
+    let mut close = close_session(world, &token);
+    moment.around(&mut close);
+    close
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("index file"));
+    assert!(moment.reached(), "the quoted listing was asked for");
+    assert_eq!(standing(world, &worktree, &files), before);
+    assert!(world.events_of(&token, "commit-preserved").is_empty());
+
+    // Answered, an index that is truly empty holds no gitlink, and the removal is
+    // preserved as the work it is.
+    close_session(world, &token).assert().success();
+    assert_eq!(
+        world.git(&fixture.checkout, &["ls-tree", "-r", "--name-only", branch]),
+        ""
     );
 }
