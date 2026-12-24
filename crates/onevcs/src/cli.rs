@@ -69,6 +69,7 @@ pub enum Command {
     /// registered base or the origin's default branch); when the origin's head of the
     /// branch is not the expected head, which is the lease failing; when the rewritten
     /// commit does not exist in the repository, or equals the expected head; when the
+    /// origin does not have the registered base, or names no default branch; when the
     /// `pre-push` hook refuses; and when the public boundary check refuses what would
     /// reach a public origin.
     ///

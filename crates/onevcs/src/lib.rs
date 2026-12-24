@@ -442,8 +442,9 @@ pub fn preserve(request: &PreserveRequest) -> Result<Preserved> {
 /// public boundary like every other write to a remote.
 ///
 /// Refused, with nothing pushed: a base branch — the identity's registered base or the
-/// origin's default branch — and a rewritten commit the repository does not have or that
-/// is the expected head already, as [`Error::Invalid`]; an origin that has the branch
+/// origin's default branch — an origin without the registered base, and a rewritten commit
+/// the repository does not have or that is the expected head already, as
+/// [`Error::Invalid`]; an origin that has the branch
 /// anywhere but at the expected head, as [`Error::SyncConflict`]; and a push the hook or
 /// the origin turned down, as [`Error::PushRejected`].
 ///

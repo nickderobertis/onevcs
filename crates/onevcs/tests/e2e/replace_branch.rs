@@ -37,10 +37,23 @@ fn rev(world: &World, repo: &Path, name: &str) -> String {
 }
 
 fn replace(world: &World, repo: &str, branch: &str, expect: &str, with: &str) -> Output {
+    replace_scoped(world, repo, branch, expect, with, &[])
+}
+
+/// [`replace`], with the term-scope options `scope`.
+fn replace_scoped(
+    world: &World,
+    repo: &str,
+    branch: &str,
+    expect: &str,
+    with: &str,
+    scope: &[&str],
+) -> Output {
     world
         .onevcs()
         .args(["replace-branch", branch, "--repo", repo])
         .args(["--expect", expect, "--with", with])
+        .args(scope)
         .output()
         .expect("the binary runs")
 }
@@ -405,6 +418,40 @@ fn an_origin_whose_head_names_no_branch_it_has_refuses_the_verb() {
 }
 
 #[test]
+fn an_origin_without_the_registered_base_refuses_the_verb_until_the_base_is_recorded_again() {
+    let rewritten = Rewritten::new();
+    let world = rewritten.world();
+    let (origin, checkout) = (&rewritten.fixture.origin, &rewritten.fixture.checkout);
+    // The default branch renamed on the host: `main` is gone, and this host still has it
+    // recorded as the base.
+    world.git(origin, &["branch", "-m", "main", "trunk"]);
+    world.git(origin, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+    // Another ref whose name ends as the base's does is not the base.
+    world.git(
+        origin,
+        &["update-ref", "refs/kept/refs/heads/main", "trunk"],
+    );
+    let before = rewritten.refs();
+    let output = rewritten.replace();
+    rewritten.refused(&output, 2, "\"main\", is missing from its origin", &before);
+    assert!(stderr(&output).contains("Nothing was pushed"));
+    recorded_nothing(world);
+
+    // The advice in the refusal is what lets the verb through.
+    for advised in ["git fetch origin", "git remote set-head origin trunk"] {
+        assert!(stderr(&output).contains(advised), "{}", stderr(&output));
+        let args = advised.split(' ').skip(1).collect::<Vec<_>>();
+        world.git(checkout, &args);
+    }
+    let output = rewritten.replace();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        rewritten.refs(),
+        before.replace(&rewritten.old, &rewritten.new)
+    );
+}
+
+#[test]
 fn an_origin_that_will_not_say_where_the_branch_is_leaves_the_lease_to_the_push() {
     let rewritten = Rewritten::new();
     let world = rewritten.world();
@@ -596,8 +643,9 @@ fn an_open_change_request_and_every_other_branch_are_left_to_the_host() {
 }
 
 #[test]
-fn a_replacement_carrying_a_private_term_never_reaches_a_public_origin() {
+fn a_replacement_is_held_to_the_private_terms_of_the_scope_it_names() {
     let host = Boundary::with_private(&[]);
+    host.private("otherhold/meadowlark", &[]);
     let world = &host.world;
     world.git(&host.public, &["checkout", "-q", "-b", BRANCH]);
     world.commit_file(&host.public, "a.md", "generic\n", "docs: add an example");
@@ -610,8 +658,49 @@ fn a_replacement_carrying_a_private_term_never_reaches_a_public_origin() {
     );
     let before = host.origin_refs();
     let new = rev(world, &host.public, "HEAD");
-    let output = replace(world, "openwidget", BRANCH, &old, &new);
-    host.refused(&output, "an added line", &before, "replace-branch");
+    let scoped = |expect: &str, with: &str, scope: &[&str]| {
+        replace_scoped(world, "openwidget", BRANCH, expect, with, scope)
+    };
+    let owner = ["--term-scope", "github.com/hiddenco/quietharbor"];
+    let other = ["--term-scope", "github.com/otherhold/meadowlark"];
+    // Every scope that takes in the repository whose term the commit carries refuses it.
+    host.refused(&scoped(&old, &new, &[]), "an added line", &before, "unset");
+    host.refused(
+        &scoped(&old, &new, &owner),
+        "an added line",
+        &before,
+        "a scope naming the owner",
+    );
+    host.refused(
+        &scoped(&old, &new, &[other, owner].concat()),
+        "an added line",
+        &before,
+        "a scope naming both",
+    );
+    let output = scoped(&old, &new, &[&owner[..], &["--term-scope-empty"]].concat());
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("cannot be used with"));
+    assert_eq!(
+        host.origin_refs(),
+        before,
+        "the two flags exclude each other"
+    );
+
+    // A scope without that repository lets it through, and so does the empty one.
+    let output = scoped(&old, &new, &other);
+    host.published(&output, &before, "a scope naming another repository");
+    assert_eq!(host.origin_refs(), before.replace(&old, &new));
+    std::fs::write(host.public.join("a.md"), "quietharbor again\n").expect("a rewrite");
+    world.git(
+        &host.public,
+        &["commit", "-q", "-a", "--amend", "--no-edit"],
+    );
+    let newer = rev(world, &host.public, "HEAD");
+    let after = host.origin_refs();
+    host.refused(&scoped(&new, &newer, &[]), "an added line", &after, "unset");
+    let output = scoped(&new, &newer, &["--term-scope-empty"]);
+    host.published(&output, &after, "an empty scope");
+    assert_eq!(host.origin_refs(), before.replace(&old, &newer));
 }
 
 #[test]
@@ -631,6 +720,7 @@ fn the_help_names_what_is_refused_and_that_the_old_commits_stay_readable() {
         "the identity's registered base or the origin's default branch",
         "not the expected head, which is the lease failing",
         "does not exist in the repository, or equals the expected head",
+        "does not have the registered base, or names no default branch",
         "`pre-push` hook refuses",
         "stay readable on the host by commit id, and in any fork or clone",
     ] {

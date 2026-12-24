@@ -9221,7 +9221,8 @@ pub fn replace_branch(providers: &Providers, request: &ReplaceBranchRequest) -> 
   as `Invalid` (exit 2); an origin that has the branch anywhere else or not at all, before
   the hook runs or by the time the push reaches it, as `SyncConflict` naming the lease (exit
   3); and a push the hook or the origin turned down, as `PushRejected` (exit 1). An origin
-  that will not say what its default branch is refuses the verb.
+  that will not say what its default branch is, or that no longer has the registered base,
+  refuses the verb as `Invalid` (exit 2).
 - **It opens, closes, edits and merges no change request.** One already open on the branch
   is left to the host, which shows it on the new head.
 - **The old commits are not erased.** They stay readable on the host by commit id and in any

@@ -3208,15 +3208,34 @@ fn advertised_head(cwd: &Path, remote: &str) -> Result<Option<String>> {
     Ok(symbolic_head(&listing.stdout))
 }
 
-/// The branch the remote's own HEAD names now, asked of the remote every time, and
-/// `None` where that HEAD names no branch the remote has.
+/// What a remote says of its base branches, in one answer.
+pub struct BasesNow {
+    /// The branch the remote's own HEAD names, and `None` where that HEAD names no
+    /// branch the remote has.
+    pub default: Option<String>,
+    /// Whether the remote has the branch it was asked about.
+    pub has_registered: bool,
+}
+
+/// The remote's default branch, and whether it has `registered`, asked of the remote
+/// every time.
 ///
 /// Where [`default_branch`] answers from the checkout's record of it and falls back to
 /// local knowledge, this refuses a remote that would not answer: it is what a verb asks
 /// before deciding a branch is *not* the default one.
-pub fn default_branch_now(cwd: &Path, remote: &str) -> Result<Option<String>> {
-    checked(&["ls-remote", "--symref", remote, "HEAD"], Some(cwd))
-        .map(|listing| symbolic_head(&listing.stdout))
+pub fn bases_now(cwd: &Path, remote: &str, registered: &str) -> Result<BasesNow> {
+    let reference = format!("refs/heads/{registered}");
+    let listing = checked(
+        &["ls-remote", "--symref", remote, "HEAD", &reference],
+        Some(cwd),
+    )?;
+    Ok(BasesNow {
+        default: symbolic_head(&listing.stdout),
+        has_registered: listing.stdout.lines().any(|line| {
+            line.split_once('\t')
+                .is_some_and(|(id, named)| named == reference && ObjectId::parse(id).is_some())
+        }),
+    })
 }
 
 /// The branch an `ls-remote --symref <remote> HEAD` listing says HEAD names.

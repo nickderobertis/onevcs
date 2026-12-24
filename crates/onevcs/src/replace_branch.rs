@@ -129,7 +129,7 @@ pub fn run(
         &resolution.key,
         &crate::boundary::screen::Outgoing {
             repo: &clone,
-            base: git::tip(&clone, &compared).map(|_| compared.as_str()),
+            base: Some(&compared),
             tip: rewritten.as_str(),
             branch: Some(branch),
             title: None,
@@ -169,7 +169,9 @@ pub fn run(
 ///
 /// Two questions, because they part when a repository's default branch is renamed: the
 /// base this host's checkout recorded, and the one the origin names now. An origin that
-/// will not say refuses the verb rather than leaving its default branch unguarded.
+/// will not say refuses the verb rather than leaving its default branch unguarded, and so
+/// does one without the registered base, which is what the boundary check and the hook
+/// compare the rewritten commit with.
 fn refuse_a_base(resolution: &Resolution, branch: &str) -> Result<String> {
     let registered = git::default_branch(&resolution.publication, ORIGIN)?;
     if branch == registered {
@@ -178,13 +180,21 @@ fn refuse_a_base(resolution: &Resolution, branch: &str) -> Result<String> {
             resolution.key
         )));
     }
-    match git::default_branch_now(&resolution.publication, ORIGIN)? {
+    let now = git::bases_now(&resolution.publication, ORIGIN, &registered)?;
+    match now.default {
         Some(default) if default == branch => Err(refused(format!(
             "{branch:?} is the default branch of the origin of {}, and a base branch is never \
              replaced",
             resolution.key
         ))),
-        Some(_) => Ok(registered),
+        Some(_) if now.has_registered => Ok(registered),
+        Some(default) => Err(refused(format!(
+            "the registered base of {}, {registered:?}, is missing from its origin, whose \
+             default branch is {default:?}. Run `git fetch origin` and then `git remote \
+             set-head origin {default}` in {}, then run this again",
+            resolution.key,
+            resolution.publication.display()
+        ))),
         None => Err(refused(format!(
             "the origin of {} names no default branch, so {branch:?} cannot be told from it. \
              Point the origin's `HEAD` at a branch it has, then run this again",
