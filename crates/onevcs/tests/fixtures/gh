@@ -118,7 +118,11 @@ fi
 # Each answers the way `gh` reports it: asked `--include`, with the
 # status line and GitHub's rate-limit headers ahead of the body; a `gh pr` call, the way
 # a GraphQL request fails.
-if [ -f "$STATE/unanswered" ] && [ "${2:-}" != "rate_limit" ] \
+#
+# Read once: a journey takes the rules away while a publication is still calling, and a
+# call that found the file and then could not open it would fail as no host does.
+unanswered="$(cat "$STATE/unanswered" 2>/dev/null || true)"
+if [ -n "$unanswered" ] && [ "${2:-}" != "rate_limit" ] \
   && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ]; then
   called="$(printf '%s ' "$@" | tr '\n' ' ')"
   include=false
@@ -133,10 +137,12 @@ if [ -f "$STATE/unanswered" ] && [ "${2:-}" != "rate_limit" ] \
     # without racing the clock to the call it means.
     case "$how" in
       rate-limited-for:*)
-        if [ ! -f "$STATE/unanswered.$line.reset" ]; then
-          printf '%s\n' "$(( $(date +%s) + ${how#rate-limited-for:} ))" >"$STATE/unanswered.$line.reset"
+        reset="$(cat "$STATE/unanswered.$line.reset" 2>/dev/null || true)"
+        if [ -z "$reset" ]; then
+          reset="$(( $(date +%s) + ${how#rate-limited-for:} ))"
+          printf '%s\n' "$reset" >"$STATE/unanswered.$line.reset"
         fi
-        how="rate-limited:$(cat "$STATE/unanswered.$line.reset")" ;;
+        how="rate-limited:$reset" ;;
     esac
     case "$how" in
       rate-limited:*)
@@ -204,7 +210,7 @@ if [ -f "$STATE/unanswered" ] && [ "${2:-}" != "rate_limit" ] \
         esac
         exit 1 ;;
     esac
-  done <"$STATE/unanswered"
+  done <<<"$unanswered"
 fi
 
 # The call ledger: every call this host answers, in order, with the change requests it
@@ -617,7 +623,7 @@ case "$command" in
       # charging it: every allowance a rule in `unanswered` holds spent is spent until
       # that rule's moment, and every other is whole.
       now="$(date +%s)"; spent=0
-      if [ -f "$STATE/unanswered" ]; then
+      if [ -n "$unanswered" ]; then
         line=0
         while IFS='|' read -r text how; do
           line=$((line + 1))
@@ -629,7 +635,7 @@ case "$command" in
             *) continue ;;
           esac
           if [ "$reset" -gt "$now" ] && [ "$reset" -gt "$spent" ]; then spent="$reset"; fi
-        done <"$STATE/unanswered"
+        done <<<"$unanswered"
       fi
       if [ "$spent" -gt 0 ]; then remaining=0; reset="$spent"; else remaining=5000; reset=$((now + 3600)); fi
       printf '{"resources":{"core":{"limit":5000,"used":%s,"remaining":%s,"reset":%s},"graphql":{"limit":5000,"used":%s,"remaining":%s,"reset":%s}}}\n' \
