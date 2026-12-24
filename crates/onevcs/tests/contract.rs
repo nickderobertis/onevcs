@@ -13236,6 +13236,70 @@ fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contrac
 }
 
 #[test]
+fn the_branch_replacement_types_carry_exactly_the_fields_the_amendment_declares() {
+    let declarations = amendment_declaring("pub struct ReplaceBranchRequest");
+    let declared = |name: &str| -> BTreeSet<String> {
+        let (_, body) = declarations
+            .split_once(&format!("pub struct {name} {{"))
+            .expect("the amendment declares it");
+        let (body, _) = body.split_once("\n}").expect("its body closes");
+        body.lines()
+            .filter_map(|line| line.trim().strip_prefix("pub "))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(field, _)| field.to_owned())
+            .collect()
+    };
+    let keys = |value: &Value| -> BTreeSet<String> {
+        value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let mut request = onevcs::ReplaceBranchRequest {
+        repo: "widgets".to_owned(),
+        branch: "feature/thing".to_owned(),
+        expected_head: "a".repeat(40),
+        rewritten: "b".repeat(40),
+        term_scope: onevcs::TermScope::Identities(Vec::new()),
+    };
+    let wire = serde_json::to_value(&request).expect("a request serializes");
+    assert_eq!(keys(&wire), declared("ReplaceBranchRequest"));
+    request.term_scope = onevcs::TermScope::Registry;
+    let wire = serde_json::to_value(&request).expect("a request serializes");
+    assert!(wire.get("term_scope").is_none(), "{wire}");
+    let read: onevcs::ReplaceBranchRequest = serde_json::from_value(wire).expect("it reads back");
+    assert_eq!(read, request);
+
+    let replaced = onevcs::ReplacedBranch {
+        identity: "github.com/acme-corp/widgets".to_owned(),
+        branch: request.branch,
+        remote: "https://github.com/acme-corp/widgets.git".to_owned(),
+        old_head: onevcs::Sha(request.expected_head),
+        new_head: onevcs::Sha(request.rewritten),
+    };
+    let wire = serde_json::to_value(&replaced).expect("an answer serializes");
+    assert_eq!(keys(&wire), declared("ReplacedBranch"));
+    // The event's payload is this value, so the amendment's payload is held to it too.
+    let (_, payload) = regions()
+        .0
+        .split_once("- `branch-replaced`: `{")
+        .map(|(before, after)| (before.to_owned(), after.to_owned()))
+        .expect("the amendment states the payload");
+    let payload: BTreeSet<String> = payload
+        .split_once('}')
+        .expect("the payload closes")
+        .0
+        .split(", ")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(keys(&wire), payload);
+    let read: onevcs::ReplacedBranch = serde_json::from_value(wire).expect("it reads back");
+    assert_eq!(read, replaced);
+}
+
+#[test]
 fn a_reopen_that_restored_no_base_is_declared_and_serialized_as_the_amendment_spells_it() {
     let declarations = amendment_declaring("pub struct ReopenRequest");
     for declared in [

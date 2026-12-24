@@ -193,6 +193,27 @@ fn a_rewritten_branch_replaces_its_head_on_the_origin_and_one_event_says_so() {
 }
 
 #[test]
+fn an_annotated_tags_id_and_upper_case_ids_name_the_commits_they_stand_for() {
+    let rewritten = Rewritten::new();
+    let (world, checkout) = (rewritten.world(), &rewritten.fixture.checkout);
+    world.git(
+        checkout,
+        &["tag", "-a", "-m", "clean", "v1", &rewritten.new],
+    );
+    let tag = rev(world, checkout, "v1");
+    assert_ne!(tag, rewritten.new, "the tag is an object of its own");
+    let output = replace(
+        world,
+        "project",
+        BRANCH,
+        &rewritten.old.to_uppercase(),
+        &tag.to_uppercase(),
+    );
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(rev(world, &rewritten.fixture.origin, BRANCH), rewritten.new);
+}
+
+#[test]
 fn a_branch_that_moved_on_the_origin_fails_the_lease_and_is_left_alone() {
     let rewritten = Rewritten::new();
     let world = rewritten.world();
