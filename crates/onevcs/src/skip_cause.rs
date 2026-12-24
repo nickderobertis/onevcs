@@ -10,18 +10,52 @@
 //! - its run must have **completed successfully** on that commit;
 //! - its workflow must **not run again on `ready_for_review`**, since a run that a lift
 //!   starts replaces the skip and is what the watch waits for;
-//! - the job must be **found** in the file, and neither its own `if:` nor that of any
-//!   job up its chain of `needs` may **depend on the change's draft state** — nor any
-//!   output of those jobs a condition reads.
+//! - the job must be **found** in the file, and nothing that decides whether it runs may
+//!   be able to **depend on the change's draft state**.
 //!
-//! Anything this cannot read or match is work not yet run, never a pass: the side a
-//! wrong answer must fall on is a change left waiting, not a merge nothing verified.
+//! That last test admits what is known to read alike on a draft and a ready change and
+//! refuses the rest, rather than looking for the draft state: a workflow can carry it by
+//! more routes than a search could name. An expression may read only [`STEADY`] and
+//! [`STEADY_OF_THE_CHANGE`], and a job whose outputs a condition can read may run only
+//! [`PATH_FILTER_STEPS`], since any other code can read the event or ask the host.
+//!
+//! Anything this cannot read, match or admit is work not yet run, never a pass: the side
+//! a wrong answer must fall on is a change left waiting, not a merge nothing verified.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::host::SkippedCheckSource;
+
+/// The `github` context's properties that read alike on a draft and a ready change.
+const STEADY: [&str; 13] = [
+    "actor",
+    "base_ref",
+    "event_name",
+    "head_ref",
+    "ref",
+    "ref_name",
+    "ref_type",
+    "repository",
+    "repository_owner",
+    "sha",
+    "token",
+    "triggering_actor",
+    "workflow",
+];
+
+/// The fields of `github.event.pull_request` that do. `mergeable_state` is one that does
+/// not: a draft's is `draft`.
+const STEADY_OF_THE_CHANGE: [&str; 6] = ["base", "head", "labels", "number", "title", "user"];
+
+/// The actions a job deciding by changed paths may run: a checkout, and path filters
+/// whose outputs are the paths a change touches.
+const PATH_FILTER_STEPS: [&str; 3] = [
+    "actions/checkout",
+    "dorny/paths-filter",
+    "tj-actions/changed-files",
+];
 
 /// What a draft-era skip of one required check is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,70 +124,140 @@ fn workflow_skip(check: &str, path: &str, text: &str) -> Result<Skip, String> {
         .ok_or_else(|| format!("{path} has no jobs this could read"))?;
     let (key, _) = job_of(jobs, check, path)?;
     let chain = chain_of(jobs, key, path)?;
-    let mut conditions = Vec::new();
+    let mut reads_other_jobs = false;
     for job in &chain {
-        match jobs[job.as_str()].get("if") {
+        let definition = &jobs[job.as_str()];
+        match definition.get("if") {
             None | Some(Value::Null | Value::Bool(_)) => {}
-            Some(Value::String(condition)) => conditions.push((job, condition.as_str())),
+            Some(Value::String(condition)) => {
+                if let Some(read) = unsteady(condition) {
+                    return Err(format!(
+                        "{} condition `{}` reads `{read}`, which may depend on whether the \
+                         change is a draft",
+                        whose(key, job),
+                        condition.trim()
+                    ));
+                }
+                reads_other_jobs |= condition.to_ascii_lowercase().contains("needs");
+            }
             Some(_) => {
                 return Err(format!(
                     "job {job:?} in {path} has a condition this could not read"
                 ))
             }
         }
-    }
-    let leads = |job: &str| {
-        if job == key {
-            format!("job {job:?}")
-        } else {
-            format!("job {key:?} needs {job:?}, and its")
+        // A matrix an expression builds can come out empty, which runs nothing.
+        if definition
+            .get("strategy")
+            .is_some_and(|strategy| strategy.to_string().contains("${{"))
+        {
+            return Err(format!(
+                "{} matrix is computed as the workflow runs, so whether it is empty may depend \
+                 on whether the change is a draft",
+                whose(key, job)
+            ));
         }
-    };
-    for (job, condition) in &conditions {
-        if mentions_draft(condition) {
-            return Ok(Skip::NotRun {
-                because: format!(
-                    "{} condition `{}` depends on whether the change is a draft",
-                    leads(job),
-                    condition.trim()
-                ),
-            });
+        if definition.get("uses").is_some() {
+            return Err(format!(
+                "{} work is a reusable workflow this does not read, which may depend on \
+                 whether the change is a draft",
+                whose(key, job)
+            ));
         }
     }
-    // A condition that reads another job's outputs is only as free of draft state as
-    // those outputs, and the steps that set them. Any mention of `needs` counts, so a
-    // reference spelled `needs['job']` is inspected as one spelled `needs.job`.
-    if conditions
-        .iter()
-        .any(|(_, condition)| condition.contains("needs"))
-    {
-        for job in &chain {
-            let definition = &jobs[job.as_str()];
-            // A job that calls a reusable workflow sets its outputs in a file this does
-            // not read, from inputs it may hand that file — the draft state among them.
-            if definition.get("uses").is_some() {
-                return Ok(Skip::NotRun {
-                    because: format!(
-                        "job {key:?} is conditioned on outputs, and {job:?} calls a reusable \
-                         workflow whose outputs this does not read"
-                    ),
-                });
-            }
-            let read = ["outputs", "steps"]
-                .iter()
-                .filter_map(|field| definition.get(*field))
-                .any(|value| mentions_draft(&value.to_string()));
-            if read {
-                return Ok(Skip::NotRun {
-                    because: format!(
-                        "job {key:?} is conditioned on outputs of {job:?}, which reads whether \
-                         the change is a draft"
-                    ),
-                });
-            }
+    for job in chain.iter().filter(|job| job.as_str() != key) {
+        let definition = &jobs[job.as_str()];
+        // Such a job can fail in a run that succeeds, so its code decides what follows it.
+        let may_fail = !matches!(
+            definition.get("continue-on-error"),
+            None | Some(Value::Null | Value::Bool(false))
+        );
+        let hands_outputs = reads_other_jobs && definition.get("outputs").is_some();
+        if may_fail || hands_outputs {
+            decides_by_paths_alone(definition, document.get("env"))
+                .map_err(|because| format!("{} result {because}", whose(key, job)))?;
         }
     }
     Ok(Skip::Passed)
+}
+
+/// How a message about the check's job `key` leads into something of `job`'s, which is
+/// that job or one up its `needs`.
+fn whose(key: &str, job: &str) -> String {
+    if job == key {
+        format!("job {job:?}")
+    } else {
+        format!("job {key:?} needs {job:?}, and its")
+    }
+}
+
+/// Whether what the job `definition` answers can only be a matter of the paths a change
+/// touches, under its workflow's `env`; `Err` saying what else it may be.
+fn decides_by_paths_alone(definition: &Value, env: Option<&Value>) -> Result<(), String> {
+    if let Some(read) = env
+        .and_then(unsteady_within)
+        .or_else(|| unsteady_within(definition))
+    {
+        return Err(format!(
+            "reads `{read}`, which may depend on whether the change is a draft"
+        ));
+    }
+    let steps = definition
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or("comes from steps this could not read")?;
+    let filters = |step: &Value| {
+        step.get("uses")
+            .and_then(Value::as_str)
+            .is_some_and(|uses| {
+                let action = uses.split('@').next().unwrap_or_default();
+                PATH_FILTER_STEPS.contains(&action.to_ascii_lowercase().as_str())
+            })
+    };
+    if steps.iter().all(filters) {
+        Ok(())
+    } else {
+        Err(
+            "comes from a step that is not a known path filter, whose code may read whether \
+             the change is a draft"
+                .to_owned(),
+        )
+    }
+}
+
+/// The first read in any expression under `value` that [`unsteady`] answers.
+fn unsteady_within(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => text.find("${{").and_then(|at| unsteady(&text[at..])),
+        Value::Array(items) => items.iter().find_map(unsteady_within),
+        // An `if:` is an expression whether or not it is written inside `${{ }}`.
+        Value::Object(fields) => fields.iter().find_map(|(name, field)| match field {
+            Value::String(condition) if name == "if" => unsteady(condition),
+            field => unsteady_within(field),
+        }),
+        _ => None,
+    }
+}
+
+/// The first read of the `github` context in `expression` that is not known to be the
+/// same on a draft and a ready change: an unlisted field, or one reached any way but by
+/// its dotted name, the whole context among them.
+///
+/// The text is not parsed, so the word inside a string literal counts as a read too.
+fn unsteady(expression: &str) -> Option<String> {
+    let text = expression.to_ascii_lowercase();
+    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+    text.split(|c| !named(c))
+        .filter(|read| read.split('.').next() == Some("github"))
+        .find(|read| {
+            let path: Vec<&str> = read.split('.').skip(1).collect();
+            match path.as_slice() {
+                ["event", "pull_request", field, ..] => !STEADY_OF_THE_CHANGE.contains(field),
+                [property, ..] => !STEADY.contains(property),
+                [] => true,
+            }
+        })
+        .map(str::to_owned)
 }
 
 /// Whether a workflow's `on:` runs it when a draft is marked ready for review; `None`
@@ -270,10 +374,6 @@ fn vouches_for(skip: &Skip) -> u8 {
         Skip::Replaced { .. } => 1,
         Skip::Passed => 2,
     }
-}
-
-fn mentions_draft(text: &str) -> bool {
-    text.to_ascii_lowercase().contains("draft")
 }
 
 /// Every check's classification, by name, from the host's answer about them: `answer`

@@ -960,10 +960,18 @@ What was inferred:
 - **A skip is kept only where every test passes.** The run completed successfully. The
   workflow's `pull_request`/`pull_request_target` types do not name `ready_for_review`
   (where they do, the lift's run replaces the skip and is waited for). The check matches
-  exactly one job by its `name:` or key. No `if:` on that job or up its transitive `needs`
-  mentions `draft`, and where a condition mentions `needs` at all, neither those jobs'
-  `outputs` nor their `steps` do. Anything unread, unmatched or refused is work not yet
-  run, and the "did not re-run" ending names each such job, why, and how to run it.
+  exactly one job by its `name:` or key. Nothing that decides whether that job runs may
+  be able to depend on the draft state, which is shown by admitting what is known not to
+  rather than by looking for the draft: no `if:` on the job or up its transitive `needs`
+  reads a `github` field outside a short list, none of those jobs calls a reusable
+  workflow or builds its matrix from an expression, and a job whose outputs a condition
+  can read, or that may fail in a run that succeeds, runs only a checkout and known
+  path-filter actions. The lists are in `skip_cause`. Anything unread, unmatched or
+  refused is work not yet run, and the "did not re-run" ending names each such job, why,
+  and how to run it.
+- **A filter written as a repository's own script is refused.** Its code can read the
+  event or ask the host whether the change is a draft, and the workflow file does not
+  show that it does not. A required job it skips ends unsettled, as it did before.
 - **A watch asks once.** Every check the lift's snapshot holds skipped is classified in
   one call, the first time a reading after the lift needs it, and the answer is kept for
   the rest of the watch. A host without the method answers the refusal, which reads as

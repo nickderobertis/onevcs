@@ -3858,9 +3858,10 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          base: ${{ github.event.pull_request.base.ref }}
           filters: |
             src: ['src/**']
-            docs: ['docs/**']
+            docs: ['docs/**', 'drafts/**']
   unit:
     name: test
     needs: changes
@@ -3870,7 +3871,7 @@ jobs:
       - run: make test
   docs:
     needs: changes
-    if: ${{ needs.changes.outputs.docs == 'true' }}
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.docs == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - run: make docs
@@ -3934,7 +3935,7 @@ fn published_through_the_binary(
 
 /// The calls the substituted host was asked whose request path, its query aside,
 /// ends with `path`.
-fn calls_containing(hosted: &crate::host::Hosted, path: &str) -> Vec<String> {
+fn calls_to_paths_ending(hosted: &crate::host::Hosted, path: &str) -> Vec<String> {
     hosted
         .world
         .host_calls()
@@ -3974,8 +3975,8 @@ fn a_path_filtered_skip_in_a_completed_run_no_lift_reruns_settles_passed_with_sk
     );
     // Decided from the completed run and its workflow file at the head commit.
     let head = settled[0]["payload"]["head"].as_str().expect("a head");
-    assert_eq!(calls_containing(&hosted, "/actions/runs/1").len(), 1);
-    let read = calls_containing(&hosted, "/contents/.github/workflows/ci.yml");
+    assert_eq!(calls_to_paths_ending(&hosted, "/actions/runs/1").len(), 1);
+    let read = calls_to_paths_ending(&hosted, "/contents/.github/workflows/ci.yml");
     assert_eq!(read.len(), 1, "{read:?}");
     assert!(read[0].contains(&format!("ref={head}")), "{read:?}");
     assert_eq!(
@@ -4078,7 +4079,7 @@ fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
         "/contents/.github/workflows/lint.yml",
     ] {
         assert_eq!(
-            calls_containing(&hosted, once).len(),
+            calls_to_paths_ending(&hosted, once).len(),
             1,
             "{once} was asked once: {calls:#?}"
         );
@@ -4222,7 +4223,7 @@ fn leaves_the_lifted_change_unsettled((label, workflow, setup, why): NotAVerdict
     if why.contains("has not succeeded") {
         // A run that did not complete successfully is answered without its file.
         assert!(
-            calls_containing(&hosted, "/contents/.github/workflows/ci.yml").is_empty(),
+            calls_to_paths_ending(&hosted, "/contents/.github/workflows/ci.yml").is_empty(),
             "{label}: {:#?}",
             hosted.world.host_calls()
         );
@@ -4273,34 +4274,20 @@ on:
 jobs:
   test: {runs-on: ubuntu-latest, steps: [{run: make test}]}
 ";
-    let outputs_read_the_draft = "\
+    let carried_by_the_environment = "\
 name: ci
 on:
   pull_request:
 jobs:
   changes:
     runs-on: ubuntu-latest
-    outputs:
-      src: ${{ github.event.pull_request.draft && 'false' || 'true' }}
-    steps: [{run: echo changes}]
-  test:
-    needs: changes
-    if: needs.changes.outputs.src == 'true'
-    runs-on: ubuntu-latest
-    steps: [{run: make test}]
-";
-    let a_step_reads_the_draft = "\
-name: ci
-on:
-  pull_request:
-jobs:
-  changes:
-    runs-on: ubuntu-latest
+    env:
+      READY: ${{ !github.event.pull_request.draft }}
     outputs:
       src: ${{ steps.filter.outputs.src }}
     steps:
       - id: filter
-        run: echo \"src=${{ github.event.pull_request.draft && 'false' || 'true' }}\" >> \"$GITHUB_OUTPUT\"
+        run: echo \"src=$READY\" >> \"$GITHUB_OUTPUT\"
   test:
     needs: changes
     if: needs.changes.outputs.src == 'true'
@@ -4329,10 +4316,71 @@ jobs:
             "job \"test\" needs \"prepare\"",
         ),
         (
-            "a condition on outputs that read the draft",
-            workflow(outputs_read_the_draft),
+            "a condition on the whole event",
+            Some(draft_skipping(
+                "contains(toJSON(github.event), 'ready')",
+                always,
+            )),
             as_it_is,
-            "is conditioned on outputs of \"changes\"",
+            "reads `github.event`, which may depend on",
+        ),
+        (
+            "an output a job's environment carries the draft to",
+            workflow(carried_by_the_environment),
+            as_it_is,
+            "reads `github.event.pull_request.draft`, which may depend on",
+        ),
+        (
+            "an output the workflow's environment carries the draft to",
+            Some(PATH_FILTERED.replace(
+                "jobs:",
+                "env: {READY: '${{ !github.event.pull_request.draft }}'}\njobs:",
+            )),
+            as_it_is,
+            "reads `github.event.pull_request.draft`, which may depend on",
+        ),
+        (
+            "a path filter whose step runs only on a ready change",
+            Some(PATH_FILTERED.replace(
+                "id: filter",
+                "id: filter\n        if: github.event.pull_request.draft == false",
+            )),
+            as_it_is,
+            "reads `github.event.pull_request.draft`, which may depend on",
+        ),
+        (
+            "an output a script of the repository's own sets",
+            workflow(
+                &carried_by_the_environment
+                    .replace("READY: ${{ !github.event.pull_request.draft }}", "READY: ask")
+                    .replace("$READY", "$(./changed.sh)"),
+            ),
+            as_it_is,
+            "comes from a step that is not a known path filter",
+        ),
+        (
+            "a needed job that may fail in a run that succeeds",
+            Some(draft_skipping("success()", always).replace(
+                "    needs: prepare\n",
+                "    needs: prepare\n    continue-on-error: true\n",
+            )),
+            as_it_is,
+            "comes from a step that is not a known path filter",
+        ),
+        (
+            "a matrix an expression builds",
+            Some(draft_skipping("success()", always).replace(
+                "    needs: [build]\n",
+                "    needs: [build]\n    strategy: {matrix: {on: \"${{ fromJSON(needs.build.outputs.on) }}\"}}\n",
+            )),
+            as_it_is,
+            "job \"test\" matrix is computed as the workflow runs",
+        ),
+        (
+            "outputs of a job with no steps to read",
+            Some(PATH_FILTERED.replace("    steps:\n      - uses", "    stages:\n      - uses")),
+            as_it_is,
+            "comes from steps this could not read",
         ),
         (
             "a workflow that runs again on ready_for_review, whose run never came",
@@ -4359,27 +4407,12 @@ jobs:
             "several jobs in .github/workflows/ci.yml report as \"test\"",
         ),
         (
-            "a condition on an output whose producing step reads the draft",
-            workflow(a_step_reads_the_draft),
-            as_it_is,
-            "is conditioned on outputs of \"changes\"",
-        ),
-        (
-            "a condition reading draft-dependent outputs by brackets",
-            workflow(
-                &outputs_read_the_draft
-                    .replace("needs.changes.outputs.src", "needs['changes'].outputs.src"),
-            ),
-            as_it_is,
-            "is conditioned on outputs of \"changes\"",
-        ),
-        (
             "a condition on outputs of a job calling a reusable workflow",
             workflow(
                 "name: ci\non: [pull_request]\njobs:\n  changes:\n    uses: ./.github/workflows/filter.yml\n    with: {state: changes}\n  test:\n    needs: changes\n    if: needs.changes.outputs.src == 'true'\n    runs-on: ubuntu-latest\n    steps: [{run: make test}]\n",
             ),
             as_it_is,
-            "\"changes\" calls a reusable workflow whose outputs this does not read",
+            "needs \"changes\", and its work is a reusable workflow this does not read",
         ),
         (
             "a job that is not a mapping",
