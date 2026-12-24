@@ -175,14 +175,19 @@ fn refuse_a_base(resolution: &Resolution, branch: &str) -> Result<String> {
             resolution.key
         )));
     }
-    if git::default_branch_now(&resolution.publication, ORIGIN)?.as_deref() == Some(branch) {
-        return Err(refused(format!(
+    match git::default_branch_now(&resolution.publication, ORIGIN)? {
+        Some(default) if default == branch => Err(refused(format!(
             "{branch:?} is the default branch of the origin of {}, and a base branch is never \
              replaced",
             resolution.key
-        )));
+        ))),
+        Some(_) => Ok(registered),
+        None => Err(refused(format!(
+            "the origin of {} names no default branch, so {branch:?} cannot be told from it. \
+             Point the origin's `HEAD` at a branch it has, then run this again",
+            resolution.key
+        ))),
     }
-    Ok(registered)
 }
 
 /// The first repository holding the commit `named` names, and that commit — which is not

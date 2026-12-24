@@ -59,6 +59,16 @@ fn recorded_nothing(world: &World) {
     assert!(stderr(&read).contains("no event stream"), "{read:?}");
 }
 
+/// What a replacement leaves as it was in a repository of this host's: every ref, what
+/// `HEAD` names, and the index and working tree.
+fn local_state(world: &World, repo: &Path) -> [String; 3] {
+    [
+        refs(world, repo),
+        world.git(repo, &["rev-parse", "--symbolic-full-name", "HEAD"]),
+        world.git(repo, &["status", "--porcelain=v2", "--untracked-files=all"]),
+    ]
+}
+
 /// A registered repository whose origin holds [`BRANCH`] at `old`, and whose checkout
 /// holds `new`: the same three commits with the middle one's content changed.
 struct Rewritten {
@@ -128,6 +138,9 @@ fn a_rewritten_branch_replaces_its_head_on_the_origin_and_one_event_says_so() {
     let (origin, checkout) = (&rewritten.fixture.origin, &rewritten.fixture.checkout);
     world.git(checkout, &["push", "-q", "origin", "main:feature/other"]);
     let before = rewritten.refs();
+    // Uncommitted work beside the branch, which the push must not pick up or disturb.
+    std::fs::write(checkout.join("unsaved.txt"), "unsaved\n").expect("work in progress");
+    let local = local_state(world, checkout);
 
     // The repository by path here, and by alias in every journey below.
     let output = replace(
@@ -153,6 +166,7 @@ fn a_rewritten_branch_replaces_its_head_on_the_origin_and_one_event_says_so() {
         before.replace(&rewritten.old, &rewritten.new)
     );
     assert_ne!(rewritten.old, rewritten.new);
+    assert_eq!(local_state(world, checkout), local, "local copies stay");
     assert_eq!(
         world.git(origin, &["show", &format!("{BRANCH}:data.txt")]),
         "clean"
@@ -300,6 +314,106 @@ fn an_origin_that_cannot_say_which_branch_is_its_default_refuses_the_verb() {
 }
 
 #[test]
+fn an_origin_whose_head_names_no_branch_it_has_refuses_the_verb() {
+    let rewritten = Rewritten::new();
+    let world = rewritten.world();
+    let origin = &rewritten.fixture.origin;
+    // Another ref whose name ends in `HEAD` is advertised beside the origin's own, and
+    // the branch it names is not the default one.
+    world.git(origin, &["update-ref", "refs/heads/feature/other", "main"]);
+    world.git(
+        origin,
+        &[
+            "symbolic-ref",
+            "refs/remotes/upstream/HEAD",
+            "refs/heads/feature/other",
+        ],
+    );
+    let main = rev(world, origin, "main");
+    let refused = || {
+        let before = rewritten.refs();
+        let output = rewritten.replace();
+        rewritten.refused(&output, 2, "names no default branch", &before);
+    };
+    world.git(origin, &["symbolic-ref", "HEAD", "refs/heads/gone"]);
+    refused();
+    world.git(origin, &["update-ref", "--no-deref", "HEAD", &main]);
+    refused();
+    recorded_nothing(world);
+
+    // The advice in the refusal is what lets the verb through.
+    world.git(origin, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+    let output = rewritten.replace();
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn an_origin_that_will_not_say_where_the_branch_is_leaves_the_lease_to_the_push() {
+    let rewritten = Rewritten::new();
+    let world = rewritten.world();
+    let checkout = &rewritten.fixture.checkout;
+    let elsewhere = rewritten.somebody_elses();
+    world.git(&elsewhere, &["push", "-q", "origin", BRANCH]);
+    let moved = rewritten.refs();
+    // The origin's own reader, which answers which branch is the default and then declines
+    // the reads `silent` matches. The push asks through `receive-pack`, which still answers.
+    let reads = world.path("origin-reads");
+    let declining = |silent: &str| {
+        let _ = std::fs::remove_file(&reads);
+        let reader = world.path("upload-pack.sh");
+        std::fs::write(
+            &reader,
+            format!(
+                "echo read >>'{reads}'\ncase $(grep -c read '{reads}') in {silent}) exit 1;; \
+                 esac\nexec git-upload-pack \"$@\"\n",
+                reads = reads.display()
+            ),
+        )
+        .expect("the reader is written");
+        world.git(
+            checkout,
+            &[
+                "config",
+                "remote.origin.uploadpack",
+                &format!("sh '{}'", reader.display()),
+            ],
+        );
+    };
+
+    // Declined before the push alone: the origin says afterwards where the branch is.
+    declining("2");
+    let output = rewritten.replace();
+    rewritten.refused(&output, 3, "the lease on \"feature/leaky\" failed", &moved);
+    let read = std::fs::read_to_string(&reads).expect("the origin was read");
+    assert_eq!(read.lines().count(), 3, "the default, then twice the lease");
+
+    // Declined afterwards too: what git wrote of the lease is all there is to report.
+    declining("2|3");
+    let output = rewritten.replace();
+    rewritten.refused(&output, 1, "stale info", &moved);
+    recorded_nothing(world);
+}
+
+#[test]
+fn a_hooks_refusal_that_could_not_be_stored_is_still_the_refusal() {
+    let rewritten = Rewritten::new();
+    let before = rewritten.refs();
+    rewritten
+        .fixture
+        .verified_by("echo 'the gate says no'; exit 1");
+    // A file where the artifacts directory belongs, so no artifact can be written.
+    let artifacts = rewritten.world().home().join("artifacts");
+    assert!(!artifacts.exists(), "nothing has been stored yet");
+    std::fs::write(&artifacts, "").expect("a file in the way");
+    let output = rewritten.replace();
+    rewritten.refused(&output, 1, "the gate says no", &before);
+    let wrote = stderr(&output);
+    assert!(wrote.contains("could not be stored anywhere"), "{wrote}");
+    assert!(!wrote.contains("onevcs artifact cat"), "{wrote}");
+    recorded_nothing(rewritten.world());
+}
+
+#[test]
 fn the_pre_push_hook_rules_on_the_rewritten_tree_once() {
     let rewritten = Rewritten::new();
     let world = rewritten.world();
@@ -393,6 +507,8 @@ fn an_open_change_request_and_every_other_branch_are_left_to_the_host() {
     let before = refs(world, &hosted.origin);
     let calls = world.host_calls().len();
     let change = world.change_request(1);
+    let copies = || [&hosted.checkout, &worktree].map(|copy| local_state(world, copy));
+    let local = copies();
     let output = replace(world, "hosted", BRANCH, &old, &new);
     assert!(output.status.success(), "{}", stderr(&output));
 
@@ -409,6 +525,11 @@ fn an_open_change_request_and_every_other_branch_are_left_to_the_host() {
         "no call reads or writes a change request: {asked:#?}"
     );
     assert_eq!(world.change_request(1), change);
+    assert_eq!(
+        copies(),
+        local,
+        "the checkout's and the session's copies stay"
+    );
     // A branch a session holds is recorded on that session's own stream.
     let [event] = &world.events_of(&token, "branch-replaced")[..] else {
         panic!("the session's stream carries the replacement once");
