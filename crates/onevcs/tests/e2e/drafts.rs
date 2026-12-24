@@ -3861,16 +3861,13 @@ jobs:
     )
 }
 
-/// The `on:` of a workflow that does not run again when a draft is lifted.
+/// GitHub's default `pull_request` types leave `ready_for_review` out.
 const NOT_ON_READY: &str = "[push, pull_request]";
 
-/// The `on:` of one that does.
 const ON_READY: &str = "{pull_request: {types: [opened, synchronize, ready_for_review]}}";
 
-/// A job that runs only where an earlier job said the change touched its paths.
 const BY_PATHS: &str = "needs.changes.outputs.src == 'true'";
 
-/// A job that runs only on a change that is not a draft.
 const BY_DRAFT: &str = "${{ !github.event.pull_request.draft }}";
 
 /// `onevcs publish TOKEN` with the draft's grace window at `grace` seconds, answering
@@ -3937,7 +3934,6 @@ fn side_by_side<C: Send>(cases: Vec<C>, journey: impl Fn(C) + Sync) {
     });
 }
 
-/// The one `checks-settled` payload of the session.
 fn the_settlement(hosted: &crate::host::Hosted, token: &str) -> Value {
     let settled = hosted.world.events_of(token, "checks-settled");
     assert_eq!(settled.len(), 1, "{settled:?}");
@@ -4295,12 +4291,10 @@ fn skip_from(run: u32) -> String {
     format!("test|completed|skipped|true|job|{run}|2026-09-30T12:00:0{run}Z")
 }
 
-/// `test` passed by run `run`.
 fn pass_from(run: u32) -> String {
     format!("test|completed|success|true|job|{run}|2026-09-30T12:10:0{run}Z")
 }
 
-/// `rows` as given, and the other way round.
 fn either_order(rows: Vec<String>) -> [Vec<String>; 2] {
     let reversed = rows.iter().rev().cloned().collect();
     [rows, reversed]

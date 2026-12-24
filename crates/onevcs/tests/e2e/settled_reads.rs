@@ -754,8 +754,6 @@ fn work_a_closed_change_request_left_unmerged_is_never_retired_by_a_sweep() {
 
 #[test]
 fn work_whose_change_request_was_moved_onto_another_base_is_kept_open_by_a_sweep() {
-    // Somebody moved the change request onto another base on the host. It is still the
-    // branch's open change request, never one closed without merging.
     let estate = slotted();
     let world = estate.world();
     let moved = estate.opened("feature/moved");

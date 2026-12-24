@@ -797,7 +797,6 @@ fn a_change_that_closed_landed_or_was_retargeted_or_an_unreadable_record_takes_t
         }
         assert_eq!(publications(&hosted), 2, "{case}: a workspace was built");
         if case == "retargeted" {
-            // The one change request from the branch, moved back rather than joined.
             assert_eq!(
                 hosted.world.change_request(1)["PR_BASE"],
                 "main",

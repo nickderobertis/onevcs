@@ -939,7 +939,6 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         IFS='|' read -r name status conclusion <<<"$found"
         if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
         file=",\"path\":\".github/workflows/$name.yml\""
-        # A run whose record does not say which workflow file it ran from.
         if [ "$malformed" = "run-without-a-file" ]; then file=""; fi
         printf '{"id":%s,"name":"%s"%s,"head_sha":"%s","event":"pull_request","status":"%s","conclusion":%s,"html_url":"https://github.com/%s/actions/runs/%s"}\n' \
           "$asked_run" "$name" "$file" "$head_sha" "$status" "$entry" "$slug" "$asked_run"

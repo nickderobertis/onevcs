@@ -390,7 +390,6 @@ fn measure(root: PathBuf, shape: Shape) -> Scenario {
         call.starts_with("api ")
             && (call.contains("/actions/runs?head_sha=") || call.contains("/check-suites"))
     };
-    // A skip is classified by its run's record and its workflow file at the head.
     let is_classification = |call: &str| {
         call.split_whitespace().nth(1).is_some_and(|path| {
             let path = path.split('?').next().unwrap_or_default();

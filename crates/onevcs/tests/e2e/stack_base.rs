@@ -1499,7 +1499,6 @@ fn drafted_child(stack: &Stack) -> (String, PathBuf) {
     (token, tree)
 }
 
-/// How many change requests the host was asked to open, by anybody.
 fn opened(world: &World) -> usize {
     world
         .host_calls()
@@ -1508,7 +1507,6 @@ fn opened(world: &World) -> usize {
         .count()
 }
 
-/// `onevcs publish TOKEN --draft --body-file BODY`, answering its output.
 fn republished(world: &World, token: &str, body: &str) -> std::process::Output {
     let file = world.path("description.md");
     std::fs::write(&file, body).expect("a description");
@@ -1540,8 +1538,6 @@ fn a_draft_moved_onto_another_parent_is_moved_back_and_described_rather_than_ope
     let _reviews = world.serve_reviews("acme-corp/stacked");
     let (token, tree) = drafted_child(&stack);
 
-    // Somebody moves the draft onto one of the stack's parents on the host, and the
-    // session carries on and publishes again with its description.
     world.person_retargets(1, "feature/a");
     world.commit_file(
         &tree,
@@ -1552,8 +1548,6 @@ fn a_draft_moved_onto_another_parent_is_moved_back_and_described_rather_than_ope
     let output = republished(world, &token, "The child, described.\n");
     assert!(output.status.success(), "{}", said(&output));
 
-    // One change request from the head, on the stack base the session resolves, with
-    // the description this publication gave it.
     assert_eq!(opened(world), 1, "{:#?}", world.host_calls());
     let change = world.change_request(1);
     assert_eq!(change["PR_BASE"], BRANCH, "{change:?}");
@@ -1564,7 +1558,6 @@ fn a_draft_moved_onto_another_parent_is_moved_back_and_described_rather_than_ope
     assert_eq!(moved[0]["payload"]["to"], BRANCH);
     assert_eq!(moved[0]["payload"]["body_written"], true);
 
-    // And reading it back names that one change request.
     let shown = world
         .onevcs()
         .args(["change", "show", &token, "--json"])
@@ -1582,7 +1575,6 @@ fn a_head_with_two_open_change_requests_is_refused_by_both_names_and_nothing_is_
     let _reviews = world.serve_reviews("acme-corp/stacked");
     let (token, tree) = drafted_child(&stack);
 
-    // Somebody opens a second change request from the same head, into a parent.
     world.on_the_host(&[
         "pr",
         "create",

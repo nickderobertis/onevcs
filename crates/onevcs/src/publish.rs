@@ -4939,7 +4939,6 @@ fn settle_ready(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<()> {
     }
 }
 
-/// Why a host's `unread` answer about a workflow is not one.
 fn cannot_say(unread: &Error) -> String {
     match unread {
         Error::NotImplemented { .. } => "this host cannot say".to_owned(),
@@ -4972,7 +4971,6 @@ fn skips_behind<'c>(standing: &[Standing<'_>], checks: &'c [Check]) -> Vec<&'c C
         .collect()
 }
 
-/// The runs among `checks` that were not skipped.
 fn ran(checks: &[Check]) -> Vec<&Check> {
     checks
         .iter()
@@ -5259,8 +5257,6 @@ fn settle_after_early_lift(
     }
 }
 
-/// Each skipped required check still awaiting a run, named with why and how to run it — or
-/// nothing where there is none to name.
 fn not_yet_run(awaiting: &Awaiting) -> String {
     if awaiting.is_empty() {
         return String::new();
@@ -5276,7 +5272,7 @@ fn not_yet_run(awaiting: &Awaiting) -> String {
     )
 }
 
-/// Whether every one of `standing` is satisfied as the host counts it: passed or skipped.
+/// A skip counts because the host's own merge lets one through.
 fn satisfied(standing: &[Standing<'_>]) -> bool {
     standing.iter().all(|standing| {
         matches!(

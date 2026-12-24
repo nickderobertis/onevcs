@@ -332,7 +332,6 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
             .iter()
             .filter(|change| {
                 state.heads.get(&change.id).is_some_and(|from| from == head)
-                    // Open only: neither merged nor closed without merging.
                     && !state.closed.contains(&change.id)
                     && !matches!(state.merges.get(&change.id), Some(MergeOutcome::Merged(_)))
             })
@@ -631,7 +630,6 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
         })
     }
 
-    /// Record the read and answer that this host holds no workflows to say.
     fn same_workflow(
         &self,
         cr: &ChangeRequest,

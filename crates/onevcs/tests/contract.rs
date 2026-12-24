@@ -5926,7 +5926,6 @@ fn the_amendment_declares_the_merged_lookup_and_its_default_is_unanswered() {
         declared.contains("default: NotImplemented"),
         "the amendment says what the default answers: {declared}"
     );
-    // The head-only lookup of open ones is declared beside it, and defaulted the same way.
     assert!(
         declared.contains(
             "fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>>;           // default: NotImplemented"

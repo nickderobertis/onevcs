@@ -1311,7 +1311,6 @@ pub(crate) fn the_open_change_from(
     Ok(open.pop())
 }
 
-/// The refusal of a head the host holds several open change requests from.
 pub(crate) fn several_open_from(head: &str, open: &[ChangeRequest]) -> Error {
     let named: Vec<String> = open
         .iter()
@@ -2668,8 +2667,6 @@ impl RemoteHost for GitHub {
         self.list_open(head, Some(base))
     }
 
-    /// The same REST listing with no `base` in it, each entry's base read off the
-    /// entry's own `base.ref`.
     fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>> {
         self.list_open(head, None)
     }
@@ -3179,7 +3176,6 @@ impl RemoteHost for GitHub {
             .ok_or_else(|| invalid(format!("which events {path} runs on could not be read")))
     }
 
-    /// Whether both ran from one workflow file, each read off its own run's record.
     fn same_workflow(
         &self,
         cr: &ChangeRequest,

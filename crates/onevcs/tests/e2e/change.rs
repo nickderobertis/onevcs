@@ -2135,7 +2135,6 @@ fn a_sessions_change_moved_onto_another_base_is_still_the_one_it_reads_and_descr
         .args(["publish", &token, "--draft"])
         .assert()
         .success();
-    // Somebody moves it onto another base on the host, outside every verb here.
     hosted.world.person_retargets(1, "release");
 
     let shown_now = shown(&hosted, &token);
@@ -2164,8 +2163,7 @@ fn a_sessions_change_moved_onto_another_base_is_still_the_one_it_reads_and_descr
     assert_eq!(described["base"], "release", "{described:#}");
     assert_eq!(hosted.world.change_request_body(1), EVIDENCE);
 
-    // A second open change request from the same head is refused by both reads, naming
-    // each, rather than one of them being taken for the session's.
+    // Neither of two can be told to be the session's, so both reads refuse.
     hosted.world.on_the_host(&[
         "pr",
         "create",
