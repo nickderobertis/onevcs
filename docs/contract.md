@@ -9213,7 +9213,8 @@ pub fn replace_branch(providers: &Providers, request: &ReplaceBranchRequest) -> 
   the repository's own `pre-push` hook in a tree at the rewritten commit, with the
   comparison remote and base a publication hands it, and is held to the public boundary
   first like every other write to a remote. The rewritten commit is found in any registered
-  checkout or session clone of the identity, whether or not a branch names it.
+  checkout or session clone of the identity, whether or not a branch names it. That one
+  only supplies the commit: the origin and the hook are the publication checkout's.
 - **It refuses, pushing nothing**: a base branch (the identity's registered base, or the
   branch the origin's own `HEAD` names when asked), a rewritten commit no repository of the
   identity has, one equal to the expected head, and a value that is no complete commit id,

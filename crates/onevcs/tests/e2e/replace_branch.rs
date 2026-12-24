@@ -228,6 +228,63 @@ fn an_annotated_tags_id_and_upper_case_ids_name_the_commits_they_stand_for() {
 }
 
 #[test]
+fn a_commit_another_checkout_holds_goes_to_the_origin_the_checks_were_made_against() {
+    let rewritten = Rewritten::new();
+    let world = rewritten.world();
+    let origin = &rewritten.fixture.origin;
+    // A second registered checkout, the only one with the commit, has no hook, and its
+    // origin became a repository whose default branch is the one being replaced.
+    let second = world.clone_of(origin, "second");
+    world
+        .onevcs()
+        .args(["register", &second.to_string_lossy()])
+        .assert()
+        .success();
+    let mirror = world.path("mirror.git");
+    world.git(
+        &second,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            &origin.to_string_lossy(),
+            &mirror.to_string_lossy(),
+        ],
+    );
+    world.git(
+        &mirror,
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{BRANCH}")],
+    );
+    world.git(
+        &second,
+        &["remote", "set-url", "origin", &mirror.to_string_lossy()],
+    );
+    world.git(&second, &["checkout", "-q", "--detach", &rewritten.old]);
+    world.commit_file(&second, "data.txt", "cleaned elsewhere\n", "feat: data");
+    let new = rev(world, &second, "HEAD");
+    let (before, mirrored) = (rewritten.refs(), refs(world, &mirror));
+    let runs = world.path("hook-runs");
+    rewritten
+        .fixture
+        .verified_by(&format!("cat data.txt >>'{}'", runs.display()));
+
+    let output = replace(world, "project", BRANCH, &rewritten.old, &new);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        refs(world, &mirror),
+        mirrored,
+        "the other origin is untouched"
+    );
+    assert_eq!(rewritten.refs(), before.replace(&rewritten.old, &new));
+    let event = &world.events("replace-branch-feature-leaky")[0];
+    assert_eq!(event["payload"]["remote"], serde_json::json!(origin));
+    assert_eq!(
+        std::fs::read_to_string(&runs).expect("the repository's hook ran"),
+        "cleaned elsewhere\n"
+    );
+}
+
+#[test]
 fn a_branch_that_moved_on_the_origin_fails_the_lease_and_is_left_alone() {
     let rewritten = Rewritten::new();
     let world = rewritten.world();

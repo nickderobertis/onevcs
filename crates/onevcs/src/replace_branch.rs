@@ -110,13 +110,16 @@ pub fn run(
 
     // Asked before the hook runs, which may be the repository's whole gate. The push
     // carries the same lease, so what moves meanwhile is still refused.
-    hold_the_lease(source, branch, &expected)?;
+    hold_the_lease(publication, branch, &expected)?;
 
-    let remote = git::remote_url(source, ORIGIN)?;
+    // The destination and the hook are the publication checkout's, whose origin the base
+    // was asked of. `source` only lends objects: a second checkout or a session may have
+    // another origin, or no hook.
+    let remote = git::remote_url(publication, ORIGIN)?;
     let scratch = Scratch::cut()?;
     let clone = scratch.0.join("clone");
     let worktree = scratch.0.join("worktree");
-    git::clone_sharing(source, &clone, &remote, &base)?;
+    git::clone_borrowing(source, publication, &clone, &remote, &base)?;
     git::fetch(&clone, ORIGIN)?;
     git::worktree_add_publication(&clone, &worktree, rewritten.as_str())?;
 
@@ -142,7 +145,7 @@ pub fn run(
     if !pushed.accepted() {
         // A stale lease is told from every other refusal by where the origin has the
         // branch, never by what git or the hook wrote.
-        hold_the_lease(source, branch, &expected)?;
+        hold_the_lease(publication, branch, &expected)?;
         return Err(publish::rejected(
             &format!("the push replacing {branch:?}"),
             &pushed,
@@ -204,8 +207,8 @@ fn locate<'a>(checkouts: &'a [PathBuf], named: &ObjectId) -> Option<(&'a Path, O
 /// Refuse where the origin has the branch anywhere but at `expected`.
 ///
 /// An origin that would not say answers nothing here, and the push's own lease decides.
-fn hold_the_lease(source: &Path, branch: &str, expected: &ObjectId) -> Result<()> {
-    let stands = match git::remote_tip(source, ORIGIN, branch, &[])? {
+fn hold_the_lease(publication: &Path, branch: &str, expected: &ObjectId) -> Result<()> {
+    let stands = match git::remote_tip(publication, ORIGIN, branch, &[])? {
         RemoteTip::At(tip) if tip == *expected => return Ok(()),
         RemoteTip::Unknown => return Ok(()),
         RemoteTip::At(tip) => format!("has it at {tip}"),
