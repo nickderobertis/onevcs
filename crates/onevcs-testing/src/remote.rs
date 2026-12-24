@@ -631,6 +631,14 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
         })
     }
 
+    /// Record the read and answer that this host holds no workflows to say.
+    fn workflow_behind(&self, cr: &ChangeRequest, _check: &Check) -> Result<Option<String>> {
+        self.called("workflow_behind", &[&cr.id], ReadCost::default())?;
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::workflow_behind",
+        })
+    }
+
     /// Record the unsupported write without changing any comments.
     fn upsert_standing_comment(
         &self,

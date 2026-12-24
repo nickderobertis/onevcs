@@ -4268,6 +4268,269 @@ fn a_name_two_workflows_skipped_waits_where_either_runs_on_ready_for_review() {
     });
 }
 
+/// A host whose draft has the required `test` skipped by `ci` and by `gate`, both of which
+/// run on `ready_for_review`, and whose lift starts `ci`'s run (3) and `gate`'s (4). Each
+/// of `readings` is the checks from that reading of them on, listed as given.
+fn skipped_by_two_workflows(readings: &[(u32, Vec<String>)]) -> crate::host::Hosted {
+    let hosted = skipping_test(AUTO, Some(&workflow(ON_READY, BY_DRAFT)));
+    let world = &hosted.world;
+    world.host_workflow_file("gate", &workflow(ON_READY, BY_DRAFT));
+    let done = ["ci|completed|success", "gate|completed|success"];
+    world.host_rows("runs.rows", &done);
+    world.host_rows("runs.rows.after-ready", &[done, done].concat());
+    world.host_rows("checks.rows", &[&skip_from(1), &skip_from(2)]);
+    for (from, rows) in readings {
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let at = match from {
+            0 => "checks.rows.after-ready".to_owned(),
+            from => format!("timeline/{from}/checks.rows.after-ready"),
+        };
+        world.host_rows(&at, &rows);
+    }
+    hosted
+}
+
+/// The draft's skip of `test` by its run `run`, with the start it had while a draft.
+fn skip_from(run: u32) -> String {
+    format!("test|completed|skipped|true|job|{run}|2026-09-30T12:00:0{run}Z")
+}
+
+/// `test` passed by run `run`.
+fn pass_from(run: u32) -> String {
+    format!("test|completed|success|true|job|{run}|2026-09-30T12:10:0{run}Z")
+}
+
+/// `rows` as given, and the other way round.
+fn either_order(rows: Vec<String>) -> [Vec<String>; 2] {
+    let reversed = rows.iter().rev().cloned().collect();
+    [rows, reversed]
+}
+
+#[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each, each polling for a second or two at the suite's 20 ms poll.
+fn a_name_two_workflows_skipped_settles_only_once_each_ones_own_run_has_replaced_its_skip() {
+    // The lift starts both runs, and `ci`'s passes many readings before `gate`'s is there.
+    // `ci`'s run is no answer for `gate`'s skip, whichever the host lists first.
+    let first = either_order(vec![skip_from(1), skip_from(2), pass_from(3)]);
+    side_by_side(first.to_vec(), |first| {
+        let mut both = first.clone();
+        both.push(pass_from(4));
+        let hosted = skipped_by_two_workflows(&[(0, first), (45, both)]);
+        let token = hosted.change("feature/both", "feat: land once both workflows ran");
+
+        let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.05");
+
+        assert!(succeeded && said.contains("merged at"), "{said}");
+        assert_eq!(the_settlement(&hosted, &token)["verdict"], "passed");
+        let calls = hosted.world.host_calls();
+        let of = |what: &str| calls.iter().position(|call| call.contains(what));
+        let merged = of("pr merge 1").expect("it merged");
+        let readings = calls[..merged]
+            .iter()
+            .filter(|call| call.contains("/check-runs?per_page"))
+            .count();
+        assert!(readings >= 45, "it waited for `gate`'s run: {readings}");
+        // Telling the runs apart reads each run's record once, and no workflow file again.
+        for read in [
+            "/actions/runs/1",
+            "/actions/runs/2",
+            "/actions/runs/3",
+            "/actions/runs/4",
+            "/contents/.github/workflows/ci.yml",
+            "/contents/.github/workflows/gate.yml",
+        ] {
+            let read = calls_to_paths_ending(&hosted, read);
+            assert!(read.len() <= 1, "{read:?}");
+        }
+    });
+}
+
+#[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each.
+fn a_name_two_workflows_skipped_ends_unsettled_where_only_one_of_them_ran_after_the_lift() {
+    // The run that did appear passed, and it does not answer for the other skip; nor does
+    // it where the checks are no Actions runs, so nothing says which skip it answers. A
+    // run's record that could not be read leaves even a name's only skip waiting. The wait
+    // elapses on a reading the lift has already moved, and nothing is armed or merged.
+    const UNREAD: &str = "which workflow each run of it came from could not be read: ";
+    let both = || either_order(vec![skip_from(1), skip_from(2), pass_from(3)]);
+    let mut cases: Vec<(Vec<String>, &str, String)> = Vec::new();
+    for rows in both() {
+        let why = "its workflow runs on `ready_for_review`";
+        cases.push((rows.clone(), "", why.to_owned()));
+        cases.push((rows, "foreign-job", format!("{UNREAD}this host cannot say")));
+    }
+    cases.push((
+        vec![skip_from(1), pass_from(3)],
+        "run-without-a-file",
+        format!("{UNREAD}invalid input: workflow run 1 names no workflow file"),
+    ));
+    side_by_side(cases, |(rows, malformed, why)| {
+        let hosted = skipped_by_two_workflows(&[(0, rows.clone())]);
+        let skips: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.contains("skipped"))
+            .map(String::as_str)
+            .collect();
+        hosted.world.host_rows("checks.rows", &skips);
+        if !malformed.is_empty() {
+            hosted.world.answer_malformed(malformed);
+        }
+        let token = hosted.change("feature/one", "feat: land nothing half run");
+        let base = hosted.origin_log();
+
+        let output = hosted
+            .world
+            .onevcs()
+            .env("ONEVCS_DRAFT_CHECKS_GRACE_SECONDS", "0.01")
+            .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "0.05")
+            .args(["publish", &token])
+            .output()
+            .expect("the binary runs");
+        let said = String::from_utf8_lossy(&output.stderr);
+
+        assert!(!output.status.success(), "{malformed}: {said}");
+        assert!(
+            said.contains("Not yet run: \"test\": ") && said.contains(&why),
+            "{malformed}: {said}"
+        );
+        assert_eq!(
+            hosted.world.events_of(&token, "draft-lifted-early").len(),
+            1
+        );
+        for never in ["checks-settled", "merge-armed"] {
+            assert!(hosted.world.events_of(&token, never).is_empty(), "{said}");
+        }
+        assert_eq!(hosted.origin_log(), base, "nothing merged");
+    });
+}
+
+#[test]
+fn a_run_whose_workflow_an_outage_hides_answers_no_skip_until_a_later_poll_reads_it() {
+    // The lift's run passed, but the read of its record is refused for a rate limit whose
+    // reset is past the wait, so no poll waits it out. The name's only skip goes on
+    // waiting, each poll asks again, and the host's answer settles it.
+    let hosted = skipping_test(AUTO, Some(&workflow(ON_READY, BY_DRAFT)));
+    let world = &hosted.world;
+    world.host_rows("runs.rows", &["ci|completed|success"; 2]);
+    world.host_rows("checks.rows", &[&skip_from(1)]);
+    world.host_rows("checks.rows.after-ready", &[&skip_from(1), &pass_from(2)]);
+    world.host_does_not_answer("/actions/runs/2 ", "rate-limited:4102444800");
+    let token = hosted.change("feature/hidden", "feat: land once the host says whose run");
+
+    let (succeeded, said) = std::thread::scope(|scope| {
+        let publication = scope.spawn(|| published_through_the_binary(&hosted, &token, "0.05"));
+        while calls_to_paths_ending(&hosted, "/actions/runs/2").len() < 3 {
+            assert!(!publication.is_finished(), "it ended without asking again");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(world.events_of(&token, "checks-settled").is_empty());
+        world.host_answers_again();
+        publication.join().expect("the publication ran")
+    });
+
+    assert!(succeeded && said.contains("merged at"), "{said}");
+    assert_eq!(the_settlement(&hosted, &token)["verdict"], "passed");
+}
+
+#[test]
+fn on_a_host_that_cannot_say_a_workflow_a_new_run_answers_a_names_only_skip() {
+    // The testing host implements no read of a workflow, as a host written before it does
+    // not: a run since the lift settles the name's one skip, and not one of two.
+    for (skips, settles) in [(1, true), (2, false)] {
+        let bound = if settles { "20" } else { "0.3" };
+        let (_world, _origin, session) = scene(AUTO, "0.05", bound);
+        let draft: Vec<Check> = (1..=skips)
+            .map(|at| check("gate", Some("skipped"), true, at))
+            .collect();
+        let mut after = draft.clone();
+        after.push(check("gate", Some("success"), true, 9));
+        let host = MemoryHost::seeded(host_with(draft, Some(after)));
+
+        let published = publish(&host, &session, &PublishRequest::default());
+
+        match &published.outcome {
+            PublishOutcome::Merged(_) => assert!(settles, "{published:?}"),
+            PublishOutcome::Failed { kind, reason, .. } => {
+                assert!(!settles, "{reason}");
+                assert_eq!(*kind, FailureKind::ChecksUnsettled, "{reason}");
+                assert!(reason.contains("this host cannot say"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn every_draft_skip_of_one_workflow_is_replaced_by_that_workflows_run_after_the_lift() {
+    // `ci` ran twice on the draft's head and skipped `test` both times; the lift starts
+    // it once more. And where the host says no workflow behind a name's one skip, the run
+    // of that name is all there is to go by.
+    let own = "test|completed|skipped|true|job|1|2026-09-30T12:00:01Z";
+    side_by_side(
+        vec![
+            (vec![skip_from(1), skip_from(2)], ""),
+            (vec![own.to_owned()], "foreign-job"),
+        ],
+        |(skips, malformed)| {
+            let hosted = skipping_test(AUTO, Some(&workflow(ON_READY, BY_DRAFT)));
+            let world = &hosted.world;
+            if !malformed.is_empty() {
+                world.answer_malformed(malformed);
+            }
+            world.host_rows("runs.rows", &["ci|completed|success"; 3]);
+            let rows: Vec<&str> = skips.iter().map(String::as_str).collect();
+            world.host_rows("checks.rows", &rows);
+            let passed = pass_from(3);
+            world.host_rows(
+                "checks.rows.after-ready",
+                &[rows, vec![passed.as_str()]].concat(),
+            );
+            let token = hosted.change("feature/again", "feat: land what one workflow reran");
+
+            let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.05");
+
+            assert!(
+                succeeded && said.contains("merged at"),
+                "{malformed}: {said}"
+            );
+            assert_eq!(the_settlement(&hosted, &token)["verdict"], "passed");
+        },
+    );
+}
+
+#[test]
+fn a_check_one_workflow_passed_on_the_draft_still_awaits_the_other_that_skipped_it() {
+    // `ci` passed `test` on the draft and `gate` skipped it until the lift. A pass from
+    // the workflow that skipped it, a push and a pull request run of `ci`, is that
+    // workflow's own answer and asks for no lift.
+    side_by_side(vec!["gate", "ci"], |skipper| {
+        let hosted = skipping_test(AUTO, Some(&workflow(ON_READY, BY_DRAFT)));
+        let world = &hosted.world;
+        world.host_workflow_file("gate", &workflow(ON_READY, BY_DRAFT));
+        let skipped = format!("{skipper}|completed|success");
+        let runs = ["ci|completed|success", &skipped, &skipped];
+        world.host_rows("runs.rows", &runs);
+        let draft = [pass_from(1), skip_from(2)];
+        world.host_rows("checks.rows", &[&draft[0], &draft[1]]);
+        world.host_rows(
+            "checks.rows.after-ready",
+            &[&draft[0], &draft[1], &pass_from(3)],
+        );
+        let token = hosted.change("feature/half", "feat: land what the lift finishes");
+
+        let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.05");
+
+        assert!(succeeded && said.contains("merged at"), "{skipper}: {said}");
+        assert_eq!(the_settlement(&hosted, &token)["verdict"], "passed");
+        let early = world.events_of(&token, "draft-lifted-early");
+        assert_eq!(early.len(), usize::from(skipper == "gate"), "{skipper}");
+        if let Some(early) = early.first() {
+            assert_eq!(early["payload"]["awaited"], serde_json::json!(["test"]));
+        }
+    });
+}
+
 #[test]
 fn where_the_host_will_not_say_what_it_requires_a_skip_no_lift_runs_again_asks_for_no_lift() {
     // Neither protection source answers and nothing is marked required. `docs` was

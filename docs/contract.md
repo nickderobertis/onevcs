@@ -4531,8 +4531,18 @@ the lift starts, told from the draft's by its start. The draft's own skip never 
 however soon after the lift the host is read. Where the host cannot say whether the workflow
 runs again — its file cannot be read, or no GitHub Actions run is behind the check — the
 watch waits in the same way. Either ending names the check and why it was awaited: the "did
-not re-run" one, and the elapsed wait's, which then arms nothing. Several skips of one name
-wait where any of them does.
+not re-run" one, and the elapsed wait's, which then arms nothing.
+
+**Decided per workflow, never per name.** Several workflows can report one check name. A skip
+that awaits a run is answered only by a run of its own workflow: one the lift started, or one
+that did not skip the check. So a name two workflows skipped waits until each one's run is
+there, and one workflow's pass does not settle a check another has still to run. Where the
+host has no way to say which workflow a run came from — it does not implement the read, or
+the check is not an Actions run — a new run of that name answers the name's only draft-era
+skip; several skips of it go on waiting, and the ending says why. A read the host does
+support but that failed is not that case: the name goes on waiting whatever ran, and a read
+the host did not answer is asked again on a later poll, so an outage never decides which
+workflow answered. A refusal is an answer, kept for the publication.
 
 A change request a publication finds already ready is read as the host counts it, a skip
 included: the publication lifted nothing, so no run of its making is coming. Only its elapsed
@@ -4541,13 +4551,15 @@ wait asks whether a skip awaits a run, before it arms a merge over one.
 ```rust
 pub trait RemoteHost {                                 // beside head_activity:
     fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool>;  // default: NotImplemented
+    fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>>;  // default: NotImplemented
 }
 ```
 
-`GitHub` answers it from two reads, each made once in a publication however often it polls: the
+`GitHub` answers `reruns_on_ready` from two reads, each made once in a publication however often it polls: the
 workflow run the check is a job of, for the file it ran from, and that file at the pushed head,
 whose `pull_request` or `pull_request_target` `types` either name `ready_for_review` or do not.
-An `Err` is "cannot say", and is waited on. `onevcs-testing`'s host holds no workflow files and
+`workflow_behind` is the first of the two, asked of another run only beside a skip that awaits
+one, and `None` where no Actions run is behind the check. An `Err` of `reruns_on_ready` is "cannot say", and is waited on. `onevcs-testing`'s host holds no workflow files and
 answers the default, so a consumer's skipped check on a draft awaits its run.
 
 Event kinds added: none.

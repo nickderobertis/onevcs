@@ -51,8 +51,9 @@ budgets:
     threshold: 26
     description: >-
       GitHub API requests one draft publication's watch spends on the head-activity read
-      and on classifying skipped required checks (the run record behind each, and its
-      workflow file at the head commit for whether it runs on `ready_for_review`) across the whole watch, before and after any early
+      and on classifying skipped required checks (the run record behind each, its
+      workflow file at the head commit for whether it runs on `ready_for_review`, and the
+      run record behind each run that could replace one that does) across the whole watch, before and after any early
       lift, taking the worst of four workloads: one change-auto draft at the default
       3,600-second check wait, 30-second poll (120 polls) and 120-second grace window, on
       a repository shaped like crozier's CI (required aggregate `gate` gated by needs: on

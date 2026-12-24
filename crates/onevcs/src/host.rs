@@ -576,6 +576,20 @@ pub trait RemoteHost {
         })
     }
 
+    /// The workflow `check` came from, spelled as the host spells it, so two runs of one
+    /// name can be told to be one workflow's or two's.
+    ///
+    /// What a watch asks of a run beside a skip that awaits one: only a run of the skip's
+    /// own workflow replaces it. `None` is a check no workflow of the host's is behind, one
+    /// an app or a commit status reported; an `Err` other than the default's is a read that
+    /// failed, which says nothing. Asked at every poll that needs it, and defaulted, as
+    /// [`reruns_on_ready`](RemoteHost::reruns_on_ready) is.
+    fn workflow_behind(&self, _cr: &ChangeRequest, _check: &Check) -> Result<Option<String>> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::workflow_behind",
+        })
+    }
+
     /// Every check the host reports on each change request's named head commit, one
     /// [`FollowedChange`](crate::FollowedChange) per change request asked about, in the
     /// order asked, with what the read cost.
@@ -3113,27 +3127,15 @@ impl RemoteHost for GitHub {
     }
 
     /// Two REST reads, each made once per operation however often it is asked: the
-    /// workflow run the check is a job of, for the workflow file it ran from, and that
-    /// file at the head commit, whose `on:` answers.
+    /// check's workflow file, as [`workflow_behind`](RemoteHost::workflow_behind) reads
+    /// it, and that file at the head commit, whose `on:` answers.
     fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool> {
         let sha = commit(&cr.head_sha)?;
-        let run = check
-            .url
-            .as_ref()
-            .and_then(|link| actions_run(link, &cr.url, &self.repo))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "the host names no GitHub Actions run of {} behind it",
-                    self.repo
-                ))
-            })?;
-        let path = self.fixed(&format!("run {run}"), || {
-            let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
-            record
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| invalid(format!("workflow run {run} names no workflow file")))
+        let path = self.workflow_behind(cr, check)?.ok_or_else(|| {
+            invalid(format!(
+                "the host names no GitHub Actions run of {} behind it",
+                self.repo
+            ))
         })?;
         let text = self.fixed(&format!("{path} at {sha}"), || {
             self.workflow_file(&path, sha)
@@ -3144,6 +3146,27 @@ impl RemoteHost for GitHub {
             .get("on")
             .and_then(runs_on_ready_for_review)
             .ok_or_else(|| invalid(format!("which events {path} runs on could not be read")))
+    }
+
+    /// The path of the workflow file it ran from, off the record of the workflow run it is
+    /// a job of: one REST read per run and operation.
+    fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>> {
+        let Some(run) = check
+            .url
+            .as_ref()
+            .and_then(|link| actions_run(link, &cr.url, &self.repo))
+        else {
+            return Ok(None);
+        };
+        self.fixed(&format!("run {run}"), || {
+            let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
+            record
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(format!("workflow run {run} names no workflow file")))
+        })
+        .map(Some)
     }
 
     /// One GraphQL query document, paged — see `review::github`.
