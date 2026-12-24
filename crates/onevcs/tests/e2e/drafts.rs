@@ -4013,37 +4013,6 @@ fn a_skipped_required_check_no_lift_runs_again_settles_as_the_host_counts_it_wha
 }
 
 #[test]
-fn a_trigger_read_the_host_did_not_answer_is_asked_again_and_never_kept_as_a_refusal() {
-    // The run's record meets a `502` once and the workflow file no response once. Neither
-    // is an answer, so each is asked again and the skip settles on what the host then says.
-    let hosted = skipping_test(AUTO, Some(&workflow(NOT_ON_READY, BY_PATHS)));
-    hosted
-        .world
-        .host_does_not_answer("/actions/runs/1 ", "server-error:1");
-    hosted
-        .world
-        .host_does_not_answer("/contents/.github/workflows/ci.yml", "unreachable:1");
-    let token = hosted.change("feature/outage", "ci: tune through an outage");
-
-    let (succeeded, said) = published_through_the_binary(&hosted, &token, "600");
-
-    assert!(succeeded && said.contains("merged at"), "{said}");
-    assert_eq!(
-        the_settlement(&hosted, &token)["verdict"],
-        "passed-with-skipped"
-    );
-    assert_eq!(hosted.world.events_of(&token, "host-wait").len(), 2);
-    for read in TRIGGER_READS {
-        let calls = calls_to_paths_ending(&hosted, read);
-        assert_eq!(
-            calls.len(),
-            2,
-            "the unanswered one and its answer: {calls:?}"
-        );
-    }
-}
-
-#[test]
 fn a_team_draft_whose_skip_no_lift_runs_again_is_kept_for_review_as_passed_with_skipped() {
     let hosted = skipping_test(TEAM, Some(&workflow(NOT_ON_READY, BY_PATHS)));
     let token = hosted.change("feature/reviewed", "ci: tune the reviewed workflow");

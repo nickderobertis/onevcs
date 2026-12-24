@@ -190,6 +190,55 @@ fn a_read_the_host_fails_once_or_never_receives_is_asked_again_and_answered() {
 }
 
 #[test]
+fn a_trigger_read_the_host_did_not_answer_is_asked_again_and_never_kept_as_a_refusal() {
+    // Whether a lift runs a skipped required check's workflow again takes its run's record
+    // and that workflow's file. Neither outage is an answer, so the one request is asked
+    // again and the skip settles on what the host then says.
+    let (run, file) = ("/actions/runs/1 ", "/contents/.github/workflows/ci.yml");
+    std::thread::scope(|scope| {
+        for (unanswered, how, answered) in
+            [(run, "server-error:1", file), (file, "unreachable:1", run)]
+        {
+            scope.spawn(move || {
+                let hosted = Hosted::new(AUTOMATED);
+                hosted.world.host_checks(&[Check {
+                    conclusion: Some("skipped"),
+                    ..green()
+                }]);
+                hosted
+                    .world
+                    .host_workflow_file("ci", "name: ci\non: [push, pull_request]\njobs: {}\n");
+                hosted.world.host_does_not_answer(unanswered, how);
+                let token = hosted.change("feature/outage", "ci: tune through an outage");
+
+                hosted
+                    .world
+                    .onevcs()
+                    .args(["publish", &token])
+                    .assert()
+                    .success()
+                    .stdout(predicate::str::contains("merged at"));
+
+                let settled = hosted.world.events_of(&token, "checks-settled");
+                assert_eq!(settled.len(), 1, "{how}: {settled:?}");
+                assert_eq!(
+                    settled[0]["payload"]["verdict"], "passed-with-skipped",
+                    "{how}"
+                );
+                assert_eq!(waits(&hosted, &token).len(), 1, "{how}");
+                let calls = hosted.world.host_calls();
+                let asked = |path: &str| {
+                    let of = |call: &&String| format!("{call} ").contains(path);
+                    calls.iter().filter(of).count()
+                };
+                assert_eq!(asked(unanswered), 2, "{how}: {calls:?}");
+                assert_eq!(asked(answered), 1, "{how}: kept: {calls:?}");
+            });
+        }
+    });
+}
+
+#[test]
 fn a_check_log_the_host_failed_to_send_is_asked_for_again() {
     // The log of a settled check is read after the push too, and a host that failed
     // to send it is asked again rather than leaving the check recorded without its log.

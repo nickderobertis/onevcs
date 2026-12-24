@@ -523,7 +523,8 @@ fn an_elapsed_wait_over_a_skipped_required_check_lifts_and_arms_nothing() {
 fn an_elapsed_wait_arms_over_a_skip_the_host_counts_and_not_over_one_a_lift_runs_again() {
     // `gate` is still running when the wait elapses. A skipped `lint` whose workflow no
     // lift runs again is satisfied, so the change is left to its merge; one whose workflow
-    // runs on `ready_for_review` could merge before that run, so it is not.
+    // runs on `ready_for_review` could merge before that run, so it is not. The bound is
+    // spent by the first reading, which a watch always finishes before it ends.
     for (types, armed) in [("[opened]", true), ("[opened, ready_for_review]", false)] {
         let hosted = Hosted::new(AUTO);
         let lint = Check {
@@ -542,7 +543,7 @@ fn an_elapsed_wait_arms_over_a_skip_the_host_counts_and_not_over_one_a_lift_runs
         let ended = hosted
             .world
             .onevcs()
-            .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "1")
+            .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "0.05")
             .args(["publish", &token])
             .assert()
             .code(1);
