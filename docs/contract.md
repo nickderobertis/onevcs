@@ -6405,8 +6405,12 @@ pub struct Retargeted {
 pub enum RetargetOutcome { Retargeted, Unchanged }       // serde: kebab-case
 pub fn retarget_change(providers: &Providers, request: &RetargetRequest) -> Result<Retargeted>;
 
-pub struct ReopenRequest { pub repo: String, pub change: Url, pub restore_base_at: Sha }
-pub struct Reopened { pub change: Url, pub restored_base: String, pub cost: ReadCost }
+pub struct ReopenRequest {
+    pub repo: String,
+    pub change: Url,
+    pub restore_base_at: Option<Sha>,                    // omitted when None
+}
+pub struct Reopened { pub change: Url, pub restored_base: Option<String>, pub cost: ReadCost }
 pub fn reopen_change(providers: &Providers, request: &ReopenRequest) -> Result<Reopened>;
 
 pub struct PublishRequest {              // two more fields, both #[serde(default)], omitted when unset:
@@ -6440,7 +6444,7 @@ break for this release.
 ```
 onevcs change standings <REPO> --root <R> --change <URL> [--change <URL>]... [--review] [--json]
 onevcs change retarget <URL> --base <B> [--body-file <PATH>] [--remove-restored-base] [--repo <R>] [--json]
-onevcs change reopen <URL> --restore-base-at <SHA> [--repo <R>] [--json]
+onevcs change reopen <CHANGE> [--restore-base-at <COMMIT>] [--repo <R>] [--json]
 onevcs publish <SESSION> --defer-checks --adopt <URL>
 ```
 
@@ -6554,18 +6558,31 @@ read of the repository's visibility is the boundary's, as it is for every write.
 
 **Recovery of a draft the host closed.** Deleting a merged parent's branch through
 GitHub's refs API **closes** the drafts based on it rather than retargeting them, and a
-closed change request's base cannot be changed (`spike-quota-round`). `reopen_change`
-reads the change request's standing and is refused, with nothing written, unless it is
-closed and its base branch is gone from the origin; it pushes `restore_base_at` to the
-deleted base branch's name — through the boundary check, leased so that a branch created
-meanwhile is not replaced, fetching the commit by id first where the checkout does not
-hold it — reopens the change request (one `PATCH` of its state), reads its standing
-again, and is an error unless it is open and still a draft where it was one. It returns
-the restored branch, which the caller then retargets away from with
-`remove_restored_base`. The restoring push is the third that skips the `pre-push` hook,
-inside `preserve`'s exception: it lands nothing, and the commit was already on the
-origin. `spike-quota-round` measured it on GitHub at 2 REST requests beyond the pushes,
-the draft ending open, a draft, and its diff its own.
+closed change request's base cannot be changed (`spike-quota-round`); deleting a change
+request's own head closes it too. `reopen_change` reads the change request's standing
+and is refused, with nothing written, unless it is closed and unmerged. Which branches
+the origin holds decides the rest, asked before anything is written:
+
+- **Head absent:** refused, naming the head and saying it must be restored — pushed back
+  to the origin — before the change request can reopen. Nothing is written, whether or
+  not the base exists.
+- **Head and base both present:** it reopens the change request (one `PATCH` of its
+  state) writing neither branch, reads its standing again, and is an error unless it is
+  open and still a draft where it was one. `restore_base_at` given in this case is
+  refused before any write, saying that the base exists. It returns `restored_base:
+  None` — `"restored_base": null` in `--json` — and its `change-reopened` records
+  `restored_base` and `at` as `null`, so `remove_restored_base` never deletes a base a
+  plain reopen left in place.
+- **Base absent:** `restore_base_at` is required, and refused when absent with nothing
+  written. It pushes `restore_base_at` to the deleted base branch's name — through the
+  boundary check, leased so that a branch created meanwhile is not replaced, fetching the
+  commit by id first where the checkout does not hold it — reopens the change request
+  (one `PATCH` of its state), reads its standing again, and is an error unless it is open
+  and still a draft where it was one. It returns the restored branch, which the caller
+  then retargets away from with `remove_restored_base`. The restoring push is the third
+  that skips the `pre-push` hook, inside `preserve`'s exception: it lands nothing, and
+  the commit was already on the origin. `spike-quota-round` measured it on GitHub at 2
+  REST requests beyond the pushes, the draft ending open, a draft, and its diff its own.
 
 **Deferred checks.** A publication with `defer_checks` and `adopt` of a change request
 held for review — a `change-open` identity whose approvals are required — pushes, adopts
@@ -6598,7 +6615,8 @@ requests whose landing this call recorded. `review_standings` also emits one
 `review-comments-read` per change request on its own stream, exactly as `review_comments`
 records one for a change request named by URL. Each `retarget_change` call that returns
 emits one `change-retargeted` `{change_url, from, to, outcome, body_written}`, and each
-`reopen_change` call that returns one `change-reopened` `{change_url, restored_base, at}`,
+`reopen_change` call that returns one `change-reopened` `{change_url, restored_base, at}`
+(both `null` for a reopen that restored no base),
 both on the change request's own stream labelled with its URL and identity. A call that
 fails emits none, and emitting never fails a call. All three are in the Review phase,
 beside the review amendment's.
@@ -8255,6 +8273,58 @@ pub mod history {
         /// Remove the snapshot's directory. Dropping a Snapshot removes it too.
         pub fn close(self) -> Result<()>;
     }
+
+    /// The root of the working tree holding `start`: `start` itself or its nearest
+    /// ancestor that is a git working tree (a repository's, a linked worktree's or a
+    /// submodule's), as an absolute path as git reports it. `Ok(None)` when `start`
+    /// is inside none.
+    pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>>;
+
+    /// One entry of a working tree that git does not ignore.
+    pub struct WorktreeFile {
+        pub path: PathBuf,          // relative to the root, `/`-separated as git spells it
+        pub kind: WorktreeFileKind,
+    }
+    pub enum WorktreeFileKind { File, Symlink }  // a symlink is never followed, a symlinked directory included
+
+    /// Every file and symlink in `repo`'s working tree that git does not ignore,
+    /// tracked or untracked, sorted by path. A tracked path deleted from the working
+    /// tree is absent; nothing under `.git` and nothing inside a nested repository is listed.
+    pub fn worktree_files(repo: &Path) -> Result<Vec<WorktreeFile>>;
+
+    /// The advice, in words a person acts on, that brings the missing history into
+    /// a shallow clone (the git commands that deepen or unshallow it). `Ok(None)`
+    /// when `repo` is not shallow.
+    pub fn shallow_remedy(repo: &Path) -> Result<Option<String>>;
+
+    /// A change request's number on the host of `repo`'s `origin` remote
+    /// (on GitHub, a pull request's number).
+    pub struct ChangeNumber(pub NonZeroU64);
+
+    /// The head of change request `change` as `repo` already holds it, read with no
+    /// network access. `Ok(None)` when `repo` holds no copy of it.
+    pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>>;
+
+    /// Make each change request's history available in `repo`, from its `origin`:
+    /// its current head on the host and every commit that head reaches, kept so a
+    /// later `change_head` answers it with no network. Writes only objects, and refs
+    /// in a namespace onevcs owns and documents here; never a branch, a
+    /// remote-tracking ref, a tag, HEAD, the index, the working tree or config.
+    /// One answer per requested change, in order; a change the host cannot provide
+    /// never stops the others.
+    pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>>;
+
+    pub struct FetchedChange { pub change: ChangeNumber, pub outcome: ChangeFetch }
+
+    #[non_exhaustive]
+    pub enum ChangeFetch {
+        Available { head: Sha },
+        NoOrigin,                              // `repo` has no `origin` remote
+        UnsupportedHost { identity: String },  // origin's normalized identity, on a host this build cannot fetch change requests from
+        NotOnHost,                             // the host has no change request of that number
+        Denied { detail: String },             // the host refused access with the credentials git used
+        Unreachable { detail: String },        // the host could not be reached
+    }
 }
 ```
 
@@ -8283,6 +8353,70 @@ pub mod history {
   left holding exactly what the source's holds and a path the source lacks is gone
   from both. A path below a symlink is inside nothing, so the link is never followed
   to remove what it points at.
+
+The working-tree reads and the change-request history beside them are additive: no
+existing item or answer changes. Seven things about how they hold:
+
+- **A working tree is the one git reports.** `worktree_root` resolves symlinks in
+  `start` first and asks git for the top level of the directory it names (its parent,
+  where it names a file), so a linked worktree and a submodule answer their own root and
+  a symlinked path answers the root it leads to. A path that does not exist is refused
+  as `Invalid`; a bare repository or a `.git` directory is inside no working tree.
+- **`worktree_files` is git's own listing, never a second matcher.** It is the tracked
+  and the untracked-but-not-ignored paths git lists, every ignore source git reads
+  applying (nested `.gitignore` files, `.git/info/exclude`, `core.excludesFile`), each
+  read off the working tree without following a link. A tracked path that is gone is
+  absent, and so is one below a directory a link now stands in place of, which git's
+  own `--deleted` listing follows the link into and misses. A symlink is `Symlink`
+  whatever it points at, a directory standing
+  where git lists a path (a submodule's gitlink, an untracked nested repository) is
+  not listed, and nothing is written — the index included. `repo` may be any directory
+  inside the working tree; the whole tree is listed, relative to its root.
+- **The ref namespace is `refs/onevcs/changes/<N>/head`.** `fetch_changes` writes
+  change request `N`'s head there, forced, so a head force-pushed on the host replaces
+  the copy; `change_head` reads exactly that ref and asks no host. The refs keep every
+  commit they reach from garbage collection. A head is always a commit: where the host's
+  ref names an annotated tag, the commit it tags is the head, and where it names no
+  commit the call is an `Err` once every other change has been answered, and no ref is
+  kept for that change. The fetch writes no tag, no `FETCH_HEAD`,
+  moves no remote-tracking ref however `origin`'s refspecs are configured
+  (`--refmap=`), prunes nothing, fetches no submodule and runs no housekeeping. It is
+  the one write this module makes into the repository it is pointed at, and like
+  every read here it reads nothing under `ONEVCS_HOME`.
+- **A shallow clone gets the commits below its boundary too, and stays shallow.** The
+  fetch claims nothing to the host that would hide what the clone lacks, so every commit
+  the head reaches, with its files, is held in `repo`; `.git/shallow` is not written.
+  Each held parent of a boundary commit is kept from garbage collection by
+  `refs/onevcs/changes/ancestors/<commit>`, in the same namespace. `commit` and
+  `Snapshot::open` read those commits by id.
+- **GitHub is the one host it fetches change requests from**, by the ref GitHub keeps
+  for a pull request's head, `refs/pull/<N>/head`. The host is decided from `origin`'s
+  URL as configured and as git rewrites it (`url.<base>.insteadOf`): where either is a
+  `github.com/OWNER/NAME` repository in any spelling, it is GitHub's. Any other origin
+  answers `UnsupportedHost`, whose `identity` is the rewritten URL normalized as
+  `checkout_state` normalizes it. No caller names a host's ref, this namespace or the
+  classification below.
+- **What the host advertises decides `NotOnHost`.** The heads asked for are listed
+  first (`ls-remote`), and a number the host lists no head for is `NotOnHost` while
+  the others are fetched in one fetch; where that fetch fails, each change request is
+  fetched on its own and answered for itself, so one the host stopped serving since it
+  was listed stops none of the others.
+- **A failure is classified from git's own words, refusal first.** Git is run untranslated
+  (`LC_ALL=C`) wherever its words decide the answer, whatever the host's locale. It follows a
+  refusal with the same "Could not read from remote repository" it prints for a host
+  it never reached, so a refusal is asked first: authentication failed, a repository
+  the host hides ("Repository not found", or an HTTP 401, 403 or 404), a public key
+  refused, or no credential to offer with prompts disabled is `Denied` — never
+  `NotOnHost`, since the host's hiding a repository says nothing about its change
+  requests. A host that could not be resolved, connected to, or that answered an HTTP
+  5xx, or a local stand-in that is not there, is `Unreachable`. `detail` is git's
+  message with credential-shaped values redacted. A refusal of the listing is every
+  requested change's answer. A failure that is none of these, `repo` not being a
+  repository, and an `origin` whose URL is blank are an `Err`.
+
+`shallow_remedy` answers `None` exactly where `is_shallow` answers `false`, and
+otherwise names `git fetch --deepen=<N>` and `git fetch --unshallow`, to be run in
+`repo`.
 
 ### A file in a worktree is linked to the GitHub page showing exactly its bytes, or says why it cannot be
 
@@ -8614,7 +8748,14 @@ them. Nothing is summed across owners or windows.
   `reset`'s highest reading is then given with its fingerprints. A `GET /rate_limit`
   reading sets no total, window or exhaustion, and is given beside the window.
 - Recorded spend is the sum of `cost.amount`, in points for `graphql` and requests
-  otherwise, and "at least" where a cost is a `lower-bound`.
+  otherwise, and "at least" where a cost is a `lower-bound`. Each record's cost is decided
+  by its basis: `not-run` (a `rate-limited` refusal or a `cached` answer) is 0; `uncharged`
+  is 0, and is a `GET /rate_limit` or an authenticated REST request answered `304 Not
+  Modified`, neither of which GitHub's documentation counts against the primary limit
+  (its conditional-request documentation says so of the second); `counted` is any other
+  REST request, unauthenticated `304`s included, at 1; `reported` is the `rateLimit.cost` a
+  GraphQL response carried; and `lower-bound` is a GraphQL request that carried none, at
+  1, its documented minimum.
 - The remainder is the total less the recorded spend, never below 0, "at most" where the
   spend is "at least": spend the report did not read, attributed to nobody. Where other
   owners may be the same account it runs from the lowest to the highest remainder over
@@ -8871,7 +9012,12 @@ it. The real one is `ONEVCS_USAGE_REAL_GH`, an absolute path, where that is set,
 `gh` on `PATH` that is no shim. Where there is none it exits `127`, as a shell does.
 
 **The shim** is a `gh`, and on Windows a `gh.cmd` too, that runs `onevcs gh` by the absolute path
-of the `onevcs` that installed it. `install` makes `DIR` where it is not there, replaces a shim
+of the `onevcs` that installed it, while that is an executable file. Where it is not — that
+`onevcs` was removed — the shim runs the real `gh` with the same arguments and standard streams
+and exits as it does, recording nothing: `ONEVCS_USAGE_REAL_GH` where that is set, else the
+first `gh` on `PATH` that lies outside the shim's own directory and carries no shim's mark.
+Where there is none it exits `127` with a message naming the `onevcs` that is gone and the `gh`
+that is missing, and never runs itself. `install` makes `DIR` where it is not there, replaces a shim
 already in it, and refuses with exit 2, writing nothing, where either name is anything else.
 `remove` deletes the shim alone, and refuses where all that is there is somebody else's `gh`.
 Both print each file they wrote or deleted. `ONEVCS_USAGE_DISABLE=1`, or the real `gh`'s own path,

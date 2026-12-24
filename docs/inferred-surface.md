@@ -1258,3 +1258,29 @@ saying which. Four things were inferred, and the amendment states each as built:
   `runs`' `--limit` out of range is: exit 1 with the failure object.
 - **A SHA-256 repository's `commit_facts` is refused**, because `CommitSha` is the
   contract's 40-hex commit and widening it would move every host answer's schema.
+
+## Working-tree reads and change-request history, and what their statement left to inference
+
+The plan fixed the names, signatures and variants of `worktree_root`, `worktree_files`,
+`shallow_remedy`, `ChangeNumber`, `change_head`, `fetch_changes`, `FetchedChange` and
+`ChangeFetch`, and left these open. Each is built as stated here and recorded in the
+contract's history section:
+
+- **Derives.** `ChangeNumber`, `WorktreeFile` and `WorktreeFileKind` are `Copy` where
+  they can be, and all three are ordered and hashable, so a caller can sort, dedupe or key
+  by them; `FetchedChange` and `ChangeFetch` are `Clone + PartialEq + Eq`. Only
+  `ChangeFetch` is `#[non_exhaustive]`, as stated; no struct is, so a caller can build a
+  `ChangeNumber` or a `WorktreeFile` to compare against.
+- **`worktree_root` of a path that does not exist is an `Err`**, not `None`: `None` says
+  "inside no working tree", which a missing path has not been asked. A bare repository
+  and a `.git` directory answer `None`.
+- **`worktree_files` takes any directory inside the tree** and lists the whole tree from
+  its root, because the statement says the paths are relative to the root.
+- **The host is GitHub's where either spelling of `origin` is.** `UnsupportedHost`'s
+  `identity` is the URL git fetches from, normalized as `checkout_state` normalizes it —
+  so a GitHub origin rewritten to a mirror is still fetched from, through the rewrite.
+- **Duplicates in `fetch_changes`' input are each answered**, with one fetch made for the
+  number; an empty input answers an empty list without consulting `origin`.
+- **An `origin` whose URL is blank is an `Err`**, as for `checkout_state`, not `NoOrigin`.
+- **`detail` is git's message with URL user information and credential-shaped values
+  removed**: git prints the URL it was configured with, and a token can be spelled into it.

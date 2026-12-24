@@ -315,7 +315,7 @@
           "const": "counted"
         },
         {
-          "description": "`GET /rate_limit`, which GitHub documents as not counting: 0.",
+          "description": "`GET /rate_limit`, or an authenticated REST request answered 304 Not Modified, both of\nwhich GitHub documents as not counting against the primary rate limit: 0.",
           "type": "string",
           "const": "uncharged"
         },

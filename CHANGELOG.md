@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.0](https://github.com/nickderobertis/onevcs/compare/v0.77.1...v0.78.0) - 2026-12-23
+
+### Added
+
+- *(history)* fetch a change request's history, and read a worktree's root, files and shallow remedy ([#842](https://github.com/nickderobertis/onevcs/pull/842))
+- *(change)* [**breaking**] reopen a closed change whose base still exists without restoring the base ([#841](https://github.com/nickderobertis/onevcs/pull/841))
+
 ## [0.77.1](https://github.com/nickderobertis/onevcs/compare/v0.77.0...v0.77.1) - 2026-12-22
 
 ### Added

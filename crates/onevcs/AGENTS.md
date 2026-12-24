@@ -1073,7 +1073,9 @@ through the real `git::run` and real git, on both sides of the absence.
 registration, `git::is_dirty` and `git::current_branch` answer for the same real checkout.
 The read promises exactly that agreement, and those three are private — so only a test
 inside the crate can ask both sides. What a consumer sees of the read is journeyed in
-`tests/e2e/history.rs` and `tests/e2e/refused_home.rs`.
+`tests/e2e/history.rs` and `tests/e2e/refused_home.rs`. Its `change_fetch_classification`
+holds the many spellings of a refusal and an unreachable host that git prints and no
+offline tier can cause; one refusal of each kind is journeyed through real git.
 
 `tests/e2e/honesty.rs`, `tests/e2e/seam.rs`, and `tests/e2e/library.rs` are the
 modules that do not spawn the binary, and the reason is the thing they test: the

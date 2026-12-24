@@ -1127,7 +1127,7 @@ dependencies = [
 
 [[package]]
 name = "onevcs"
-version = "0.77.1"
+version = "0.78.0"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -1187,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.23.17"
+version = "0.23.18"
 dependencies = [
  "clap",
  "flate2",

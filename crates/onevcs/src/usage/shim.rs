@@ -43,15 +43,154 @@ impl Script {
                 } else {
                     path
                 };
-                format!("#!/bin/sh\n# {MARK}\nexec '{path}' gh \"$@\"\n")
+                POSIX
+                    .replace("@MARK@", MARK)
+                    .replace("@LONGEST@", &LONGEST.to_string())
+                    .replace("@ABSOLUTE@", ABSOLUTE)
+                    .replace("@SLASHED@", SLASHED)
+                    .replace("@ONEVCS@", &path)
             }
-            Self::Batch => {
-                let path = onevcs.replace('%', "%%");
-                format!("@echo off\r\nrem {MARK}\r\n\"{path}\" gh %*\r\n")
-            }
+            Self::Batch => BATCH
+                .replace("@MARK@", MARK)
+                .replace("@LONGEST@", &LONGEST.to_string())
+                .replace("@ONEVCS@", &onevcs.replace('%', "%%"))
+                .replace('\n', "\r\n"),
         }
     }
 }
+
+/// The `case` patterns an absolute path matches in [`POSIX`]. A drive is one only where the
+/// script runs under Git for Windows: on any other host `C:/tools/gh` names a directory `C:`
+/// below wherever the shim was started, which is a relative path like any other.
+const ABSOLUTE: &str = if cfg!(windows) {
+    r"/* | [A-Za-z]:[\\/]*"
+} else {
+    "/*"
+};
+
+/// Git for Windows' shell looks a name with no `/` in it up on `PATH`, `C:\tools\gh.exe` too, so
+/// there [`POSIX`] writes the last separator of an override as one.
+const SLASHED: &str = if cfg!(windows) {
+    r"
+case $real in *\\*) real=${real%\\*}/${real##*\\} ;; esac"
+} else {
+    ""
+};
+
+/// The shim for a POSIX shell. While the `onevcs` that installed it is there it records through
+/// it; once that is gone it runs the first `gh` on `PATH` that is neither in its own directory
+/// nor a shim, so that removing an `onevcs` never takes every `gh` on the host with it.
+/// `ONEVCS_USAGE_REAL_GH` names that `gh` here as it does to `onevcs gh`. Only the shell's own
+/// builtins are used past that point, because a `PATH` holding nothing but this directory has
+/// no `grep` to run, and a mark check that could not run would hand this script itself back.
+/// `not_gh` is [`is_shim`] in those builtins, and true too of a file it cannot read, which may be
+/// a shim: the mark on any line of a file of at most
+/// [`LONGEST`] bytes, read no further than that, so the real `gh` costs one long line at most.
+/// It counts bytes as `is_shim` does, so it runs in a subshell under `LC_ALL=C`, and a last line
+/// with no newline after it counts no newline.
+const POSIX: &str = r##"#!/bin/sh
+# @MARK@
+onevcs='@ONEVCS@'
+if [ -f "$onevcs" ] && [ -x "$onevcs" ]; then
+    exec "$onevcs" gh "$@"
+fi
+not_gh() (
+    LC_ALL=C
+    [ -r "$1" ] || exit 0
+    size=0 found= last=
+    while [ -z "$last" ]; do
+        if IFS= read -r line; then
+            size=$((size + ${#line} + 1))
+        elif [ -n "$line" ]; then
+            size=$((size + ${#line})) last=1
+        else
+            break
+        fi
+        [ "$size" -le @LONGEST@ ] || exit 1
+        case $line in *"@MARK@"*) found=1 ;; esac
+    done <"$1" 2>/dev/null
+    [ -n "$found" ]
+)
+real=${ONEVCS_USAGE_REAL_GH:-}@SLASHED@
+if [ -n "$real" ]; then
+    case $real in
+    @ABSOLUTE@)
+        if [ -f "$real" ] && [ -x "$real" ] && ! not_gh "$real"; then
+            exec "$real" "$@"
+        fi
+        ;;
+    esac
+    echo "gh: $onevcs, which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ($ONEVCS_USAGE_REAL_GH) is not the GitHub CLI" >&2
+    exit 127
+fi
+case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
+here=$(cd -P -- "$here" 2>/dev/null && pwd -P)
+set -f
+IFS=:
+for directory in $PATH; do
+    directory=${directory:-.}
+    candidate="$directory/gh"
+    if [ -f "$candidate" ] && [ -x "$candidate" ] && [ "$(cd -P -- "$directory" 2>/dev/null && pwd -P)" != "$here" ] && ! not_gh "$candidate"; then
+        exec "$candidate" "$@"
+    fi
+done
+echo "gh: $onevcs, which this shim records through, is gone, and there is no other gh on PATH; 'onevcs usage shim remove --dir $here' deletes this shim" >&2
+exit 127
+"##;
+
+/// The same for `cmd.exe`: `findstr`, by its own path for the reason above, reads a candidate
+/// for the mark, and the directory the script is in (`%~dp0`) is passed over. An override is
+/// held to what `onevcs gh` holds it to — an absolute path to a file that is no shim. Its first
+/// characters say whether it is absolute, as `%%~f` would spell a short name (`PROGRA~1`) out and
+/// differ from it. A share's (`\\`) has no journey: one needs a file share, which only an
+/// administrator can make, to reach the comparison a drive's journeys already drive.
+///
+/// Either is run where it is longer than [`LONGEST`] bytes, unread, as [`is_shim`] takes it, and
+/// otherwise only where `findstr` finds no mark in it and then finds a line in it: `findstr`
+/// answers 1 for a file it could not open as it does for one without the mark, so only the second
+/// says that the file was read. The names are [`real_gh`]'s, in its order within each directory,
+/// so a `gh` that is a `gh.cmd` or `gh.bat` wrapper still runs. It is run without `call`, which
+/// would expand a `%` or a `^` in its arguments a second time: a batch file then takes this one's
+/// place and ends it, with its own exit status. An executable's status is handed on by
+/// `exit /b %errorlevel%`, on a line of its own so it is expanded after the command ran: a bare
+/// `exit /b` does not reliably give it to the `cmd /c` that started the script.
+const BATCH: &str = r##"@echo off
+rem @MARK@
+if not exist "@ONEVCS@" goto gone
+if exist "@ONEVCS@\*" goto gone
+"@ONEVCS@" gh %*
+exit /b %errorlevel%
+:gone
+setlocal
+set "findstr=%SystemRoot%\System32\findstr.exe"
+set "real=%ONEVCS_USAGE_REAL_GH%"
+if not defined real goto search
+if not "%real:~1,2%"==":\" if not "%real:~1,2%"==":/" if not "%real:~0,2%"=="\\" goto refused
+if not exist "%real%" goto refused
+if exist "%real%\*" goto refused
+for %%F in ("%real%") do if %%~zF gtr @LONGEST@ goto run
+"%findstr%" /m /c:"@MARK@" "%real%" >nul 2>nul && goto refused
+"%findstr%" /m /r "^" "%real%" >nul 2>nul && goto run
+:refused
+echo gh: "@ONEVCS@", which this shim records through, is gone, and ONEVCS_USAGE_REAL_GH ("%real%") is not the GitHub CLI 1>&2
+exit /b 127
+:search
+for %%D in ("%PATH:;=" "%") do if not defined real for %%N in (gh.exe gh.cmd gh.bat) do if not defined real if exist "%%~D\%%N" if not exist "%%~D\%%N\*" if /i not "%%~fD\"=="%~dp0" call :consider "%%~D\%%N"
+if defined real goto run
+echo gh: "@ONEVCS@", which this shim records through, is gone, and there is no other gh on PATH 1>&2
+exit /b 127
+:run
+endlocal & "%real%" %*
+exit /b %errorlevel%
+:consider
+if %~z1 gtr @LONGEST@ goto take
+"%findstr%" /m /c:"@MARK@" %1 >nul 2>nul && exit /b
+"%findstr%" /m /r "^" %1 >nul 2>nul && goto take
+exit /b
+:take
+set "real=%~1"
+exit /b
+"##;
 
 /// Whether the file at `path` is one [`install`] wrote.
 pub(super) fn is_shim(path: &Path) -> bool {

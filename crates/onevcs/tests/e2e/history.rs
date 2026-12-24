@@ -1759,3 +1759,1437 @@ fn a_checkouts_state_leaves_its_index_unwritten_and_refuses_one_git_cannot_read(
     assert!(error.to_string().contains("git status"), "{error}");
     scratch.assert_home_untouched();
 }
+
+/// Two paths name the same place, however each was spelled (a temporary directory
+/// behind a link, Windows' verbatim namespace, git's forward slashes).
+fn same_place(answer: &Path, expected: &Path) -> bool {
+    std::fs::canonicalize(answer).expect("the answer exists")
+        == std::fs::canonicalize(expected).expect("the expected path exists")
+}
+
+fn root_of(start: &Path) -> PathBuf {
+    history::worktree_root(start)
+        .expect("the read answers")
+        .unwrap_or_else(|| panic!("{} is inside a working tree", start.display()))
+}
+
+#[test]
+fn a_paths_working_tree_root_is_its_repositorys_linked_worktrees_or_submodules_and_none_outside() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("rooted");
+    write(&repo, "deep/er/file.txt", "a file\n");
+    scratch.commit(&repo, "seed");
+
+    for start in [
+        repo.clone(),
+        repo.join("deep"),
+        repo.join("deep/er"),
+        repo.join("deep/er/file.txt"),
+    ] {
+        let root = root_of(&start);
+        assert!(root.is_absolute(), "{}", root.display());
+        assert!(
+            same_place(&root, &repo),
+            "{} answered {}",
+            start.display(),
+            root.display()
+        );
+    }
+
+    let linked = scratch.path("linked");
+    scratch.git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            linked.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    assert!(same_place(&root_of(&linked.join("deep/er")), &linked));
+
+    let inner = scratch.init("inner");
+    write(&inner, "inside.txt", "the submodule's file\n");
+    scratch.commit(&inner, "the submodule's commit");
+    let inner_url = onevcs::Url::from_directory_path(&inner).expect("a file URL");
+    scratch.git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            inner_url.as_str(),
+            "sub",
+        ],
+    );
+    let submodule = repo.join("sub");
+    assert!(same_place(&root_of(&submodule), &submodule));
+    assert!(same_place(
+        &root_of(&submodule.join("inside.txt")),
+        &submodule
+    ));
+
+    #[cfg(unix)]
+    {
+        let into_tree = scratch.path("into-tree");
+        std::os::unix::fs::symlink(repo.join("deep"), &into_tree).expect("a link");
+        assert!(same_place(&root_of(&into_tree), &repo));
+        // A directory's name may end in a space, and the root answered keeps it.
+        let spaced = scratch.init("spaced ");
+        assert!(same_place(&root_of(&spaced), &spaced));
+        let to_file = scratch.path("to-file");
+        std::os::unix::fs::symlink(repo.join("deep/er/file.txt"), &to_file).expect("a link");
+        assert!(same_place(&root_of(&to_file), &repo));
+    }
+
+    let outside = scratch.path("outside");
+    std::fs::create_dir(&outside).expect("a plain directory");
+    assert_eq!(
+        history::worktree_root(&outside).expect("the read answers"),
+        None
+    );
+    assert_eq!(
+        history::worktree_root(&repo.join(".git")).expect("the read answers"),
+        None
+    );
+    // A repository git cannot read is a fault, never "inside no working tree".
+    let broken = scratch.init("broken");
+    std::fs::write(broken.join(".git/config"), "[core\n").expect("a config git cannot parse");
+    let error = history::worktree_root(&broken).expect_err("an unreadable repository");
+    assert!(error.to_string().contains("rev-parse"), "{error}");
+    let error = history::worktree_root(&scratch.path("nowhere")).expect_err("no such path");
+    assert!(error.to_string().contains("nowhere"), "{error}");
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_working_trees_files_are_what_git_does_not_ignore_with_symlinks_unfollowed() {
+    use history::{WorktreeFile, WorktreeFileKind};
+    let scratch = Scratch::new();
+    let repo = scratch.init("listed");
+    write(&repo, "tracked.txt", "tracked\n");
+    write(&repo, "dir/tracked.txt", "tracked below\n");
+    write(&repo, "gone.txt", "deleted from the tree\n");
+    write(&repo, "removed/kept.txt", "deleted with its directory\n");
+    write(&repo, "removed/deep/kept.txt", "and with one above it\n");
+    write(&repo, ".gitignore", "*.log\n");
+    write(&repo, "dir/.gitignore", "local-only.txt\n");
+    scratch.commit(&repo, "seed");
+    std::fs::remove_file(repo.join("gone.txt")).expect("a tracked file deleted");
+    std::fs::remove_dir_all(repo.join("removed")).expect("a tracked directory deleted");
+
+    write(&repo, "untracked.txt", "nobody added this\n");
+    write(&repo, "dir/sub/untracked.txt", "nor this\n");
+    write(&repo, "top.log", "ignored at the root\n");
+    write(
+        &repo,
+        "dir/deeper.log",
+        "ignored by the root's pattern below it\n",
+    );
+    write(
+        &repo,
+        "dir/local-only.txt",
+        "ignored by the nested .gitignore\n",
+    );
+    write(&repo, ".git/info/exclude", "excluded.txt\n");
+    write(&repo, "excluded.txt", "ignored by info/exclude\n");
+    let global = scratch.path("global-ignore");
+    std::fs::write(&global, "global.txt\n").expect("an excludes file");
+    scratch.git(
+        &repo,
+        &[
+            "config",
+            "core.excludesFile",
+            global.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    write(&repo, "global.txt", "ignored by core.excludesFile\n");
+
+    let nested = repo.join("nested");
+    std::fs::create_dir(&nested).expect("a nested repository");
+    scratch.git(&nested, &["init", "--quiet"]);
+    write(&nested, "inside.txt", "the nested repository's own\n");
+    scratch.commit(&nested, "nested");
+
+    // A tracked submodule is its gitlink: neither it nor anything inside it is listed.
+    let inner = scratch.init("inner");
+    write(&inner, "inside.txt", "the submodule's file\n");
+    scratch.commit(&inner, "the submodule's commit");
+    let inner_url = onevcs::Url::from_directory_path(&inner).expect("a file URL");
+    scratch.git(
+        &repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "--quiet",
+            inner_url.as_str(),
+            "sub",
+        ],
+    );
+    assert!(
+        repo.join("sub/inside.txt").exists(),
+        "the submodule is checked out"
+    );
+
+    let file = |path: &str| WorktreeFile {
+        path: PathBuf::from(path),
+        kind: WorktreeFileKind::File,
+    };
+    let mut expected = vec![
+        file(".gitignore"),
+        file(".gitmodules"),
+        file("dir/.gitignore"),
+        file("dir/sub/untracked.txt"),
+        file("dir/tracked.txt"),
+        file("tracked.txt"),
+        file("untracked.txt"),
+    ];
+
+    #[cfg(unix)]
+    {
+        // A link to a file and a link to a directory, one of each committed and not: the
+        // directory's contents are never listed through it.
+        std::os::unix::fs::symlink("tracked.txt", repo.join("link-to-file")).expect("a link");
+        std::os::unix::fs::symlink("dir", repo.join("link-to-dir")).expect("a link");
+        scratch.git(&repo, &["add", "link-to-dir"]);
+        scratch.git(&repo, &["commit", "--quiet", "-m", "a committed link"]);
+        let link = |path: &str| WorktreeFile {
+            path: PathBuf::from(path),
+            kind: WorktreeFileKind::Symlink,
+        };
+        expected.push(link("link-to-dir"));
+        expected.push(link("link-to-file"));
+
+        // A tracked directory replaced by a link to one holding the same name: git reads
+        // the tracked file as deleted, and the link as what stands there now.
+        write(
+            &repo,
+            "moved/kept.txt",
+            "tracked, then moved behind a link\n",
+        );
+        scratch.git(&repo, &["add", "moved/kept.txt"]);
+        scratch.git(&repo, &["commit", "--quiet", "-m", "a tracked directory"]);
+        std::fs::remove_dir_all(repo.join("moved")).expect("the directory goes");
+        std::os::unix::fs::symlink("dir", repo.join("moved")).expect("a link in its place");
+        write(&repo, "dir/kept.txt", "reached through the link\n");
+        expected.push(link("moved"));
+        expected.push(file("dir/kept.txt"));
+    }
+    expected.sort();
+    let index = std::fs::read(repo.join(".git/index")).expect("the index");
+
+    let listed = history::worktree_files(&repo).expect("the listing answers");
+    assert_eq!(listed, expected);
+    assert_eq!(
+        history::worktree_files(&repo.join("dir/sub")).expect("the listing answers"),
+        expected,
+        "asked from inside, it is the whole tree, relative to its root"
+    );
+    assert_eq!(
+        std::fs::read(repo.join(".git/index")).expect("the index"),
+        index,
+        "the listing wrote the index"
+    );
+
+    let conflicted = scratch.init("conflicted");
+    write(&conflicted, "both.txt", "base\n");
+    scratch.commit(&conflicted, "base");
+    scratch.git(&conflicted, &["checkout", "--quiet", "-b", "side"]);
+    write(&conflicted, "both.txt", "side\n");
+    scratch.commit(&conflicted, "side");
+    scratch.git(&conflicted, &["checkout", "--quiet", "main"]);
+    write(&conflicted, "both.txt", "main\n");
+    scratch.commit(&conflicted, "main");
+    let merge = scratch.git_output(&conflicted, &["merge", "--quiet", "side"]);
+    assert!(!merge.status.success(), "the merge conflicts");
+    assert_eq!(
+        history::worktree_files(&conflicted).expect("the listing answers"),
+        vec![file("both.txt")],
+        "a path in conflict is one entry, whatever stages the index holds"
+    );
+
+    // An index git cannot read is a fault, never an empty tree.
+    std::fs::write(conflicted.join(".git/index"), "no index\n").expect("a corrupt index");
+    let error = history::worktree_files(&conflicted).expect_err("an unreadable index");
+    assert!(error.to_string().contains("ls-files"), "{error}");
+
+    let outside = scratch.path("outside");
+    std::fs::create_dir(&outside).expect("a plain directory");
+    let error = history::worktree_files(&outside).expect_err("no working tree");
+    assert!(error.to_string().contains("no git working tree"), "{error}");
+    scratch.assert_home_untouched();
+}
+
+/// A tracked path this process may not look at is a fault, never a deleted file: the file
+/// itself, and a directory above it. Once it may, the same call lists it.
+#[cfg(unix)]
+#[test]
+fn a_tracked_path_behind_a_closed_directory_is_an_error_until_it_opens() {
+    use std::os::unix::fs::PermissionsExt;
+    for tracked in ["closed/file.txt", "closed/below/file.txt"] {
+        let scratch = Scratch::new();
+        let repo = scratch.init("closing");
+        write(&repo, tracked, "tracked\n");
+        scratch.commit(&repo, "seed");
+        let closed = repo.join("closed");
+        let permit = |mode| {
+            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(mode))
+                .expect("a mode");
+        };
+        permit(0o000);
+        // A process that ignores modes (root) cannot be refused this way.
+        let refusable = std::fs::symlink_metadata(repo.join(tracked)).is_err();
+        let refused = history::worktree_files(&repo);
+        permit(0o755);
+        if refusable {
+            let error = refused.expect_err("a path that cannot be looked at");
+            assert!(error.to_string().contains("cannot read"), "{error}");
+            assert!(error.to_string().contains("closed/"), "{error}");
+        }
+        let listed = history::worktree_files(&repo).expect("the listing answers");
+        assert_eq!(
+            listed,
+            vec![history::WorktreeFile {
+                path: PathBuf::from(tracked),
+                kind: history::WorktreeFileKind::File,
+            }]
+        );
+        scratch.assert_home_untouched();
+    }
+}
+
+#[test]
+fn a_shallow_clones_remedy_names_the_commands_that_deepen_and_unshallow_it() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("full");
+    write(&repo, "a.txt", "one\n");
+    scratch.commit(&repo, "first");
+    write(&repo, "a.txt", "two\n");
+    scratch.commit(&repo, "second");
+    assert_eq!(
+        history::shallow_remedy(&repo).expect("the read answers"),
+        None
+    );
+
+    let url = onevcs::Url::from_directory_path(&repo).expect("a file URL");
+    let clone = scratch.path("shallow");
+    scratch.git(
+        scratch.dir.path(),
+        &[
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            url.as_str(),
+            clone.to_str().expect("a UTF-8 scratch path"),
+        ],
+    );
+    let remedy = history::shallow_remedy(&clone)
+        .expect("the read answers")
+        .expect("a shallow clone has a remedy");
+    assert!(remedy.contains("git fetch --deepen="), "{remedy}");
+    assert!(remedy.contains("git fetch --unshallow"), "{remedy}");
+
+    // The advice is what a person runs: running it leaves the clone with nothing to say.
+    scratch.git(&clone, &["fetch", "--quiet", "--unshallow"]);
+    assert_eq!(
+        history::shallow_remedy(&clone).expect("the read answers"),
+        None
+    );
+    let error =
+        history::shallow_remedy(&scratch.path("outside-nothing")).expect_err("no repository");
+    assert!(!error.to_string().is_empty());
+    scratch.assert_home_untouched();
+}
+
+fn change(number: u64) -> history::ChangeNumber {
+    history::ChangeNumber(std::num::NonZeroU64::new(number).expect("a change number"))
+}
+
+/// Every piece of a checkout a fetch of change requests must leave alone: every ref
+/// outside the namespace the fetch owns, HEAD, the index, the working tree and config.
+#[derive(Debug, PartialEq)]
+struct Untouchable {
+    refs: String,
+    head: String,
+    index: Vec<u8>,
+    tree: BTreeMap<PathBuf, Vec<u8>>,
+    config: String,
+    fetch_head: bool,
+    shallow: Option<String>,
+}
+
+fn untouchable(scratch: &Scratch, repo: &Path) -> Untouchable {
+    let refs = scratch
+        .git(repo, &["for-each-ref", "--format=%(refname) %(objectname)"])
+        .lines()
+        .filter(|line| !line.starts_with("refs/onevcs/changes/"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let head = format!(
+        "{} {}",
+        scratch.git(repo, &["symbolic-ref", "HEAD"]),
+        scratch.git(repo, &["rev-parse", "HEAD"])
+    );
+    let mut tree = fingerprint(repo);
+    tree.retain(|path, _| !path.starts_with(".git"));
+    Untouchable {
+        refs,
+        head,
+        index: std::fs::read(repo.join(".git/index")).expect("the index"),
+        tree,
+        config: std::fs::read_to_string(repo.join(".git/config")).expect("the config"),
+        fetch_head: repo.join(".git/FETCH_HEAD").exists(),
+        shallow: std::fs::read_to_string(repo.join(".git/shallow")).ok(),
+    }
+}
+
+/// A GitHub repository with two open pull requests whose head branches are gone, the
+/// way a squash merge leaves them: only `refs/pull/<N>/head` still reaches their
+/// commits. It is served from a local directory standing in for `github.com`, and the
+/// checkout's origin is the GitHub URL git is told to fetch from there.
+struct Hosted {
+    hosts: PathBuf,
+    host: PathBuf,
+    author: PathBuf,
+    checkout: PathBuf,
+    first: Sha,
+    second: Sha,
+}
+
+fn hosted(scratch: &Scratch) -> Hosted {
+    let hosts = scratch.path("hosts");
+    let host = hosts.join("acme-corp/widget.git");
+    std::fs::create_dir_all(&host).expect("the host's repository");
+    scratch.git(&host, &["init", "--quiet", "--bare"]);
+    let author = scratch.init("author");
+    write(&author, "base.txt", "base\n");
+    scratch.commit(&author, "base");
+    let host_path = host.to_str().expect("a UTF-8 path");
+    scratch.git(
+        &author,
+        &["push", "--quiet", host_path, "HEAD:refs/heads/main"],
+    );
+    scratch.git(&author, &["checkout", "--quiet", "-b", "first"]);
+    write(&author, "first.txt", "one\n");
+    scratch.commit(&author, "first, one");
+    write(&author, "first.txt", "two\n");
+    let first = scratch.commit(&author, "first, two");
+    scratch.git(
+        &author,
+        &["push", "--quiet", host_path, "HEAD:refs/pull/1/head"],
+    );
+    scratch.git(&author, &["checkout", "--quiet", "main"]);
+    scratch.git(&author, &["checkout", "--quiet", "-b", "second"]);
+    write(&author, "second.txt", "one\n");
+    let second = scratch.commit(&author, "second");
+    scratch.git(
+        &author,
+        &["push", "--quiet", host_path, "HEAD:refs/pull/2/head"],
+    );
+
+    let checkout = scratch.path("checkout");
+    scratch.git(
+        scratch.dir.path(),
+        &[
+            "clone",
+            "--quiet",
+            host_path,
+            checkout.to_str().expect("a UTF-8 path"),
+        ],
+    );
+    let base = onevcs::Url::from_directory_path(&hosts).expect("a file URL");
+    scratch.git(
+        &checkout,
+        &[
+            "config",
+            &format!("url.{base}.insteadOf"),
+            "https://github.com/",
+        ],
+    );
+    scratch.git(
+        &checkout,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/acme-corp/widget.git",
+        ],
+    );
+    Hosted {
+        hosts,
+        host,
+        author,
+        checkout,
+        first,
+        second,
+    }
+}
+
+fn outcomes(fetched: &[history::FetchedChange]) -> Vec<(u64, history::ChangeFetch)> {
+    fetched
+        .iter()
+        .map(|answer| (answer.change.0.get(), answer.outcome.clone()))
+        .collect()
+}
+
+#[test]
+fn change_requests_are_fetched_from_github_kept_offline_and_nothing_else_moves() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let checkout = &hosted.checkout;
+    // A checkout in the state a caller's is likely to be in: a branch of its own, a
+    // tag, a stash, an uncommitted edit, and a refspec that would map pull requests to
+    // remote-tracking refs if the fetch let it.
+    scratch.git(checkout, &["checkout", "--quiet", "-b", "mine"]);
+    scratch.git(checkout, &["tag", "kept"]);
+    write(checkout, "base.txt", "stashed\n");
+    scratch.git(checkout, &["stash", "push", "--quiet"]);
+    write(checkout, "base.txt", "an uncommitted edit\n");
+    scratch.git(
+        checkout,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/pull/*/head:refs/remotes/origin/pr/*",
+        ],
+    );
+    assert_eq!(
+        history::change_head(checkout, change(1)).expect("the read answers"),
+        None
+    );
+    let before = untouchable(&scratch, checkout);
+
+    let fetched =
+        history::fetch_changes(checkout, &[change(2), change(1)]).expect("the fetch answers");
+    assert_eq!(
+        outcomes(&fetched),
+        vec![
+            (
+                2,
+                ChangeFetch::Available {
+                    head: hosted.second.clone()
+                }
+            ),
+            (
+                1,
+                ChangeFetch::Available {
+                    head: hosted.first.clone()
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        untouchable(&scratch, checkout),
+        before,
+        "the fetch moved something it must not"
+    );
+
+    // Kept: answered, with their whole history, by a checkout whose origin is gone.
+    let moved = scratch.path("hosts-away");
+    std::fs::rename(&hosted.hosts, &moved).expect("the host goes away");
+    assert_eq!(
+        history::change_head(checkout, change(1)).expect("the read answers"),
+        Some(hosted.first.clone())
+    );
+    assert_eq!(
+        history::change_head(checkout, change(2)).expect("the read answers"),
+        Some(hosted.second.clone())
+    );
+    let base = history::commit(checkout, "main")
+        .expect("the read answers")
+        .expect("main")
+        .id;
+    assert_eq!(
+        history::log(checkout, Some(&base), &hosted.first, false)
+            .expect("the history is here")
+            .len(),
+        2
+    );
+    let unreachable =
+        history::fetch_changes(checkout, &[change(1), change(2)]).expect("the fetch answers");
+    for (number, outcome) in outcomes(&unreachable) {
+        assert!(
+            matches!(&outcome, ChangeFetch::Unreachable { detail } if !detail.is_empty()),
+            "change {number}: {outcome:?}"
+        );
+    }
+    assert_eq!(
+        history::change_head(checkout, change(1)).expect("the read answers"),
+        Some(hosted.first.clone()),
+        "a fetch that reached nothing leaves the kept copy"
+    );
+    std::fs::rename(&moved, &hosted.hosts).expect("the host comes back");
+
+    // A number the host lacks is answered for itself, and stops no other.
+    let fetched =
+        history::fetch_changes(checkout, &[change(99), change(2)]).expect("the fetch answers");
+    assert_eq!(
+        outcomes(&fetched),
+        vec![
+            (99, ChangeFetch::NotOnHost),
+            (
+                2,
+                ChangeFetch::Available {
+                    head: hosted.second.clone()
+                }
+            ),
+        ]
+    );
+    assert_eq!(
+        history::change_head(checkout, change(99)).expect("the read answers"),
+        None
+    );
+
+    let fetched = history::fetch_changes(checkout, &[change(1), change(2), change(1)])
+        .expect("the fetch answers");
+    assert_eq!(
+        outcomes(&fetched),
+        vec![
+            (
+                1,
+                ChangeFetch::Available {
+                    head: hosted.first.clone()
+                }
+            ),
+            (
+                2,
+                ChangeFetch::Available {
+                    head: hosted.second.clone()
+                }
+            ),
+            (
+                1,
+                ChangeFetch::Available {
+                    head: hosted.first.clone()
+                }
+            ),
+        ]
+    );
+
+    // A head force-pushed on the host is the head the next fetch answers.
+    scratch.git(&hosted.author, &["checkout", "--quiet", "first"]);
+    write(&hosted.author, "first.txt", "rewritten\n");
+    scratch.git(&hosted.author, &["add", "--all"]);
+    scratch.git(
+        &hosted.author,
+        &["commit", "--quiet", "--amend", "-m", "first, rewritten"],
+    );
+    let rewritten = Sha(scratch.git(&hosted.author, &["rev-parse", "HEAD"]));
+    scratch.git(
+        &hosted.author,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            hosted.host.to_str().expect("a UTF-8 path"),
+            "HEAD:refs/pull/1/head",
+        ],
+    );
+    let fetched = history::fetch_changes(checkout, &[change(1)]).expect("the fetch answers");
+    assert_eq!(
+        outcomes(&fetched),
+        vec![(
+            1,
+            ChangeFetch::Available {
+                head: rewritten.clone()
+            }
+        )]
+    );
+    assert_eq!(
+        history::change_head(checkout, change(1)).expect("the read answers"),
+        Some(rewritten)
+    );
+    assert_eq!(
+        untouchable(&scratch, checkout),
+        before,
+        "a later fetch moved something it must not"
+    );
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_change_request_fetch_says_why_without_an_origin_or_on_another_host() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let repo = scratch.init("no-origin");
+    write(&repo, "a.txt", "a\n");
+    scratch.commit(&repo, "seed");
+    assert_eq!(
+        outcomes(
+            &history::fetch_changes(&repo, &[change(1), change(3)]).expect("the fetch answers")
+        ),
+        vec![(1, ChangeFetch::NoOrigin), (3, ChangeFetch::NoOrigin)]
+    );
+    assert_eq!(
+        history::fetch_changes(&repo, &[]).expect("the fetch answers"),
+        vec![]
+    );
+
+    scratch.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://gitlab.com/group/project.git",
+        ],
+    );
+    assert_eq!(
+        outcomes(&history::fetch_changes(&repo, &[change(4)]).expect("the fetch answers")),
+        vec![(
+            4,
+            ChangeFetch::UnsupportedHost {
+                identity: "gitlab.com/group/project".to_owned()
+            }
+        )]
+    );
+    assert_eq!(
+        history::change_head(&repo, change(4)).expect("the read answers"),
+        None
+    );
+
+    scratch.git(&repo, &["config", "remote.origin.url", " "]);
+    let error = history::fetch_changes(&repo, &[change(1)]).expect_err("a blank origin");
+    assert!(error.to_string().contains("unusable URL"), "{error}");
+
+    let outside = scratch.path("outside");
+    std::fs::create_dir(&outside).expect("a plain directory");
+    let error = history::fetch_changes(&outside, &[change(1)]).expect_err("not a repository");
+    assert!(
+        error.to_string().contains("is not a git repository"),
+        "{error}"
+    );
+    let error = history::change_head(&outside, change(1)).expect_err("not a repository");
+    assert!(
+        error.to_string().contains("is not a git repository"),
+        "{error}"
+    );
+    scratch.assert_home_untouched();
+}
+
+/// The checkout's GitHub origin served from the stand-in host under `protocol.file`
+/// refused: a failure git words as neither a refusal nor an unreachable host.
+#[test]
+fn a_change_request_fetch_git_fails_in_words_it_cannot_classify_is_an_error() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    scratch.git(
+        &hosted.checkout,
+        &["config", "protocol.file.allow", "never"],
+    );
+    let error = history::fetch_changes(&hosted.checkout, &[change(1)])
+        .expect_err("git refusing its own transport is a fault");
+    assert!(error.to_string().contains("not allowed"), "{error}");
+    assert_eq!(
+        history::change_head(&hosted.checkout, change(1)).expect("the read answers"),
+        None
+    );
+    scratch.assert_home_untouched();
+}
+
+/// Point the hosted checkout's origin at `url` and drop the rewrite to the local stand-in,
+/// so what answers is the double the caller puts at the host boundary.
+fn without_its_stand_in(scratch: &Scratch, hosted: &Hosted, url: &str) {
+    let base = onevcs::Url::from_directory_path(&hosted.hosts).expect("a file URL");
+    let rewrite = format!("url.{base}.insteadOf");
+    scratch.git(&hosted.checkout, &["config", "--unset", &rewrite]);
+    scratch.git(&hosted.checkout, &["remote", "set-url", "origin", url]);
+}
+
+/// Every change request asked for is `Denied` in git's own words, every one of `reasons`
+/// among them, and the refusal leaves no copy and moves nothing.
+fn assert_denied(scratch: &Scratch, checkout: &Path, reasons: &[&str]) {
+    use history::ChangeFetch;
+    let before = untouchable(scratch, checkout);
+    let fetched =
+        history::fetch_changes(checkout, &[change(2), change(1)]).expect("the fetch answers");
+    let numbers: Vec<u64> = fetched.iter().map(|answer| answer.change.0.get()).collect();
+    assert_eq!(numbers, vec![2, 1]);
+    for answer in &fetched {
+        let ChangeFetch::Denied { detail } = &answer.outcome else {
+            panic!("a refusal is Denied: {answer:?}");
+        };
+        for reason in reasons {
+            assert!(detail.contains(reason), "{reason:?} is not in {detail:?}");
+        }
+        assert!(!detail.contains(TURNED_DOWN), "{detail}");
+        assert_eq!(
+            history::change_head(checkout, answer.change).expect("the read answers"),
+            None
+        );
+    }
+    assert_eq!(untouchable(scratch, checkout), before);
+}
+
+/// The password the HTTP host turns down.
+const TURNED_DOWN: &str = "turned-down";
+
+/// Serve GitHub's HTTP refusals on a loopback port until the test's process ends: `401`
+/// to a caller with no credential, as GitHub first answers git, and `refusal` (a status
+/// line and GitHub's words for it) to one with any.
+fn refusing_http_host(refusal: (&'static str, &'static str)) -> std::net::SocketAddr {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("the port bound");
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("git connects");
+            let request: Vec<String> = BufReader::new(&stream)
+                .lines()
+                .map(|line| line.expect("a request line"))
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let authorized = request
+                .iter()
+                .any(|line| line.to_lowercase().starts_with("authorization:"));
+            let (status, body) = if authorized {
+                refusal
+            } else {
+                ("401 Unauthorized", "")
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\
+                 WWW-Authenticate: Basic realm=\"GitHub\"\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .expect("git reads the refusal");
+        }
+    });
+    address
+}
+
+#[test]
+fn a_change_request_fetch_github_refuses_over_https_is_denied_with_gits_reason() {
+    let refusals: [((&str, &str), &[&str]); 2] = [
+        (
+            (
+                "401 Unauthorized",
+                "Invalid username or token. Password authentication is not supported for \
+                 Git operations.",
+            ),
+            &["Invalid username or token", "Authentication failed"],
+        ),
+        (
+            ("404 Not Found", "Repository not found."),
+            &["Repository not found.", "/acme-corp/widget.git/' not found"],
+        ),
+    ];
+    for (refusal, reasons) in refusals {
+        let scratch = Scratch::new();
+        let hosted = hosted(&scratch);
+        without_its_stand_in(&scratch, &hosted, "https://github.com/acme-corp/widget.git");
+        let address = refusing_http_host(refusal);
+        let rewrite = format!("url.http://journey:{TURNED_DOWN}@{address}/.insteadOf");
+        for (key, value) in [
+            (rewrite.as_str(), "https://github.com/"),
+            // This host's proxy and credential helpers have no part in the answer.
+            ("http.proxy", ""),
+            ("credential.helper", ""),
+        ] {
+            scratch.git(&hosted.checkout, &["config", key, value]);
+        }
+        assert_denied(&scratch, &hosted.checkout, reasons);
+        scratch.assert_home_untouched();
+    }
+}
+
+#[test]
+fn a_change_request_fetch_github_refuses_over_ssh_is_denied_with_gits_reason() {
+    let scratch = Scratch::new();
+    // It would take the place of the command configured below.
+    std::env::remove_var("GIT_SSH_COMMAND");
+    std::env::set_var("LC_ALL", "de_DE.UTF-8");
+    let hosted = hosted(&scratch);
+    without_its_stand_in(&scratch, &hosted, "git@github.com:acme-corp/widget.git");
+    let ssh = scratch.path("ssh");
+    // Refuses the key only when asked, as git asks ssh, for this repository on GitHub, and
+    // by a git told to speak untranslated: its words are what the answer is read from, and
+    // this host may have no translation of them for a missing one to show itself by.
+    // llmlint: ignore-block[e2e_not_mocked] the host is the one thing doubled: onevcs and git are real, and git starts this through its own `core.sshCommand`. A real refusal of a key needs an sshd, which the Windows and macOS hosts this runs on do not all have, and GitHub itself is out of an offline tier's reach.
+    std::fs::write(
+        &ssh,
+        "case \"$LC_ALL $*\" in\n\
+         \"C \"*\"git@github.com git-upload-pack 'acme-corp/widget.git'\")\n\
+         echo 'git@github.com: Permission denied (publickey).' >&2;;\n\
+         *) echo \"not what git asks ssh: $LC_ALL $*\" >&2;;\n\
+         esac\n\
+         exit 255\n",
+    )
+    .expect("the ssh command");
+    // llmlint: ignore-end[e2e_not_mocked]
+    let ssh = ssh.to_str().expect("a UTF-8 path").replace('\\', "/");
+    for (key, value) in [
+        ("core.sshCommand", format!("sh '{ssh}'").as_str()),
+        ("ssh.variant", "ssh"),
+    ] {
+        scratch.git(&hosted.checkout, &["config", key, value]);
+    }
+    assert_denied(
+        &scratch,
+        &hosted.checkout,
+        &[
+            "Permission denied (publickey)",
+            "Could not read from remote repository",
+        ],
+    );
+    scratch.assert_home_untouched();
+}
+
+/// An origin only git's rewrite makes GitHub's is GitHub's: it is fetched from, here
+/// through a proxy nothing listens on so that no request leaves this machine, and its
+/// failure is the host's unreachability rather than an unsupported host.
+#[test]
+fn an_origin_git_rewrites_to_github_is_fetched_from_github() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    // The proxy is the one route out; a bypass this host's shell exports would skip it.
+    for name in ["NO_PROXY", "no_proxy"] {
+        std::env::remove_var(name);
+    }
+    let repo = scratch.init("shorthand");
+    write(&repo, "a.txt", "a\n");
+    scratch.commit(&repo, "seed");
+    scratch.git(
+        &repo,
+        &["remote", "add", "origin", "gh:acme-corp/widget.git"],
+    );
+    scratch.git(
+        &repo,
+        &["config", "url.https://github.com/.insteadOf", "gh:"],
+    );
+    scratch.git(&repo, &["config", "http.proxy", "http://127.0.0.1:1"]);
+    let fetched = history::fetch_changes(&repo, &[change(1)]).expect("the fetch answers");
+    let [answer] = fetched.as_slice() else {
+        panic!("one answer per change: {fetched:?}");
+    };
+    assert!(
+        matches!(&answer.outcome, ChangeFetch::Unreachable { detail } if detail.contains("127.0.0.1")),
+        "{answer:?}"
+    );
+    scratch.assert_home_untouched();
+}
+
+/// Arrange for `action`, a shell command, to run just before the first git command
+/// `command` names by its opening arguments: a window milliseconds wide, so it is arranged
+/// rather than waited for, the way `racing.rs` arranges its windows. `git` becomes a shim
+/// that runs `action` there once and then the real git, which `action` may call as
+/// `"$real"`. The path answered exists once the action has run.
+#[cfg(unix)]
+fn before_the_first(scratch: &Scratch, command: &str, action: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let found = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("sh runs");
+    let real = String::from_utf8(found.stdout).expect("a UTF-8 path");
+    let real = real.trim();
+    assert!(!real.is_empty(), "git is on PATH");
+    let bin = scratch.path("shim-bin");
+    std::fs::create_dir(&bin).expect("a directory for the shim");
+    let fired = scratch.path("shim-fired");
+    let shim = bin.join("git");
+    let script = format!(
+        "#!/bin/sh\n\
+         real='{real}'\n\
+         case \"$*\" in '{command}'*)\n\
+         if [ ! -e '{fired}' ]; then\n\
+         : > '{fired}'\n\
+         {action} || exit 97\n\
+         fi;;\n\
+         esac\n\
+         exec \"$real\" \"$@\"\n",
+        fired = fired.display(),
+    );
+    std::fs::write(&shim, script).expect("the shim");
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    // Set before onevcs first asks for git, which it then resolves off `PATH` for good;
+    // the process is this test's alone under nextest.
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&inherited)))
+        .expect("a PATH");
+    std::env::set_var("PATH", path);
+    fired
+}
+
+/// The host stops serving a change request between listing it and fetching it. The one
+/// fetch of both then fails, and each is fetched and answered for itself.
+#[cfg(unix)]
+#[test]
+fn a_change_request_the_host_drops_after_listing_it_stops_no_other() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    scratch.git(
+        &hosted.author,
+        &["push", "--quiet", host, "main:refs/pull/3/head"],
+    );
+    let fired = before_the_first(
+        &scratch,
+        "fetch",
+        &format!("\"$real\" --git-dir='{host}' update-ref -d refs/pull/3/head"),
+    );
+
+    let fetched = history::fetch_changes(&hosted.checkout, &[change(3), change(1)])
+        .expect("the fetch answers");
+    assert!(
+        fired.exists(),
+        "the host dropped the change between listing and fetching it"
+    );
+    assert_eq!(
+        outcomes(&fetched),
+        vec![
+            (3, ChangeFetch::NotOnHost),
+            (
+                1,
+                ChangeFetch::Available {
+                    head: hosted.first.clone()
+                }
+            ),
+        ]
+    );
+    scratch.assert_home_untouched();
+}
+
+/// The host goes away between listing the change requests and fetching them: every one is
+/// answered as unreachable, none as missing, and no copy is kept.
+#[cfg(unix)]
+#[test]
+fn a_host_that_goes_away_after_listing_answers_every_change_request_unreachable() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let fired = before_the_first(&scratch, "fetch", &format!("mv '{host}' '{host}.away'"));
+
+    let fetched = history::fetch_changes(&hosted.checkout, &[change(2), change(1)])
+        .expect("the fetch answers");
+    assert!(
+        fired.exists(),
+        "the host went away between listing and fetching"
+    );
+    let numbers: Vec<u64> = fetched.iter().map(|answer| answer.change.0.get()).collect();
+    assert_eq!(numbers, vec![2, 1]);
+    for answer in &fetched {
+        assert!(
+            matches!(&answer.outcome, ChangeFetch::Unreachable { detail } if detail.contains("widget.git")),
+            "{answer:?}"
+        );
+        assert_eq!(
+            history::change_head(&hosted.checkout, answer.change).expect("the read answers"),
+            None
+        );
+    }
+    scratch.assert_home_untouched();
+}
+
+/// The host serves the change request and this repository cannot keep it, because another
+/// git holds the lock on the ref it is kept under: a fault here, never an answer about the
+/// host. Once the lock is gone the same call answers.
+#[test]
+fn a_change_request_whose_local_ref_is_locked_is_an_error_until_the_lock_goes() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let kept = hosted.checkout.join(".git/refs/onevcs/changes/1");
+    std::fs::create_dir_all(&kept).expect("the ref's directory");
+    let lock = kept.join("head.lock");
+    std::fs::write(&lock, "").expect("another git's lock");
+
+    let asked = [change(2), change(1)];
+    let error = history::fetch_changes(&hosted.checkout, &asked)
+        .expect_err("a ref that cannot be written is a fault");
+    assert!(error.to_string().contains("cannot lock ref"), "{error}");
+    assert_eq!(
+        history::change_head(&hosted.checkout, change(1)).expect("the read answers"),
+        None
+    );
+
+    std::fs::remove_file(&lock).expect("the lock goes");
+    let fetched = history::fetch_changes(&hosted.checkout, &asked).expect("the fetch answers");
+    let available = |head: &Sha| ChangeFetch::Available { head: head.clone() };
+    assert_eq!(
+        outcomes(&fetched),
+        vec![
+            (2, available(&hosted.second)),
+            (1, available(&hosted.first))
+        ]
+    );
+    scratch.assert_home_untouched();
+}
+
+/// More change requests in one call than one listing names: every one is answered, in
+/// order, from the listings of each batch together.
+#[test]
+fn a_call_for_more_change_requests_than_one_listing_names_answers_every_one() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    scratch.git(
+        &hosted.author,
+        &["push", "--quiet", host, "main:refs/pull/150/head"],
+    );
+    let main = id_of(&hosted.author, "main");
+    let asked: Vec<_> = (1..=150).rev().map(change).collect();
+    let fetched = history::fetch_changes(&hosted.checkout, &asked).expect("the fetch answers");
+    let expected: Vec<_> = (1..=150u64)
+        .rev()
+        .map(|number| {
+            let outcome = match number {
+                1 => ChangeFetch::Available {
+                    head: hosted.first.clone(),
+                },
+                2 => ChangeFetch::Available {
+                    head: hosted.second.clone(),
+                },
+                150 => ChangeFetch::Available { head: main.clone() },
+                _ => ChangeFetch::NotOnHost,
+            };
+            (number, outcome)
+        })
+        .collect();
+    assert_eq!(outcomes(&fetched), expected);
+    scratch.assert_home_untouched();
+}
+
+/// A depth-1 clone of the hosted repository, its origin the GitHub URL git is told to
+/// fetch from the stand-in.
+fn shallow_checkout(scratch: &Scratch, hosted: &Hosted) -> PathBuf {
+    let url = onevcs::Url::from_directory_path(&hosted.host).expect("a file URL");
+    let shallow = scratch.path("shallow");
+    let at = shallow.to_str().expect("a UTF-8 path");
+    scratch.git(
+        scratch.dir.path(),
+        &["clone", "--quiet", "--depth", "1", url.as_str(), at],
+    );
+    let hosts = onevcs::Url::from_directory_path(&hosted.hosts).expect("a file URL");
+    let rewrite = format!("url.{hosts}.insteadOf");
+    scratch.git(&shallow, &["config", &rewrite, "https://github.com/"]);
+    let origin = "https://github.com/acme-corp/widget.git";
+    scratch.git(&shallow, &["remote", "set-url", "origin", origin]);
+    shallow
+}
+
+/// A depth-1 clone, as CI checks one out, fetches every commit a change request's head
+/// reaches, those below the clone's own boundary included, and stays the shallow clone it
+/// was. What it fetched outlives a `git gc`, which counts nothing below a boundary as
+/// reachable.
+#[test]
+fn a_shallow_clone_fetches_a_change_requests_whole_history_and_stays_shallow() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let author = &hosted.author;
+    scratch.git(author, &["checkout", "--quiet", "main"]);
+    let base = id_of(author, "HEAD");
+    write(author, "middle.txt", "middle\n");
+    let middle = scratch.commit(author, "middle");
+    write(author, "tip.txt", "tip\n");
+    let tip = scratch.commit(author, "tip");
+    scratch.git(author, &["push", "--quiet", host, "main"]);
+    write(author, "third.txt", "third\n");
+    let third = scratch.commit(author, "third");
+    scratch.git(author, &["push", "--quiet", host, "HEAD:refs/pull/3/head"]);
+
+    let shallow = shallow_checkout(&scratch, &hosted);
+
+    let held = |id: &Sha| {
+        history::commit(&shallow, &id.0)
+            .expect("the read answers")
+            .is_some()
+    };
+    assert!(history::is_shallow(&shallow).expect("the read answers"));
+    assert!(held(&tip) && !held(&middle) && !held(&base));
+    let before = untouchable(&scratch, &shallow);
+    let fetch = |number: u64, head: &Sha| {
+        let fetched = history::fetch_changes(&shallow, &[change(number)]).expect("it answers");
+        let available = ChangeFetch::Available { head: head.clone() };
+        assert_eq!(outcomes(&fetched), vec![(number, available)]);
+    };
+
+    // Cut from below the boundary, so it reaches the oldest commit and not the middle one.
+    fetch(1, &hosted.first);
+    assert!(held(&base) && !held(&middle));
+    // Cut from the boundary commit itself, which the clone holds and whose parent it lacks.
+    fetch(3, &third);
+    assert!(held(&middle), "the boundary commit's parent is here");
+    // A branch whose name ends as the ref of a change request the host lacks does: it is
+    // advertised for the same pattern, and names no change request.
+    let lookalike = "first:refs/heads/refs/pull/99/head";
+    scratch.git(author, &["push", "--quiet", host, lookalike]);
+    let fetched = history::fetch_changes(&shallow, &[change(99)]).expect("it answers");
+    assert_eq!(outcomes(&fetched), vec![(99, ChangeFetch::NotOnHost)]);
+    assert_eq!(
+        history::change_head(&shallow, change(99)).expect("the read answers"),
+        None
+    );
+    // Asked again with its history held, and once more after its head moved on the host.
+    fetch(3, &third);
+    write(author, "third.txt", "third, again\n");
+    let moved = scratch.commit(author, "third, again");
+    scratch.git(author, &["push", "--quiet", host, "HEAD:refs/pull/3/head"]);
+    fetch(3, &moved);
+    assert_eq!(
+        untouchable(&scratch, &shallow),
+        before,
+        "the fetch moved something it must not"
+    );
+
+    scratch.git(&shallow, &["gc", "--quiet", "--prune=now"]);
+    std::fs::remove_dir_all(&hosted.hosts).expect("the host goes away");
+    // Every parent named from the head down to the root commit is here, read by id.
+    let mut walked = Vec::new();
+    let mut next = history::change_head(&shallow, change(3)).expect("the read answers");
+    while let Some(id) = next {
+        let commit = history::commit(&shallow, &id.0)
+            .expect("the read answers")
+            .unwrap_or_else(|| panic!("{} is not held", id.0));
+        next = commit.parents.first().cloned();
+        walked.push(id);
+    }
+    assert_eq!(walked, vec![moved, third, tip, middle.clone(), base]);
+    let snapshot = Snapshot::open(&shallow, Some(&middle)).expect("its files are here too");
+    assert!(snapshot.path().join("middle.txt").exists());
+    assert!(!snapshot.path().join("tip.txt").exists());
+    snapshot.close().expect("it closes");
+    assert!(history::is_shallow(&shallow).expect("the read answers"));
+    scratch.assert_home_untouched();
+}
+
+/// A shallow clone's own refs cannot be written, because another git holds the lock: the
+/// ref a held change request is kept under, then the one its ancestors are. Each is a
+/// fault, and once the lock goes the same call answers and keeps both.
+#[test]
+fn a_shallow_clone_whose_refs_are_locked_is_an_error_until_the_lock_goes() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let author = &hosted.author;
+    scratch.git(author, &["checkout", "--quiet", "main"]);
+    let base = id_of(author, "HEAD");
+    write(author, "tip.txt", "tip\n");
+    let tip = scratch.commit(author, "tip");
+    let refs = ["main", "HEAD:refs/pull/3/head", "HEAD:refs/pull/4/head"];
+    scratch.git(author, &[&["push", "--quiet", host], &refs[..]].concat());
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let namespace = shallow.join(".git/refs/onevcs/changes");
+    let kept = |name: &str| {
+        let name = format!("refs/onevcs/changes/{name}");
+        let read = scratch.git_output(&shallow, &["rev-parse", "--verify", "--quiet", &name]);
+        read.status.success()
+    };
+    let ancestor = format!("ancestors/{}", base.0);
+
+    // Change 3 is fetched; change 4, the same head, is then held already.
+    for (number, locked) in [(3, ancestor.clone()), (4, "4/head".to_owned())] {
+        let lock = namespace.join(format!("{locked}.lock"));
+        std::fs::create_dir_all(lock.parent().expect("a directory")).expect("the ref's directory");
+        std::fs::write(&lock, "").expect("another git's lock");
+        let error = history::fetch_changes(&shallow, &[change(number)])
+            .expect_err("a ref that cannot be written is a fault");
+        assert!(error.to_string().contains("cannot lock ref"), "{error}");
+        assert!(!kept(&locked), "{locked}");
+
+        std::fs::remove_file(&lock).expect("the lock goes");
+        let fetched = history::fetch_changes(&shallow, &[change(number)]).expect("it answers");
+        let available = ChangeFetch::Available { head: tip.clone() };
+        assert_eq!(outcomes(&fetched), vec![(number, available)]);
+        assert!(kept(&locked), "{locked}");
+        assert!(kept(&ancestor));
+    }
+    scratch.assert_home_untouched();
+}
+
+/// A shallow clone's record of its boundary names a commit the clone no longer holds, as
+/// one pruned since: the change request is fetched whole all the same. A record git cannot
+/// read is a fault.
+#[test]
+fn a_shallow_clone_naming_a_boundary_it_lacks_still_fetches_and_an_unreadable_one_is_an_error() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let record = shallow.join(".git/shallow");
+    let mut boundary = std::fs::read_to_string(&record).expect("the boundary");
+    boundary.push_str(&format!("{}\n", "a".repeat(40)));
+    std::fs::write(&record, &boundary).expect("a boundary commit not held");
+    let fetched = history::fetch_changes(&shallow, &[change(1)]).expect("the fetch answers");
+    let head = hosted.first.clone();
+    assert_eq!(
+        outcomes(&fetched),
+        vec![(1, ChangeFetch::Available { head })]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&record).expect("the boundary"),
+        boundary
+    );
+
+    std::fs::write(&record, "no commit\n").expect("a record git cannot read");
+    let error = history::fetch_changes(&shallow, &[change(1)]).expect_err("a corrupt boundary");
+    assert!(error.to_string().contains("shallow"), "{error}");
+    scratch.assert_home_untouched();
+}
+
+/// Another git fetches the rest of a shallow clone's history while its boundary is being
+/// read, and takes the record of it away: a fault, and the same call then answers.
+#[cfg(unix)]
+#[test]
+fn a_clone_unshallowed_while_its_boundary_is_read_is_an_error_and_then_answers() {
+    use history::ChangeFetch;
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let fired = before_the_first(
+        &scratch,
+        "rev-parse --git-path shallow",
+        "\"$real\" fetch --quiet --unshallow",
+    );
+    let error = history::fetch_changes(&shallow, &[change(2)]).expect_err("no boundary to read");
+    assert!(fired.exists(), "the clone was unshallowed midway");
+    assert!(error.to_string().contains("cannot read"), "{error}");
+    let fetched = history::fetch_changes(&shallow, &[change(2)]).expect("the fetch answers");
+    let head = hosted.second.clone();
+    assert_eq!(
+        outcomes(&fetched),
+        vec![(2, ChangeFetch::Available { head })]
+    );
+    scratch.assert_home_untouched();
+}
+
+/// The refs a fetch of change requests kept in `repo`, by name.
+fn kept_refs(scratch: &Scratch, repo: &Path) -> Vec<String> {
+    let format = "--format=%(refname)";
+    scratch
+        .git(
+            repo,
+            &["for-each-ref", format, "refs/onevcs/changes/*/head"],
+        )
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The host's refs for two change requests name a file's contents rather than a commit,
+/// one of which the checkout already holds: a fault that keeps no ref for either, in a
+/// full clone and a shallow one, and leaves the good change request beside them kept.
+#[test]
+fn a_change_request_whose_ref_on_the_host_names_no_commit_is_an_error_that_keeps_no_ref() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    // A clone made by path copies every object the host has, reachable or not.
+    scratch.git(&hosted.checkout, &["prune", "--expire=now"]);
+    let held = scratch.git(&hosted.host, &["rev-parse", "main:base.txt"]);
+    let lacked = scratch.git(&hosted.host, &["rev-parse", "refs/pull/2/head:second.txt"]);
+    scratch.git(&hosted.host, &["update-ref", "refs/pull/5/head", &held]);
+    scratch.git(&hosted.host, &["update-ref", "refs/pull/6/head", &lacked]);
+    for checkout in [&hosted.checkout, &shallow] {
+        let has = |id: &str| {
+            let read = scratch.git_output(checkout, &["cat-file", "-e", id]);
+            read.status.success()
+        };
+        assert!(has(&held) && !has(&lacked), "{}", checkout.display());
+        // Asked again once every object is held, which a shallow clone answers itself.
+        for _ in 0..2 {
+            let error = history::fetch_changes(checkout, &[change(5), change(6), change(1)])
+                .expect_err("no commit");
+            assert!(
+                error.to_string().contains("refs/onevcs/changes/5/head"),
+                "{error}"
+            );
+            assert_eq!(
+                kept_refs(&scratch, checkout),
+                ["refs/onevcs/changes/1/head"],
+                "{}",
+                checkout.display()
+            );
+        }
+        for (number, head) in [(1, Some(hosted.first.clone())), (5, None), (6, None)] {
+            assert_eq!(
+                history::change_head(checkout, change(number)).expect("the read answers"),
+                head
+            );
+        }
+    }
+    scratch.assert_home_untouched();
+}
+
+/// The host's ref names an annotated tag: the commit it tags is the head, whether the
+/// tag is fetched or, asked again, already held.
+#[test]
+fn a_change_request_whose_ref_on_the_host_names_a_tag_answers_the_commit_it_tags() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    let host = hosted.host.to_str().expect("a UTF-8 path");
+    let first = &hosted.first;
+    scratch.git(
+        &hosted.author,
+        &["tag", "-a", "-m", "tagged", "t", &first.0],
+    );
+    let refspec = "refs/tags/t:refs/pull/7/head";
+    scratch.git(&hosted.author, &["push", "--quiet", host, refspec]);
+    for checkout in [&hosted.checkout, &shallow] {
+        for _ in 0..2 {
+            let fetched = history::fetch_changes(checkout, &[change(7)]).expect("it answers");
+            let head = first.clone();
+            assert_eq!(
+                outcomes(&fetched),
+                vec![(7, history::ChangeFetch::Available { head })]
+            );
+        }
+        assert_eq!(
+            history::change_head(checkout, change(7)).expect("the read answers"),
+            Some(first.clone())
+        );
+    }
+    scratch.assert_home_untouched();
+}
+
+/// A checkout holds a change request's commits but not their files, as a store pruned of
+/// them does: the fetch brings the files, in a full clone and a shallow one.
+#[test]
+fn a_change_request_held_without_its_files_is_fetched_with_them() {
+    let scratch = Scratch::new();
+    let hosted = hosted(&scratch);
+    let shallow = shallow_checkout(&scratch, &hosted);
+    // A clone made by path copies every object the host has, reachable or not.
+    scratch.git(&hosted.checkout, &["prune", "--expire=now"]);
+    let first = &hosted.first;
+    let range = format!("main..{}", first.0);
+    let commits = scratch.git(&hosted.author, &["rev-list", &range]);
+    for checkout in [&hosted.checkout, &shallow] {
+        for id in commits.lines() {
+            let loose = format!("objects/{}/{}", &id[..2], &id[2..]);
+            let to = checkout.join(".git").join(&loose);
+            std::fs::create_dir_all(to.parent().expect("a directory")).expect("its directory");
+            std::fs::copy(hosted.author.join(".git").join(&loose), &to).expect("the commit alone");
+        }
+        assert!(history::commit(checkout, &first.0)
+            .expect("the read answers")
+            .is_some());
+        let fetched = history::fetch_changes(checkout, &[change(1)]).expect("it answers");
+        let head = first.clone();
+        assert_eq!(
+            outcomes(&fetched),
+            vec![(1, history::ChangeFetch::Available { head })]
+        );
+        let snapshot = Snapshot::open(checkout, Some(first)).expect("its files are here");
+        let read = std::fs::read_to_string(snapshot.path().join("first.txt"));
+        assert_eq!(read.expect("the file"), "two\n");
+        snapshot.close().expect("it closes");
+    }
+    scratch.assert_home_untouched();
+}

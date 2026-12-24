@@ -681,7 +681,7 @@ pub fn retarget_change(providers: &Providers<'_>, request: &RetargetRequest) -> 
         _ => {
             return Err(invalid(format!(
                 "{url} is closed, and a closed change request's base cannot change: reopen it \
-                 first — `onevcs change reopen` restores a deleted base and reopens it. Nothing \
+                 first — `onevcs change reopen` reopens it, restoring a deleted base. Nothing \
                  was written"
             )))
         }
@@ -798,10 +798,12 @@ pub fn retarget_change(providers: &Providers<'_>, request: &RetargetRequest) -> 
     })
 }
 
-/// A closed change request to reopen, and the commit to restore its deleted base at.
+/// A closed change request to reopen, and — where its base was deleted — the commit to
+/// restore that base at.
 // llmlint: ignore[invalid_states_unrepresentable] the contract declares these fields;
-// `reopen_change` holds the commit to an object id this host can push and the URL to
-// `repo` before anything is written.
+// `reopen_change` holds the commit to an object id this host can push, the URL to
+// `repo`, and `restore_base_at` to whether the origin still holds the base, before
+// anything is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReopenRequest {
     /// The identity (normalized origin) or a registered checkout path.
@@ -809,7 +811,9 @@ pub struct ReopenRequest {
     /// The change request, by URL.
     pub change: Url,
     /// The commit its deleted base branch is restored at — the merged parent's last head.
-    pub restore_base_at: Sha,
+    /// Required where the origin no longer holds the base, and refused where it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_base_at: Option<Sha>,
 }
 
 /// What reopening a change request did.
@@ -817,30 +821,43 @@ pub struct ReopenRequest {
 pub struct Reopened {
     /// The change request, as the host addresses it.
     pub change: Url,
-    /// The base branch restored on the origin, which the caller retargets away from.
-    pub restored_base: String,
+    /// The base branch restored on the origin, which the caller retargets away from —
+    /// `None` where the base still existed and nothing was restored.
+    // llmlint: ignore[invalid_states_unrepresentable] the contract amendment fixes this field as `Option<String>`, and released consumers build against exactly that; a value is written only after `branch_name`'s git-grammar check.
+    pub restored_base: Option<String>,
     /// What the host charged for the call.
     pub cost: ReadCost,
 }
 
-/// Restore a closed change request's deleted base at `restore_base_at` and reopen it,
-/// still a draft where it was one.
+/// Reopen a closed, unmerged change request, still a draft where it was one —
+/// restoring its deleted base at `restore_base_at` first where the origin no longer
+/// holds it.
 ///
 /// The library form of `onevcs change reopen`. Refused, with nothing written, for a
-/// change request that is not closed, a base branch the origin still holds, and a
-/// commit this host cannot reach; the restored branch is held to the public boundary
-/// before it is pushed. Records one `change-reopened` event, which is what
-/// [`retarget_change`]'s `remove_restored_base` is later held to.
+/// change request that is not closed, a head branch the origin does not hold (it is
+/// restored first, and then the change request reopens), a `restore_base_at` given for
+/// a base the origin still holds, none given for a base it does not, and a commit this
+/// host cannot reach; a restored branch is held to the public boundary before it is
+/// pushed. Where the head and base both exist, neither branch is written. Records one
+/// `change-reopened` event — naming the restored base, or `null` where none was —
+/// which is what [`retarget_change`]'s `remove_restored_base` is later held to.
 pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Result<Reopened> {
     let _running = crate::usage::running("change reopen");
     let repository = Repository::of(providers, &request.repo)?;
     let id = repository.id(&request.change)?;
-    let at = git::ObjectId::parse(&request.restore_base_at.0).ok_or_else(|| {
-        invalid(format!(
-            "{:?} is not a commit id; pass the full id of the commit to restore the base at",
-            request.restore_base_at.0
-        ))
-    })?;
+    let at = request
+        .restore_base_at
+        .as_ref()
+        .map(|at| {
+            git::ObjectId::parse(&at.0).ok_or_else(|| {
+                invalid(format!(
+                    "{:?} is not a commit id; pass the full id of the commit to restore the \
+                     base at",
+                    at.0
+                ))
+            })
+        })
+        .transpose()?;
     let mut cost = ReadCost::default();
     let before = repository.one(&id, "", &mut cost)?;
     let url = before.url.clone();
@@ -853,14 +870,92 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
             }
         )));
     }
-    let base = branch_name(&before.base, "the change request's base")?;
-    if repository.origin_branches()?.contains_key(&base) {
+    let base = branch_ref(&before.base, "the change request's base")?;
+    let head = branch_ref(&before.head_branch, "the change request's head")?;
+    let tips = repository.origin_branches()?;
+    if !tips.contains_key(&*head) {
         return Err(invalid(format!(
-            "the origin of {} still holds {base:?}, the base of {url}, so there is no deleted \
-             base to restore. Nothing was written",
+            "the origin of {} holds no {head:?}, the head of {url}, and a change request \
+             whose head is gone cannot reopen: restore the head first — push its last \
+             commit back, `git push origin <COMMIT>:refs/heads/{head}` — then run `onevcs \
+             change reopen {url}` again. Nothing was written",
             repository.key
         )));
     }
+    let base_exists = tips.contains_key(&*base);
+    let restored = match (base_exists, at) {
+        (true, Some(_)) => {
+            return Err(invalid(format!(
+                "the origin of {} still holds {base:?}, the base of {url}, so there is no \
+                 deleted base to restore: drop --restore-base-at to reopen it over the base \
+                 as it stands. Nothing was written",
+                repository.key
+            )))
+        }
+        (false, None) => {
+            return Err(invalid(format!(
+                "the origin of {} holds no {base:?}, the base of {url}, so it cannot reopen \
+                 until that base is restored: pass --restore-base-at <COMMIT>, the merged \
+                 parent's last head, to restore it and reopen. Nothing was written",
+                repository.key
+            )))
+        }
+        (true, None) => None,
+        (false, Some(at)) => {
+            restore_base(providers, &repository, &base, &at)?;
+            Some(at)
+        }
+    };
+    add(&mut cost, repository.host.reopen_change(&id)?);
+    let after = repository.one(&id, "", &mut cost)?;
+    if after.state != ChangeState::Open {
+        let state = match after.state {
+            ChangeState::Closed { .. } => "closed",
+            _ => "merged",
+        };
+        return Err(invalid(match &restored {
+            Some(at) => format!(
+                "the host accepted reopening {url} and still reports it {state}; {base:?} \
+                 stays restored at {}",
+                at.as_str()
+            ),
+            None => format!("the host accepted reopening {url} and still reports it {state}"),
+        }));
+    }
+    if after.draft != before.draft {
+        return Err(invalid(format!(
+            "the host reopened {url} {} where it was {} — this crate never changes a change \
+             request's draft state, so the host's answer is refused",
+            draft_word(after.draft),
+            draft_word(before.draft)
+        )));
+    }
+    let restored_base = restored.as_ref().map(|_| String::from(base));
+    repository.record_change(
+        &url,
+        EventKind::ChangeReopened,
+        json!({
+            "change_url": url.to_string(),
+            "restored_base": restored_base,
+            "at": restored.as_ref().map(git::ObjectId::as_str),
+        }),
+    );
+    Ok(Reopened {
+        change: url,
+        restored_base,
+        cost,
+    })
+}
+
+/// Push `at` to the deleted `base` on the origin, through the boundary check and leased
+/// on the branch not existing, fetching the commit by id first where the publication
+/// checkout does not hold it.
+fn restore_base(
+    providers: &Providers<'_>,
+    repository: &Repository,
+    base: &Ref,
+    at: &git::ObjectId,
+) -> Result<()> {
     let commit = Sha(at.as_str().to_owned());
     if !git::has_commit(repository.publication.as_path(), &commit)
         && !git::fetch_commit(&repository.publication, ORIGIN, at.as_str())?
@@ -883,13 +978,13 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
             repo: &repository.publication,
             base: Some(compared.as_str()),
             tip: at.as_str(),
-            branch: Some(base.as_str()),
+            branch: Some(&**base),
             title: None,
             body: None,
         },
         &TermScope::default(),
     )?;
-    let pushed = git::restore_remote_branch(&repository.publication, ORIGIN, &base, at.as_str())?;
+    let pushed = git::restore_remote_branch(&repository.publication, ORIGIN, base, at.as_str())?;
     if !pushed.accepted() {
         return Err(Error::PushRejected {
             reason: format!(
@@ -900,41 +995,7 @@ pub fn reopen_change(providers: &Providers<'_>, request: &ReopenRequest) -> Resu
             ),
         });
     }
-    add(&mut cost, repository.host.reopen_change(&id)?);
-    let after = repository.one(&id, "", &mut cost)?;
-    if after.state != ChangeState::Open {
-        return Err(invalid(format!(
-            "the host accepted reopening {url} and still reports it {}; {base:?} stays restored \
-             at {}",
-            match after.state {
-                ChangeState::Closed { .. } => "closed",
-                _ => "merged",
-            },
-            at.as_str()
-        )));
-    }
-    if after.draft != before.draft {
-        return Err(invalid(format!(
-            "the host reopened {url} {} where it was {} — this crate never changes a change \
-             request's draft state, so the host's answer is refused",
-            draft_word(after.draft),
-            draft_word(before.draft)
-        )));
-    }
-    repository.record_change(
-        &url,
-        EventKind::ChangeReopened,
-        json!({
-            "change_url": url.to_string(),
-            "restored_base": base,
-            "at": at.as_str(),
-        }),
-    );
-    Ok(Reopened {
-        change: url,
-        restored_base: base,
-        cost,
-    })
+    Ok(())
 }
 
 /// An open change request to close, and why.
@@ -1193,9 +1254,12 @@ fn outcome_word(outcome: RetargetOutcome) -> &'static str {
 
 /// A branch name a caller handed over, held to git's grammar before it reaches a host.
 fn branch_name(value: &str, what: &str) -> Result<String> {
-    Ref::try_from(value.to_owned())
-        .map(String::from)
-        .map_err(|reason| invalid(format!("{what} is {reason}")))
+    branch_ref(value, what).map(String::from)
+}
+
+/// `value` as a branch name git would accept, refused naming `what` it is otherwise.
+fn branch_ref(value: &str, what: &str) -> Result<Ref> {
+    Ref::try_from(value.to_owned()).map_err(|reason| invalid(format!("{what} is {reason}")))
 }
 
 /// One repository, resolved as far as the host that answers for it.

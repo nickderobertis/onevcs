@@ -4657,6 +4657,112 @@ fn the_amendment_declares_the_checkout_state_read_beside_the_history_module() {
     }
 }
 
+#[test]
+fn the_history_section_declares_the_working_tree_reads_and_change_request_history() {
+    // The surface a consumer that reaches git only through onevcs is written against.
+    use onevcs::history::{
+        self, ChangeFetch, ChangeNumber, FetchedChange, WorktreeFile, WorktreeFileKind,
+    };
+    use onevcs::{Result, Sha};
+    use std::num::NonZeroU64;
+    use std::path::{Path, PathBuf};
+
+    let _: fn(&Path) -> Result<Option<PathBuf>> = history::worktree_root;
+    let _: fn(&Path) -> Result<Vec<WorktreeFile>> = history::worktree_files;
+    let _: fn(&Path) -> Result<Option<String>> = history::shallow_remedy;
+    let _: fn(&Path, ChangeNumber) -> Result<Option<Sha>> = history::change_head;
+    type Fetch = fn(&Path, &[ChangeNumber]) -> Result<Vec<FetchedChange>>;
+    let _: Fetch = history::fetch_changes;
+    let file = |f: WorktreeFile| -> (PathBuf, WorktreeFileKind) { (f.path, f.kind) };
+    let _ = file;
+    let kind = |k: WorktreeFileKind| match k {
+        WorktreeFileKind::File | WorktreeFileKind::Symlink => (),
+    };
+    let _ = kind;
+    let number = |n: ChangeNumber| -> NonZeroU64 { n.0 };
+    let _ = number;
+    let fetched = |f: FetchedChange| -> (ChangeNumber, ChangeFetch) { (f.change, f.outcome) };
+    let _ = fetched;
+    let outcome = |o: ChangeFetch| -> Option<String> {
+        match o {
+            ChangeFetch::Available { head } => Some(head.0),
+            ChangeFetch::UnsupportedHost { identity } => Some(identity),
+            ChangeFetch::Denied { detail } | ChangeFetch::Unreachable { detail } => Some(detail),
+            ChangeFetch::NoOrigin | ChangeFetch::NotOnHost => None,
+            _ => None,
+        }
+    };
+    let _ = outcome;
+
+    // The trait implementations `docs/inferred-surface.md` promises a caller, and that a
+    // caller can build each struct: none of them is `#[non_exhaustive]`.
+    fn keyed<T: std::fmt::Debug + Clone + Ord + std::hash::Hash>() {}
+    fn copied<T: Copy>() {}
+    fn compared<T: std::fmt::Debug + Clone + Eq>() {}
+    keyed::<ChangeNumber>();
+    keyed::<WorktreeFile>();
+    keyed::<WorktreeFileKind>();
+    copied::<ChangeNumber>();
+    copied::<WorktreeFileKind>();
+    compared::<FetchedChange>();
+    compared::<ChangeFetch>();
+    let _ = WorktreeFile {
+        path: PathBuf::new(),
+        kind: WorktreeFileKind::File,
+    };
+    let _ = FetchedChange {
+        change: ChangeNumber(NonZeroU64::MIN),
+        outcome: ChangeFetch::NoOrigin,
+    };
+
+    let declarations = amendment_declaring("pub mod history");
+    let rustdoc =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/history.rs"))
+            .expect("the history module's source");
+    for declared in [
+        "pub fn worktree_root(start: &Path) -> Result<Option<PathBuf>>;",
+        "pub struct WorktreeFile {",
+        "pub path: PathBuf,          // relative to the root, `/`-separated as git spells it",
+        "pub kind: WorktreeFileKind,",
+        "pub enum WorktreeFileKind { File, Symlink }",
+        "pub fn worktree_files(repo: &Path) -> Result<Vec<WorktreeFile>>;",
+        "pub fn shallow_remedy(repo: &Path) -> Result<Option<String>>;",
+        "pub struct ChangeNumber(pub NonZeroU64);",
+        "pub fn change_head(repo: &Path, change: ChangeNumber) -> Result<Option<Sha>>;",
+        "pub fn fetch_changes(repo: &Path, changes: &[ChangeNumber]) -> Result<Vec<FetchedChange>>;",
+        "pub struct FetchedChange { pub change: ChangeNumber, pub outcome: ChangeFetch }",
+        "#[non_exhaustive]",
+        "pub enum ChangeFetch {",
+        "Available { head: Sha },",
+        "NoOrigin,",
+        "UnsupportedHost { identity: String },",
+        "NotOnHost,",
+        "Denied { detail: String },",
+        "Unreachable { detail: String },",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the history section no longer declares {declared:?}: {declarations}"
+        );
+        assert!(
+            rustdoc.contains(declared),
+            "the history module's rustdoc no longer states {declared:?}"
+        );
+    }
+    // The namespace the fetch writes and the host it supports are the contract's to
+    // state, since no caller names either.
+    let section = &regions().0;
+    for stated in [
+        "refs/onevcs/changes/<N>/head",
+        "GitHub is the one host it fetches change requests from",
+    ] {
+        assert!(
+            section.contains(stated),
+            "the contract no longer states {stated:?}"
+        );
+    }
+}
+
 /// The envelope fixture as a value, with the labels the contract stamps on it.
 fn envelope(source: &str, kind: &str) -> Envelope {
     serde_json::from_value(envelope_fixture(source, kind)).expect("the fixture deserializes")
@@ -13091,4 +13197,56 @@ fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contrac
         .expect("the contract names the artifact");
     let (artifact, _) = stated.split_once('`').expect("the name is closed");
     assert_eq!(fixture["artifact_name"], artifact);
+}
+
+#[test]
+fn a_reopen_that_restored_no_base_is_declared_and_serialized_as_the_amendment_spells_it() {
+    let declarations = amendment_declaring("pub struct ReopenRequest");
+    for declared in [
+        "pub restore_base_at: Option<Sha>,                    // omitted when None",
+        "pub struct Reopened { pub change: Url, pub restored_base: Option<String>, pub cost: \
+         ReadCost }",
+        "pub fn reopen_change(providers: &Providers, request: &ReopenRequest) -> \
+         Result<Reopened>;",
+    ] {
+        assert!(
+            declarations.contains(declared),
+            "the amendment no longer declares: {declared}"
+        );
+    }
+    let (amendments, _) = regions();
+    for stated in [
+        "onevcs change reopen <CHANGE> [--restore-base-at <COMMIT>] [--repo <R>] [--json]",
+        "`\"restored_base\": null` in `--json`",
+        "one `change-reopened` `{change_url, restored_base, at}`\n(both `null` for a reopen \
+         that restored no base)",
+    ] {
+        assert!(
+            amendments.contains(stated),
+            "the amendment no longer states: {stated}"
+        );
+    }
+
+    // The types are the declared ones — these literals stop compiling otherwise — and
+    // serialize as the amendment says: an absent commit omitted, an absent restored base
+    // written as `null`.
+    let change = url::Url::parse("https://github.com/acme-corp/stacked/pull/2").expect("a URL");
+    let request = onevcs::ReopenRequest {
+        repo: "github.com/acme-corp/stacked".to_owned(),
+        change: change.clone(),
+        restore_base_at: None,
+    };
+    let written = serde_json::to_value(&request).expect("a request serializes");
+    assert!(written.get("restore_base_at").is_none(), "{written}");
+    let read: onevcs::ReopenRequest = serde_json::from_value(written).expect("and reads back");
+    assert_eq!(read, request);
+    let reopened = onevcs::Reopened {
+        change,
+        restored_base: None,
+        cost: onevcs::ReadCost::default(),
+    };
+    let written = serde_json::to_value(&reopened).expect("an answer serializes");
+    assert_eq!(written.get("restored_base"), Some(&serde_json::Value::Null));
+    let read: onevcs::Reopened = serde_json::from_value(written).expect("and reads back");
+    assert_eq!(read, reopened);
 }

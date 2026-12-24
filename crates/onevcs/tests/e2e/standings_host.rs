@@ -776,6 +776,13 @@ impl Model {
             if !self.flag("reopen-ignored") && !self.flag("reopen-misreported") {
                 let _ = std::fs::remove_file(self.state.join(format!("closed-{number}")));
             }
+            // A host that answers a reopen as done and then holds it merged
+            // (`reopen-merges`), so only the read after the reopen says what it did.
+            if self.flag("reopen-merges") {
+                self.set(number, "PR_STATE", "MERGED");
+                self.set(number, "PR_MERGE_COMMIT", &field("PR_HEAD_SHA"));
+                self.set(number, "PR_MERGED_AT", "2026-01-01T00:00:00Z");
+            }
         }
         if call.fields.get("state").map(String::as_str) == Some("closed") {
             if merged {
