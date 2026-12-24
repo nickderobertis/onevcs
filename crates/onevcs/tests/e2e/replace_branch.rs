@@ -317,6 +317,32 @@ fn the_pre_push_hook_rules_on_the_rewritten_tree_once() {
 }
 
 #[test]
+fn an_origin_that_declines_the_push_is_reported_as_that_and_not_as_the_lease() {
+    let rewritten = Rewritten::new();
+    let before = rewritten.refs();
+    rewritten.world().install_pre_receive(
+        &rewritten.fixture.origin,
+        "echo 'this branch is protected' >&2; exit 1",
+    );
+    let output = rewritten.replace();
+    rewritten.refused(&output, 1, "this branch is protected", &before);
+    assert!(!stderr(&output).contains("the lease on"));
+    recorded_nothing(rewritten.world());
+}
+
+#[test]
+fn a_replacement_that_could_not_be_recorded_is_not_made() {
+    let rewritten = Rewritten::new();
+    let before = rewritten.refs();
+    // A file where the streams directory belongs, so no stream can be opened.
+    let streams = rewritten.world().home().join("streams");
+    assert!(!streams.exists(), "nothing has been recorded yet");
+    std::fs::write(&streams, "").expect("a file in the way");
+    let output = rewritten.replace();
+    rewritten.refused(&output, 2, "streams", &before);
+}
+
+#[test]
 fn an_open_change_request_and_every_other_branch_are_left_to_the_host() {
     let hosted = Hosted::new(REVIEWED);
     let world = &hosted.world;
