@@ -1495,7 +1495,11 @@ case "$subcommand" in
         if [ "$malformed" != "no-head" ]; then
           printf ',"head":{"ref":%s,"sha":"%s"}' "$(json_string "$PR_HEAD")" "$head_sha"
         fi
-        [ "$malformed" = "no-base" ] || printf ',"base":{"ref":%s}' "$(json_string "$PR_BASE")"
+        case "$malformed" in
+          no-base) ;;
+          bad-base) printf ',"base":{"ref":"not a..branch"}' ;;
+          *) printf ',"base":{"ref":%s}' "$(json_string "$PR_BASE")" ;;
+        esac
         [ "$malformed" = "no-draft-state" ] || printf ',"draft":%s' "$draft"
         if [ -f "$STATE/pr-$PR_NUMBER.title" ]; then
           printf ',"title":%s' "$(json_recorded "$STATE/pr-$PR_NUMBER.title")"

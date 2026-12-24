@@ -2207,7 +2207,7 @@ fn a_sessions_change_moved_onto_another_base_is_still_the_one_it_reads_and_descr
 }
 
 #[test]
-fn a_listing_that_does_not_say_which_base_a_change_is_into_is_refused_rather_than_guessed() {
+fn a_listing_with_no_base_or_one_that_is_no_branch_name_is_refused_rather_than_guessed() {
     let hosted = Hosted::new(REVIEWED);
     let token = hosted.change("feature/baseless", "feat: add the baseless thing");
     hosted
@@ -2216,18 +2216,27 @@ fn a_listing_that_does_not_say_which_base_a_change_is_into_is_refused_rather_tha
         .args(["publish", &token, "--draft"])
         .assert()
         .success();
-    hosted.world.answer_malformed("no-base");
+    for (malformed, refusal) in [
+        (
+            "no-base",
+            "GitHub listed change request 1 with no base branch",
+        ),
+        (
+            "bad-base",
+            "the base GitHub listed change request 1 into, \"not a..branch\" is a name git would \
+             not accept",
+        ),
+    ] {
+        hosted.world.answer_malformed(malformed);
 
-    let output = hosted
-        .world
-        .onevcs()
-        .args(["change", "show", &token])
-        .output()
-        .expect("the binary runs");
-    let said = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{said}");
-    assert!(
-        said.contains("GitHub listed change request 1 with no base branch"),
-        "{said}"
-    );
+        let output = hosted
+            .world
+            .onevcs()
+            .args(["change", "show", &token])
+            .output()
+            .expect("the binary runs");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{malformed}: {said}");
+        assert!(said.contains(refusal), "{malformed}: {said}");
+    }
 }

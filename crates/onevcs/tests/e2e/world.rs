@@ -934,7 +934,8 @@ impl World {
     /// answers one without `mergeable`, which is a host that will not say whether the
     /// change can merge — neither a conflict nor a clean merge.
     ///
-    /// `no-base` lists change requests without the branch each is into, and
+    /// `no-base` lists change requests without the branch each is into, `bad-base` lists
+    /// each into a name git would not accept, and
     /// `run-without-a-file` answers a workflow run's record with no workflow file.
     ///
     /// `classic-protection-refused` is a credential without administration rights

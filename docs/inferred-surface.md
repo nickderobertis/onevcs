@@ -911,27 +911,17 @@ the readers and writers around it are all still private. Widening any of them, o
 naming the constant in `docs/contract.md`, is a contract amendment and not a
 decision to take in passing.
 
-## One head, one change request: the lookup the contract left at head and base
+## One head, one change request: what the contract leaves to inference
 
-The contract has a publication reuse "an open one from the same head into the same base
-(`find_changes`, unchanged and open-only)". That lookup opened a second change request
-whenever a draft's parent moved (onevcs#790), so the planner directed that open changes
-be resolved by head alone, and `RemoteHost` gains one defaulted read for it,
-`find_open_changes_from`, whose signature and documentation are in
-`crates/onevcs/src/host.rs`. `find_changes` keeps its signature and its answer. What was inferred:
+The contract has a publication resolve a head's open change request whatever its base, by
+`RemoteHost::find_open_changes_from`: when one is reused and moved, and when several are
+refused, are its rules and are not restated here. What was inferred beside them:
 
-- **Each answer carries the base the host reports**, read off the entry's own
-  `base.ref`. An entry that has no base is refused, never answered with the base
-  somebody asked for.
-- **The default is the unimplemented-seam refusal, and a caller asks `find_changes`
-  for the resolved base after it.** An implementation written against the earlier
-  surface goes on publishing exactly as before.
-- **One open change is reused, and several are refused, naming each.** A publication
-  moves the one it reuses onto the base it resolved with `retarget_change`, carrying its
-  `--body`/`--body-file` in the same write, and records `change-retargeted` on its own
-  stream with the payload `change retarget` records. A host that refuses the move
-  refuses the publication, and nothing is opened in its place. `change show` and
-  `change describe` read the session's change by the same rule and move nothing.
+- **A base the host does not report, or reports as no branch name git accepts, refuses the
+  listing**, never answered with the base somebody asked for.
+- **A move carries the publication's `--body`/`--body-file` in the same write**, and records
+  `change-retargeted` on the publication's own stream with the payload `change retarget`
+  records.
 - **`publish-branch` resumes a verified change only while it is still into the base
   it was verified against.** One moved elsewhere takes the whole path, which moves it
   back.

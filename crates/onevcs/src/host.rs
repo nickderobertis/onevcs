@@ -1504,16 +1504,22 @@ impl GitHub {
             // ever answered with.
             let base = match base {
                 Some(base) => base.to_owned(),
-                None => item
-                    .pointer("/base/ref")
-                    .and_then(serde_json::Value::as_str)
-                    .filter(|reported| !reported.is_empty())
-                    .ok_or_else(|| {
-                        invalid(format!(
-                            "GitHub listed change request {number} with no base branch: {item}"
-                        ))
-                    })?
-                    .to_owned(),
+                None => {
+                    let reported = item
+                        .pointer("/base/ref")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|reported| !reported.is_empty())
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "GitHub listed change request {number} with no base branch: {item}"
+                            ))
+                        })?;
+                    addressable_branch(
+                        reported,
+                        &format!("the base GitHub listed change request {number} into,"),
+                    )?;
+                    reported.to_owned()
+                }
             };
             let text = |name: &str| match item.get(name) {
                 // GitHub answers an empty body as null; a title is never empty.

@@ -8565,22 +8565,30 @@ publication makes on the host — its push, the opening of a change request, and
 merge — and a cancelled publication makes none of them. The engine decides when to cancel;
 `onevcs` owns which effects a cancellation stops. Nothing already done is undone.
 
-Before a publication opens a change request it reuses an open one from the same head into
-the same base (`find_changes`, unchanged and open-only), and a landing this host recorded
-for the branch's change request is reconciled from the host's `merged_head` as before. A
+Before a publication opens a change request it looks for the open ones from its head,
+**whatever their base** (`RemoteHost::find_open_changes_from`, recorded from onevcs#790). It
+reuses exactly one, moving it with `retarget_change` onto the base it resolved where its base
+differs. It refuses several, naming each, and refuses where the host refuses that move; in
+neither case does it open another. `change show` and `change describe` find a session's change
+by the same rule and move nothing. A host that answers the lookup `NotImplemented`, its
+default, is asked `find_changes` for the resolved base, which is unchanged and open-only. A
+landing this host recorded for the branch's change request is reconciled from the host's
+`merged_head` as before. A
 branch whose content the base already carries is `NothingToPublish`, whether the delivery
 left its branch on the origin or deleted it.
 
-`RemoteHost` gains one defaulted read, for the one case none of that resolves — a branch
+`RemoteHost` gains `find_open_changes_from` for that lookup, each answer carrying the base the
+host reports, and `find_merged_changes` for the one case none of it resolves — a branch
 merged, deleted from the origin, and with no change request URL recorded anywhere:
 
 ```rust
 pub trait RemoteHost {                                 // beside find_changes:
     fn find_merged_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>>;  // default: NotImplemented
+    fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>>;           // default: NotImplemented
 }
 ```
 
-It answers **every merged change request** from exactly `head` into exactly `base`,
+`find_merged_changes` answers **every merged change request** from exactly `head` into exactly `base`,
 however many pages the host's answer takes, each with the head the host reports merging
 (`head_sha`), which `merged_head` / `merged_at` verify. An empty answer means the host
 answered completely and holds no such merge. A refusal — `NotImplemented` from a host
