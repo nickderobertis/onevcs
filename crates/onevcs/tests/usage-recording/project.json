@@ -48,6 +48,7 @@
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage/calls.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage/desk.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage/header_forms.rs",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/usage/header_forms/lists.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/usage/unix.rs",
       "{workspaceRoot}/crates/onevcs/tests/e2e/programs/gh_debug.rs",
       "{workspaceRoot}/crates/onevcs/tests/fixtures/gh-debug/*.txt",

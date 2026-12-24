@@ -246,6 +246,9 @@ fn cost(request: &Request, outcome: Outcome, source: RateLimitSource) -> Cost {
         (0, CostBasis::NotRun)
     } else if source == RateLimitSource::RateLimitEndpoint {
         (0, CostBasis::Uncharged)
+    } else if !graphql && request.authorized && request.status.is_some_and(|s| s.code() == 304) {
+        // GitHub does not count an authorized conditional request answered not modified.
+        (0, CostBasis::Uncharged)
     } else if !graphql {
         (1, CostBasis::Counted)
     } else if let Some(points) = reported() {

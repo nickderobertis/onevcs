@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::Digest as _;
 use time::OffsetDateTime;
 
-#[path = "../e2e/usage/header_forms.rs"]
+#[path = "../e2e/usage/header_forms/lists.rs"]
 mod header_forms;
 
 /// `gh` itself, or the pass-through in front of it.

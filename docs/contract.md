@@ -8748,7 +8748,14 @@ them. Nothing is summed across owners or windows.
   `reset`'s highest reading is then given with its fingerprints. A `GET /rate_limit`
   reading sets no total, window or exhaustion, and is given beside the window.
 - Recorded spend is the sum of `cost.amount`, in points for `graphql` and requests
-  otherwise, and "at least" where a cost is a `lower-bound`.
+  otherwise, and "at least" where a cost is a `lower-bound`. Each record's cost is decided
+  by its basis: `not-run` (a `rate-limited` refusal or a `cached` answer) is 0; `uncharged`
+  is 0, and is a `GET /rate_limit` or an authenticated REST request answered `304 Not
+  Modified`, neither of which GitHub's documentation counts against the primary limit
+  (its conditional-request documentation says so of the second); `counted` is any other
+  REST request, unauthenticated `304`s included, at 1; `reported` is the `rateLimit.cost` a
+  GraphQL response carried; and `lower-bound` is a GraphQL request that carried none, at
+  1, its documented minimum.
 - The remainder is the total less the recorded spend, never below 0, "at most" where the
   spend is "at least": spend the report did not read, attributed to nobody. Where other
   owners may be the same account it runs from the lowest to the highest remainder over
@@ -9005,7 +9012,12 @@ it. The real one is `ONEVCS_USAGE_REAL_GH`, an absolute path, where that is set,
 `gh` on `PATH` that is no shim. Where there is none it exits `127`, as a shell does.
 
 **The shim** is a `gh`, and on Windows a `gh.cmd` too, that runs `onevcs gh` by the absolute path
-of the `onevcs` that installed it. `install` makes `DIR` where it is not there, replaces a shim
+of the `onevcs` that installed it, while that is an executable file. Where it is not — that
+`onevcs` was removed — the shim runs the real `gh` with the same arguments and standard streams
+and exits as it does, recording nothing: `ONEVCS_USAGE_REAL_GH` where that is set, else the
+first `gh` on `PATH` that lies outside the shim's own directory and carries no shim's mark.
+Where there is none it exits `127` with a message naming the `onevcs` that is gone and the `gh`
+that is missing, and never runs itself. `install` makes `DIR` where it is not there, replaces a shim
 already in it, and refuses with exit 2, writing nothing, where either name is anything else.
 `remove` deletes the shim alone, and refuses where all that is there is somebody else's `gh`.
 Both print each file they wrote or deleted. `ONEVCS_USAGE_DISABLE=1`, or the real `gh`'s own path,
