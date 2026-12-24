@@ -7,13 +7,15 @@
 //! test binary built for coverage cannot measure that. Its whole input is the state
 //! root `ONEVCS_HOME` names and three arguments:
 //!
-//! `recoverable_latency [--launcher NAME] [--selection host] [--holders REPO] --calls N --mode warm|cold|uncached|once`
+//! `recoverable_latency [--launcher NAME] [--selection host] [--holders REPO] --calls N --mode warm|cold|uncached|once [--retain-kib N]`
 //!
 //! `--selection host` asks the unfiltered Decision read in place of a launcher's rows.
 //! `--holders REPO` asks who holds that repository, the read a launcher makes before
 //! work can start, in place of either.
 //! `once` makes `N` calls with no priming and nothing cleared, for a caller that sets
 //! the state each call starts from.
+//! `--retain-kib N` keeps `N` KiB resident after every timed call, so that the check on
+//! what a repeated read retains can be seen to fail.
 //!
 //! - `warm`: one untimed priming call, then `N` timed calls over unchanged state.
 //! - `cold`: every proof and index cache under the state root removed before each of
@@ -30,7 +32,7 @@
 //! read or the caches it clears failed.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -172,6 +174,7 @@ struct Arguments {
     asked: Asked,
     calls: NonZeroUsize,
     mode: Mode,
+    retain_kib: Option<NonZeroU16>,
 }
 
 /// A launcher label's value as the label grammar takes one: any one line, the empty
@@ -204,6 +207,7 @@ fn arguments() -> Result<Arguments, String> {
     let mut holders = None;
     let mut calls = None;
     let mut mode = None;
+    let mut retain_kib = None;
     let mut given = std::env::args().skip(1);
     while let Some(flag) = given.next() {
         let value = given
@@ -233,6 +237,14 @@ fn arguments() -> Result<Arguments, String> {
                     }
                 })
             }
+            "--retain-kib" => {
+                retain_kib = Some(value.parse::<NonZeroU16>().map_err(|_| {
+                    format!(
+                        "--retain-kib {value:?} is not a count from 1 to {}",
+                        u16::MAX
+                    )
+                })?)
+            }
             _ => return Err(format!("unexpected argument {flag} {value}")),
         }
     }
@@ -252,6 +264,7 @@ fn arguments() -> Result<Arguments, String> {
         asked,
         calls: calls.ok_or("--calls is required")?,
         mode,
+        retain_kib,
     })
 }
 
@@ -325,6 +338,7 @@ fn run() -> Result<serde_json::Value, Failure> {
     // of what a later call's resident memory reads.
     let mut samples = Vec::with_capacity(arguments.calls.get());
     let mut last = Vec::new();
+    let mut retained = Vec::new();
     for _ in 0..arguments.calls.get() {
         if arguments.mode == Mode::Cold {
             clear()?;
@@ -333,6 +347,10 @@ fn run() -> Result<serde_json::Value, Failure> {
         let (_, before) = resources();
         let started = Instant::now();
         let rows = read()?;
+        if let Some(kib) = arguments.retain_kib {
+            // Written rather than zeroed: untouched zero pages are never resident.
+            retained.push(vec![1_u8; usize::from(kib.get()) * 1024]);
+        }
         // Timed through the settling as well, so that a sample is never shorter than
         // the time until the read's threads are gone; where nothing is left exiting
         // it is one more reading of the figures.
@@ -356,6 +374,8 @@ fn run() -> Result<serde_json::Value, Failure> {
             threads,
         });
     }
+    // Held to here, past the last reading, or the optimizer may drop it unwritten.
+    std::hint::black_box(&retained);
     let hex = |digest: &[u8; 32]| {
         digest
             .iter()
