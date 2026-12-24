@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use crate::error::{self, Error, Result};
 use crate::host::Sha;
 use crate::recovery_cache::{EntryName, Found};
+use crate::workspace::Ref;
 use crate::{ids, lock};
 
 mod kept;
@@ -3212,7 +3213,7 @@ fn advertised_head(cwd: &Path, remote: &str) -> Result<Option<String>> {
 pub struct BasesNow {
     /// The branch the remote's own HEAD names, and `None` where that HEAD names no
     /// branch the remote has.
-    pub default: Option<String>,
+    pub default: Option<Ref>,
     /// Whether the remote has the branch it was asked about.
     pub has_registered: bool,
 }
@@ -3221,16 +3222,23 @@ pub struct BasesNow {
 /// every time.
 ///
 /// Where [`default_branch`] answers from the checkout's record of it and falls back to
-/// local knowledge, this refuses a remote that would not answer: it is what a verb asks
-/// before deciding a branch is *not* the default one.
+/// local knowledge, this refuses a remote that would not answer, or that names a branch no
+/// verb could be given: it is what a verb asks before deciding a branch is *not* the
+/// default one.
 pub fn bases_now(cwd: &Path, remote: &str, registered: &str) -> Result<BasesNow> {
     let reference = format!("refs/heads/{registered}");
     let listing = checked(
         &["ls-remote", "--symref", remote, "HEAD", &reference],
         Some(cwd),
     )?;
+    let default = symbolic_head(&listing.stdout)
+        .map(Ref::try_from)
+        .transpose()
+        .map_err(|reason| Error::Invalid {
+            reason: format!("the default branch the remote {remote:?} names is unusable: {reason}"),
+        })?;
     Ok(BasesNow {
-        default: symbolic_head(&listing.stdout),
+        default,
         has_registered: listing.stdout.lines().any(|line| {
             line.split_once('\t')
                 .is_some_and(|(id, named)| named == reference && ObjectId::parse(id).is_some())

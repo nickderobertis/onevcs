@@ -384,7 +384,7 @@ fn an_origin_that_cannot_say_which_branch_is_its_default_refuses_the_verb() {
 }
 
 #[test]
-fn an_origin_whose_head_names_no_branch_it_has_refuses_the_verb() {
+fn an_origin_whose_head_names_no_usable_branch_refuses_the_verb() {
     let rewritten = Rewritten::new();
     let world = rewritten.world();
     let origin = &rewritten.fixture.origin;
@@ -409,6 +409,17 @@ fn an_origin_whose_head_names_no_branch_it_has_refuses_the_verb() {
     refused();
     world.git(origin, &["update-ref", "--no-deref", "HEAD", &main]);
     refused();
+    // A default branch no verb could be given, which a remote may still name.
+    world.git(origin, &["update-ref", "refs/heads/-dashed", &main]);
+    world.git(origin, &["symbolic-ref", "HEAD", "refs/heads/-dashed"]);
+    let before = rewritten.refs();
+    let output = rewritten.replace();
+    rewritten.refused(
+        &output,
+        2,
+        "\"-dashed\" is a name git would not accept",
+        &before,
+    );
     recorded_nothing(world);
 
     // The advice in the refusal is what lets the verb through.

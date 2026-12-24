@@ -12376,7 +12376,7 @@ fn check_visibility_amendment_states_the_surface_the_crate_exports() {
     );
 }
 
-/// The fields a `pub struct` the amendment section declares, in order, each as
+/// The fields a `pub struct` a section declares, in order, each as
 /// `name: Type` — read off both spellings it uses, the one-line `{ pub a: A, pub b: B }`
 /// and one field a line.
 fn documented_fields(section: &str, name: &str) -> Vec<String> {
@@ -13235,17 +13235,77 @@ fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contrac
     assert_eq!(fixture["artifact_name"], artifact);
 }
 
+/// One command's usage line as its parser states it: each argument in the parser's order,
+/// an optional one in brackets and a repeatable one followed by an ellipsis.
+fn usage_of(name: &str) -> String {
+    let parser = Cli::command();
+    let command = parser
+        .find_subcommand(name)
+        .unwrap_or_else(|| panic!("the parser has `{name}`"));
+    let mut usage = format!("onevcs {name}");
+    for arg in command
+        .get_arguments()
+        .filter(|arg| arg.get_long() != Some("help"))
+    {
+        let long = arg.get_long().map(|long| format!("--{long}"));
+        let value = arg.get_action().takes_values().then(|| {
+            let [value] = arg.get_value_names().expect("its value is named") else {
+                panic!("{arg:?} takes one value at a time");
+            };
+            format!("<{value}>")
+        });
+        let spelled = [long, value].into_iter().flatten().collect::<Vec<_>>();
+        let spelled = spelled.join(" ");
+        let spelled = if arg.is_required_set() {
+            spelled
+        } else {
+            format!("[{spelled}]")
+        };
+        let repeats = matches!(arg.get_action(), clap::ArgAction::Append);
+        usage.push_str(&format!(" {spelled}{}", if repeats { "..." } else { "" }));
+    }
+    usage
+}
+
+#[test]
+fn the_branch_replacement_amendment_states_the_command_and_the_function_as_they_are() {
+    let documented = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs replace-branch "))
+        .expect("the amendment spells the `replace-branch` usage");
+    assert_eq!(documented.trim(), usage_of("replace-branch"));
+
+    // Each signature is read off its own declaration, up to what ends it there.
+    let signature = |source: &str, ends: char| -> String {
+        let (_, after) = source
+            .split_once("pub fn replace_branch(")
+            .expect("it declares the function");
+        let (signature, _) = after.split_once(ends).expect("the signature ends");
+        let compact: String = signature.split_whitespace().collect();
+        compact.replace(",)", ")")
+    };
+    assert_eq!(
+        signature(&amendment_declaring("pub struct ReplaceBranchRequest"), ';'),
+        signature(&repo_file("crates/onevcs/src/lib.rs"), '{'),
+    );
+}
+
 #[test]
 fn the_branch_replacement_types_carry_exactly_the_fields_the_amendment_declares() {
     let declarations = amendment_declaring("pub struct ReplaceBranchRequest");
+    let source = repo_file("crates/onevcs/src/replace_branch.rs");
+    // Name, type and order alike, each read off its own declaration.
+    for name in ["ReplaceBranchRequest", "ReplacedBranch"] {
+        assert_eq!(
+            documented_fields(&declarations, name),
+            documented_fields(&source, name),
+            "{name}"
+        );
+    }
     let declared = |name: &str| -> BTreeSet<String> {
-        let (_, body) = declarations
-            .split_once(&format!("pub struct {name} {{"))
-            .expect("the amendment declares it");
-        let (body, _) = body.split_once("\n}").expect("its body closes");
-        body.lines()
-            .filter_map(|line| line.trim().strip_prefix("pub "))
-            .filter_map(|line| line.split_once(':'))
+        documented_fields(&declarations, name)
+            .iter()
+            .filter_map(|field| field.split_once(':'))
             .map(|(field, _)| field.to_owned())
             .collect()
     };

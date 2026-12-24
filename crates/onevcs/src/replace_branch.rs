@@ -182,7 +182,7 @@ fn refuse_a_base(resolution: &Resolution, branch: &str) -> Result<String> {
     }
     let now = git::bases_now(&resolution.publication, ORIGIN, &registered)?;
     match now.default {
-        Some(default) if default == branch => Err(refused(format!(
+        Some(default) if *default == *branch => Err(refused(format!(
             "{branch:?} is the default branch of the origin of {}, and a base branch is never \
              replaced",
             resolution.key

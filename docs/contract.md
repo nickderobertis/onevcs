@@ -9187,7 +9187,7 @@ had no verb to reach its origin, only a raw forced push that nothing checks or r
 Rewriting stays the caller's: the verb filters and changes no content. Additive.
 
 ```
-onevcs replace-branch <BRANCH> --repo <REPO> --expect <COMMIT> --with <COMMIT> [--term-scope <identity>]... [--term-scope-empty]
+onevcs replace-branch <BRANCH> --repo <REPO> --expect <COMMIT> --with <COMMIT> [--term-scope <IDENTITY>]... [--term-scope-empty]
 ```
 
 ```rust
@@ -9206,7 +9206,7 @@ pub struct ReplacedBranch {
     pub new_head: Sha,
 }
 /// The library form of `onevcs replace-branch`.
-pub fn replace_branch(providers: &Providers, request: &ReplaceBranchRequest) -> Result<ReplacedBranch>;
+pub fn replace_branch(providers: &Providers<'_>, request: &ReplaceBranchRequest) -> Result<ReplacedBranch>;
 ```
 
 - **The push is `--force-with-lease` on `expected_head`** and writes that one ref. It runs
