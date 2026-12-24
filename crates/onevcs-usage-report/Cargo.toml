@@ -1,7 +1,7 @@
 [package]
 name = "onevcs-usage-report"
 # Versioned by release-plz on its own, like `onevcs-usage`: `onevcs` names a version of it.
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -21,7 +21,7 @@ path = "src/lib.rs"
 [dependencies]
 flate2 = { workspace = true }
 # The records a report reads. The version is what the registry resolves.
-onevcs-usage = { path = "../onevcs-usage", version = "0.1.1" }
+onevcs-usage = { path = "../onevcs-usage", version = "0.1.2" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

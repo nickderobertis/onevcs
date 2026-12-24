@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.1](https://github.com/nickderobertis/onevcs/compare/v0.78.0...v0.78.1) - 2026-12-24
+
+### Fixed
+
+- *(publish)* keep one change request per head when its stack base moves, and settle path-filter skips ([#844](https://github.com/nickderobertis/onevcs/pull/844))
+- *(workspace)* clear untracked nested repositories from returned slots and refuse preserving undeclared submodules ([#846](https://github.com/nickderobertis/onevcs/pull/846))
+- *(usage)* run the real gh when the shim's recorder is gone, and charge nothing for authenticated 304 replies ([#843](https://github.com/nickderobertis/onevcs/pull/843))
+
 ## [0.78.0](https://github.com/nickderobertis/onevcs/compare/v0.77.1...v0.78.0) - 2026-12-23
 
 ### Added

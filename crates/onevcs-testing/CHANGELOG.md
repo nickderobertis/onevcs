@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.19](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.18...onevcs-testing-v0.23.19) - 2026-12-24
+
+### Fixed
+
+- *(publish)* keep one change request per head when its stack base moves, and settle path-filter skips ([#844](https://github.com/nickderobertis/onevcs/pull/844))
+
 ## [0.23.9](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.8...onevcs-testing-v0.23.9) - 2026-12-16
 
 ### Added
