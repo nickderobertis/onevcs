@@ -771,13 +771,32 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let _ = remote.change_standings("main", std::slice::from_ref(&change.id));
     let _ = remote.review_standings("main", &[(change.id.clone(), None)]);
     let _ = remote.follow_checks(&[(change.id.clone(), change.head_sha.clone())]);
+    let _ = remote.reruns_on_ready(&change, &check);
+    let _ = remote.same_workflow(&change, &check, &check);
+    let from_head = remote
+        .find_open_changes_from("feature/one")
+        .expect("listed by head");
+    assert_eq!(from_head, vec![change.clone()], "found whatever its base");
     let _ = remote.retarget_change(&change.id, "release", Some("Moved."));
-    let _ = remote.merge(&change, MergePolicy::ChangeDirect);
+    let moved = remote
+        .find_open_changes_from("feature/one")
+        .expect("listed by head");
+    assert_eq!(moved.len(), 1, "still found once its base moved: {moved:?}");
+    let merged = remote.merge(&change, MergePolicy::ChangeDirect);
     let _ = remote.merged_at(&change);
     let _ = remote.merged_head(&change);
     let _ = remote.merge_time(&change);
+    assert!(matches!(merged, Ok(MergeOutcome::Merged(_))), "{merged:?}");
+    let after = remote
+        .find_open_changes_from("feature/one")
+        .expect("listed");
+    assert!(after.is_empty(), "a merged change is not open: {after:?}");
     let closed = open(remote.as_ref(), "feature/two", "main");
     host.close_unmerged(&closed.id).expect("a person closes it");
+    let shut = remote
+        .find_open_changes_from("feature/two")
+        .expect("listed");
+    assert!(shut.is_empty(), "a closed change is not open: {shut:?}");
     let _ = remote.reopen_change(&closed.id);
     let withdrawn = open(remote.as_ref(), "feature/three", "main");
     let _ = remote.close_change(&withdrawn.id, "Withdrawn.");
@@ -796,7 +815,20 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let charge = |method: &str| -> Vec<&HostCall> {
         ledger.iter().filter(|call| call.method == method).collect()
     };
-    for method in ["read_standing_comment", "upsert_standing_comment"] {
+    assert_eq!(
+        charge("find_open_changes_from")[0].charge,
+        ReadCost {
+            graphql_points: 0,
+            rest_requests: 1,
+        },
+        "one REST listing, as GitHub asks it",
+    );
+    for method in [
+        "read_standing_comment",
+        "upsert_standing_comment",
+        "reruns_on_ready",
+        "same_workflow",
+    ] {
         assert_eq!(charge(method)[0].charge, ReadCost::default());
         assert_eq!(charge(method)[0].changes, vec![change.id.clone()]);
     }

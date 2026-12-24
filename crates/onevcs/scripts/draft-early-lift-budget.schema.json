@@ -134,6 +134,12 @@
           "format": "uint64",
           "minimum": 0
         },
+        "classification_requests": {
+          "description": "The requests classifying skipped required checks took — each run's record and each\nworkflow file at the head commit.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "wall_ms": {
           "type": "integer",
           "format": "uint64",
@@ -151,6 +157,7 @@
         "activity_reads",
         "reused_reads",
         "activity_requests",
+        "classification_requests",
         "wall_ms"
       ]
     },
@@ -163,7 +170,7 @@
           "const": "needs-gated"
         },
         {
-          "description": "(ii) A required check skipped on the draft and a run in progress with no\nincomplete check from the grace window on, then one empty answer that lifts it,\nthen no post-lift run and work in progress again on the same head to the bound.",
+          "description": "(ii) A required check skipped on the draft and a run in progress with no\nincomplete check from the grace window on, then one empty answer that lifts it,\nthen no post-lift run and work in progress again on the same head to the bound.\nThe skip is classified on the draft — its workflow runs on `ready_for_review`, so\nit awaits that run — and that classification holds across every later poll.",
           "type": "string",
           "const": "two-phase"
         },

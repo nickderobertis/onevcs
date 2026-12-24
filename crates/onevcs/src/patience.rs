@@ -202,6 +202,23 @@ impl RemoteHost for Patient<'_> {
         self.ask(|| self.host.find_changes(head, base))
     }
 
+    fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>> {
+        self.ask(|| self.host.find_open_changes_from(head))
+    }
+
+    fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool> {
+        self.ask(|| self.host.reruns_on_ready(cr, check))
+    }
+
+    fn same_workflow(
+        &self,
+        cr: &ChangeRequest,
+        one: &Check,
+        other: &Check,
+    ) -> Result<Option<bool>> {
+        self.ask(|| self.host.same_workflow(cr, one, other))
+    }
+
     // `find_merged_changes` is deliberately not forwarded: no publication asks it, and
     // the trait's default — unanswered, never "nothing merged" — is the safe answer if
     // one ever does through this wrapper.

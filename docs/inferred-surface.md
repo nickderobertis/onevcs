@@ -911,6 +911,21 @@ the readers and writers around it are all still private. Widening any of them, o
 naming the constant in `docs/contract.md`, is a contract amendment and not a
 decision to take in passing.
 
+## One head, one change request: what the contract leaves to inference
+
+The contract has a publication resolve a head's open change request whatever its base, by
+`RemoteHost::find_open_changes_from`: when one is reused and moved, and when several are
+refused, are its rules and are not restated here. What was inferred beside them:
+
+- **A base the host does not report, or reports as no branch name git accepts, refuses the
+  listing**, never answered with the base somebody asked for.
+- **A move carries the publication's `--body`/`--body-file` in the same write**, and records
+  `change-retargeted` on the publication's own stream with the payload `change retarget`
+  records.
+- **`publish-branch` resumes a verified change only while it is still into the base
+  it was verified against.** One moved elsewhere takes the whole path, which moves it
+  back.
+
 ## Open questions for the planner
 
 These are reported rather than resolved. One that has since been resolved is kept

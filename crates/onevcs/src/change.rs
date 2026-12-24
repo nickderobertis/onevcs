@@ -275,14 +275,15 @@ impl<'a> Addressed<'a> {
         })
     }
 
-    /// The open change request from the session's branch into the base its
-    /// publication resolves, if the host holds one.
+    /// The open change request from the session's branch, if the host holds one —
+    /// whatever base it is into, by the one rule its publication adopts a change by, so a
+    /// change somebody moved onto another parent is still the session's.
     fn find(&self) -> Result<Option<ChangeRequest>> {
-        Ok(self
-            .host
-            .find_changes(&self.record.session.branch, &self.base)?
-            .into_iter()
-            .next())
+        crate::host::the_open_change_from(
+            self.host.as_ref(),
+            &self.record.session.branch,
+            &self.base,
+        )
     }
 
     /// The session's change request, or the refusal that there is none — naming the

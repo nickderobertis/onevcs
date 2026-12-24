@@ -1,6 +1,6 @@
 api repos/acme-corp/hosted --include 
 api user --include 
-api repos/acme-corp/hosted/pulls?head=acme-corp%3Afeature%2Fcloses-late&base=main&state=open&per_page=100 --include 
+api repos/acme-corp/hosted/pulls?head=acme-corp%3Afeature%2Fcloses-late&state=open&per_page=100 --include 
 pr create --repo acme-corp/hosted --head feature/closes-late --base main --title feat: add the thing that closes two issues --body 
 api repos/acme-corp/hosted/pulls/1 --include 
 api repos/acme-corp/hosted/rules/branches/main 

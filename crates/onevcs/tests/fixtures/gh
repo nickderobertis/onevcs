@@ -359,6 +359,12 @@ fi
 if [ -f "$STATE/runs.rows.after-ready" ] && ls "$STATE"/ready-* >/dev/null 2>&1; then
   RUNS="$STATE/runs.rows.after-ready"
 fi
+# A phase may say what stands once a change is lifted too, so a run a lift started can
+# move on after it: the phase's own `*.after-ready` rows take over from the ones above.
+if [ -n "$PHASE" ] && ls "$STATE"/ready-* >/dev/null 2>&1; then
+  if [ -f "$PHASE/checks.rows.after-ready" ]; then CHECKS="$PHASE/checks.rows.after-ready"; fi
+  if [ -f "$PHASE/runs.rows.after-ready" ]; then RUNS="$PHASE/runs.rows.after-ready"; fi
+fi
 # When each run started, which is a run's own identity: the rows a lift or a flip
 # brings in are runs of their own, so they report a start the rows before them did
 # not — which is how GitHub tells a re-run from the run it replaced.
@@ -905,6 +911,49 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         # it was never shown.
         if [ "$malformed" = "actions-only-truncated" ]; then total=$((listed + 1)); fi
         conditional_json "$(printf '{"total_count":%s,"jobs":[%s]}' "$total" "$rows")" ;;
+      */actions/runs/*)
+        # GitHub's "Get a workflow run": the run whose id is its row in `runs.rows` (the
+        # one completed `ci` run where a world lists none), on the head a change request
+        # here is at, naming the workflow file it ran from as `.github/workflows/<name>.yml`.
+        asked_run="${path##*/}"
+        slug="${path#repos/}"; slug="${slug%%/actions/*}"
+        head_sha=""
+        for record in "$STATE"/pr-*.env; do
+          [ -e "$record" ] || continue
+          head_sha="$( . "$record"; head_seen "$PR_HEAD_SHA" "$PR_HEAD" )"
+        done
+        found=""; id=0
+        if [ -f "$RUNS" ]; then
+          while IFS='|' read -r name status conclusion; do
+            [ -n "$name" ] || continue
+            id=$((id + 1))
+            [ "$id" = "$asked_run" ] && found="$name|$status|$conclusion"
+          done <"$RUNS"
+        elif [ "$asked_run" = "1" ]; then
+          found="ci|completed|success"
+        fi
+        if [ -z "$found" ]; then
+          printf 'gh: Not Found (HTTP 404)\n' >&2
+          exit 1
+        fi
+        IFS='|' read -r name status conclusion <<<"$found"
+        if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
+        file=",\"path\":\".github/workflows/$name.yml\""
+        if [ "$malformed" = "run-without-a-file" ]; then file=""; fi
+        printf '{"id":%s,"name":"%s"%s,"head_sha":"%s","event":"pull_request","status":"%s","conclusion":%s,"html_url":"https://github.com/%s/actions/runs/%s"}\n' \
+          "$asked_run" "$name" "$file" "$head_sha" "$status" "$entry" "$slug" "$asked_run"
+        exit 0 ;;
+      */contents/.github/workflows/*)
+        # A workflow file as it stands at a commit, handed over raw: the one a journey
+        # wrote as `workflows/<name>`, whatever the commit. A world that wrote none has
+        # no such file, which GitHub says as a 404.
+        file="$STATE/workflows/${path##*/}"
+        if [ ! -f "$file" ]; then
+          printf 'gh: Not Found (HTTP 404)\n' >&2
+          exit 1
+        fi
+        cat "$file"
+        exit 0 ;;
       */actions/jobs/*/logs)
         job="${path%/logs}"; job="${job##*/}"
         job_log "$job"
@@ -1445,7 +1494,11 @@ case "$subcommand" in
         if [ "$malformed" != "no-head" ]; then
           printf ',"head":{"ref":%s,"sha":"%s"}' "$(json_string "$PR_HEAD")" "$head_sha"
         fi
-        printf ',"base":{"ref":%s}' "$(json_string "$PR_BASE")"
+        case "$malformed" in
+          no-base) ;;
+          bad-base) printf ',"base":{"ref":"not a..branch"}' ;;
+          *) printf ',"base":{"ref":%s}' "$(json_string "$PR_BASE")" ;;
+        esac
         [ "$malformed" = "no-draft-state" ] || printf ',"draft":%s' "$draft"
         if [ -f "$STATE/pr-$PR_NUMBER.title" ]; then
           printf ',"title":%s' "$(json_recorded "$STATE/pr-$PR_NUMBER.title")"
@@ -1530,7 +1583,10 @@ case "$subcommand" in
         # A check run whose record does not say which commit it ran against.
         if [ "$malformed" = "checks-headless" ]; then run_head=null; fi
         runs=""; separator=""; row=0; total=0
-        while IFS='|' read -r name status conclusion required kind run; do
+        # A row's seventh field, where a journey gives one, is the start the host reports
+        # for it whatever rows it is listed among: a job of a run that a lift did not
+        # start again keeps the start it had while the change was a draft.
+        while IFS='|' read -r name status conclusion required kind run started; do
           [ -n "$name" ] || continue
           # Counted over every row, so the job id a row reports is the one `gh run view
           # --job` answers to.
@@ -1556,7 +1612,8 @@ case "$subcommand" in
             unnumbered-run) details=",\"details_url\":\"https://github.com/$slug/actions/runs/latest/job/$row\"" ;;
             unnumbered-job) details=",\"details_url\":\"https://github.com/$slug/actions/runs/${run:-1}/job/first\"" ;;
           esac
-          runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details$html,\"started_at\":\"$(started_of "${run:-1}")\",\"completed_at\":$completed}"
+          [ -n "$started" ] || started="$(started_of "${run:-1}")"
+          runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details$html,\"started_at\":\"$started\",\"completed_at\":$completed}"
           separator=","
           total=$((total + 1))
         done <"$rows" 2>/dev/null || true

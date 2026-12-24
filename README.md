@@ -71,11 +71,12 @@ a draft. **Run the required checks on drafts**, and the change stays a draft unt
 are green: check results attach to the head commit, so a workflow that runs on drafts needs
 no `ready_for_review` trigger — adding one only starts a second full run on every lift. A
 required check that is absent while anything on the head is still running (an aggregate
-job gated by `needs:`, say) holds the draft rather than lifting it. Only a repository whose
-CI skips its required jobs on drafts is lifted after a grace window
+job gated by `needs:`, say) holds the draft rather than lifting it. A **skipped** required
+check counts as satisfied, as it does on the host, and the publication says which were
+skipped. The one it waits for is a check whose workflow runs again on `ready_for_review`:
+that draft, or one a required check never reports on, is lifted after a grace window
 (`ONEVCS_DRAFT_CHECKS_GRACE_SECONDS`) once nothing on its head is running, with one warning
-line; its workflow then needs `ready_for_review` to run the checks after the lift, at the
-cost of one more run per lift. Lifting is one-way, and `drafts: {disabled: true}` in the
+line, and the run the lift starts decides it. Lifting is one-way, and `drafts: {disabled: true}` in the
 rules file opens change requests ready, as before:
 
 ```yaml

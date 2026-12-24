@@ -796,6 +796,14 @@ impl Model {
             }
         }
         if let Some(base) = call.fields.get("base") {
+            // A host that declines to move a change request at all: the credential may
+            // not, or a rule of the repository's forbids it.
+            if self.flag("refuse-retarget") {
+                return refused(
+                    "gh: Validation Failed: the base branch of this pull request cannot be \
+                     changed (HTTP 422)",
+                );
+            }
             if merged {
                 return refused(
                     "gh: Validation Failed: Cannot change the base branch of a merged pull \

@@ -478,8 +478,8 @@ fn an_explicit_status_check_source_never_falls_back_to_actions() {
 /// the refusal is recorded as the part of the answer it is — never a failure of the
 /// read — so the rulesets it *can* read still answer.
 ///
-/// The two pull-request reads are the change request itself — found by its head and
-/// base, then read by its number for the commit it is at — which `Pull requests: Read`
+/// The two pull-request reads are the change request itself — found by its head, then
+/// read by its number for the commit it is at — which `Pull requests: Read`
 /// answers, over REST rather than the GraphQL `gh pr` would spend.
 const CHECK_ENDPOINTS: [&str; 7] = [
     "repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
@@ -487,7 +487,7 @@ const CHECK_ENDPOINTS: [&str; 7] = [
     "repos/{owner}/{repo}/actions/runs?head_sha={sha}&per_page=100",
     "repos/{owner}/{repo}/branches/{branch}/protection/required_status_checks",
     "repos/{owner}/{repo}/pulls/{pull_number}",
-    "repos/{owner}/{repo}/pulls?head={owner}:{branch}&base={branch}&state=open&per_page=100",
+    "repos/{owner}/{repo}/pulls?head={owner}:{branch}&state=open&per_page=100",
     "repos/{owner}/{repo}/rules/branches/{branch}",
 ];
 
@@ -796,13 +796,15 @@ fn a_hosted_stack_whose_change_below_landed_opens_its_review_against_the_root() 
 }
 
 #[test]
-fn a_review_opened_against_the_change_below_is_reopened_against_the_root_once_it_lands() {
+fn a_review_opened_against_the_change_below_is_moved_onto_the_root_once_it_lands() {
     // The whole of the trap, as a stacked change actually meets it: the review is
     // opened against the branch below, that change lands and takes its branch with
     // it, and the same session is published again. The second publication is the one
     // that has to move — onto the root, with only this branch's own commits — and it
-    // opens the review there rather than against a branch the host no longer has.
+    // moves the same review there rather than leaving it against a branch the host no
+    // longer has, or opening a second one beside it.
     let hosted = Hosted::new(REVIEWED);
+    let _moves = hosted.world.serve_reviews("acme-corp/hosted");
     let (token, worktree) = hosted_stack(&hosted, "feature/filter");
 
     hosted
@@ -837,10 +839,25 @@ fn a_review_opened_against_the_change_below_is_reopened_against_the_root_once_it
         ));
 
     let opened = hosted.world.events_of(&token, "change-opened");
-    assert_eq!(opened.len(), 2, "one review each time: {opened:?}");
+    assert_eq!(opened.len(), 2, "the review, each time: {opened:?}");
     assert_eq!(
         opened[1]["payload"]["base"], "main",
         "the second is against the root the change moved onto: {opened:?}"
+    );
+    assert_eq!(
+        opened[1]["payload"]["url"], opened[0]["payload"]["url"],
+        "and it is the one review, moved: {opened:?}"
+    );
+    assert_eq!(hosted.world.change_request(1)["PR_BASE"], "main");
+    assert_eq!(
+        hosted
+            .world
+            .host_calls()
+            .iter()
+            .filter(|call| call.starts_with("pr create "))
+            .count(),
+        1,
+        "no second review was opened beside it"
     );
     // …and it is this branch's own work over the root, with the change below on the
     // origin once, as the commit that squashed it.

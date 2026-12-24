@@ -520,6 +520,56 @@ fn an_elapsed_wait_over_a_skipped_required_check_lifts_and_arms_nothing() {
 }
 
 #[test]
+fn an_elapsed_wait_arms_over_a_skip_the_host_counts_and_not_over_one_a_lift_runs_again() {
+    // `gate` is still running when the wait elapses. A skipped `lint` whose workflow no
+    // lift runs again is satisfied, so the change is left to its merge; one whose workflow
+    // runs on `ready_for_review` could merge before that run, so it is not. The bound is
+    // spent by the first reading, which a watch always finishes before it ends.
+    for (types, armed) in [("[opened]", true), ("[opened, ready_for_review]", false)] {
+        let hosted = Hosted::new(AUTO);
+        let lint = Check {
+            name: "lint",
+            status: "completed",
+            conclusion: Some("skipped"),
+            required: true,
+        };
+        hosted.world.host_checks(&[running(), lint]);
+        hosted.world.host_workflow_file(
+            "ci",
+            &format!("name: ci\non: {{pull_request: {{types: {types}}}}}\njobs: {{}}\n"),
+        );
+        let token = hosted.change("feature/elapsed-skip", "feat: the elapsed skip");
+
+        let ended = hosted
+            .world
+            .onevcs()
+            .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "0.05")
+            .args(["publish", &token])
+            .assert()
+            .code(1);
+
+        let said = String::from_utf8_lossy(&ended.get_output().stderr).into_owned();
+        assert_eq!(
+            said.contains("Its merge is armed"),
+            armed,
+            "{types}: {said}"
+        );
+        assert_eq!(
+            said.contains("Required check \"lint\" concluded skipped")
+                && said.contains("its workflow runs on `ready_for_review`"),
+            !armed,
+            "{types}: {said}"
+        );
+        assert_eq!(
+            hosted.world.events_of(&token, "merge-armed").len(),
+            usize::from(armed),
+            "{types}"
+        );
+        assert_eq!(asked(&hosted.world, "pr merge"), armed, "{types}");
+    }
+}
+
+#[test]
 fn a_held_draft_and_a_draft_kept_for_review_are_never_lifted_and_change_open_is_unchanged() {
     // A draft held by its session is never watched, so no wait can elapse over it.
     let hosted = Hosted::new(AUTO);
@@ -795,4 +845,53 @@ fn a_merge_armed_by_the_watch_ends_unmarked_when_a_required_check_was_skipped() 
         "only the watch's own arming: {calls:?}"
     );
     assert!(!asked_auto_merge(&hosted.world) && !asked(&hosted.world, "pr ready"));
+}
+
+#[test]
+fn a_merge_armed_by_the_watch_over_a_satisfied_skip_ends_marked_armed_when_the_wait_elapses() {
+    // Every required check stays satisfied, a skip no lift runs again among them, and the
+    // host holds the merge its watch armed until the bound: the skip takes nothing from an
+    // ending that says that merge is armed, which is asked for once and lands nothing yet.
+    let hosted =
+        Hosted::new("{publication: change-auto, approvals: none, drafts: {disabled: true}}");
+    let skipped = Check {
+        name: "lint",
+        status: "completed",
+        conclusion: Some("skipped"),
+        required: true,
+    };
+    hosted.world.host_checks(&[passed(), skipped]);
+    hosted
+        .world
+        .host_workflow_file("ci", "name: ci\non: [push, pull_request]\njobs: {}\n");
+    hosted.world.host_mergeability("UNKNOWN", "UNKNOWN");
+    let token = hosted.change("feature/armed-satisfied", "feat: the armed satisfied thing");
+
+    // Spent before the merge is armed, so the first reading after it ends the wait.
+    hosted
+        .world
+        .onevcs()
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "0.05")
+        .args(["publish", &token])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("the host had not merged"))
+        .stderr(predicate::str::contains("Its merge is armed"))
+        .stderr(predicate::str::contains("concluded skipped").not());
+    let settled = hosted.world.events_of(&token, "checks-settled");
+    assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
+    let head = hosted
+        .branch_on_origin("feature/armed-satisfied")
+        .expect("the branch was pushed");
+    assert_eq!(armed_event(&hosted.world, &token)["head"], head.as_str());
+    let calls = hosted.world.host_calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| call.starts_with("pr merge 1"))
+            .count(),
+        1,
+        "only the watch's own arming: {calls:?}"
+    );
+    assert_eq!(hosted.origin_log().len(), 1, "nothing landed yet");
 }

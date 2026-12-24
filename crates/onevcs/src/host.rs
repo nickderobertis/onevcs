@@ -128,6 +128,25 @@ pub trait RemoteHost {
     /// Every open change request from `head` into `base`.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>>;
 
+    /// Every open change request from `head` in this repository, **whatever its base**,
+    /// each carrying the base the host reports it into.
+    ///
+    /// The read a publication resolves a head's change request by: one head has at most
+    /// one open change request, so a change somebody moved onto another base is still
+    /// that head's change, and a lookup that also matched the base would find nothing and
+    /// open a second one. More than one answer is a host holding duplicates, which a
+    /// caller refuses rather than choosing between.
+    ///
+    /// Defaulted, so an implementation written against the earlier surface still
+    /// compiles, and defaulted to the refusal this crate reserves for a seam with no
+    /// body: a caller answered it asks [`find_changes`](RemoteHost::find_changes) for the
+    /// resolved base instead, which is what every publication asked before this.
+    fn find_open_changes_from(&self, _head: &str) -> Result<Vec<ChangeRequest>> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::find_open_changes_from",
+        })
+    }
+
     /// Every **merged** change request from exactly `head` into exactly `base`, the
     /// host's whole answer however many pages it takes to give it.
     ///
@@ -536,6 +555,42 @@ pub trait RemoteHost {
     fn head_activity(&self, _cr: &ChangeRequest) -> Result<HeadActivity> {
         Err(Error::NotImplemented {
             operation: "RemoteHost::head_activity",
+        })
+    }
+
+    /// Whether the workflow `check` came from runs again when a draft is marked ready for
+    /// review, as that workflow's file stands at the change request's head, `cr.head_sha`.
+    ///
+    /// What a draft's watch asks about a **skipped required** check. The host counts such a
+    /// check as satisfied, and so does the watch — except where lifting the draft starts a
+    /// new run of the workflow behind it, whose verdict replaces the skip and is waited for.
+    /// It says nothing of why the check was skipped. An `Err` is "cannot say", which a
+    /// caller waits on and never reads as `false`.
+    ///
+    /// Asked at every poll that needs it, so an implementation that spends a request on it
+    /// answers a repeat itself: a file at a commit never changes. Defaulted to the refusal
+    /// for the reason every other added method is.
+    fn reruns_on_ready(&self, _cr: &ChangeRequest, _check: &Check) -> Result<bool> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::reruns_on_ready",
+        })
+    }
+
+    /// Whether `one` and `other`, two runs of one check name, came from the same workflow.
+    ///
+    /// What a watch asks of a run beside a skip that awaits one: only a run of the skip's
+    /// own workflow replaces it. `None` is a host with no way to say, since no workflow of
+    /// its is behind one of them: an app or a commit status reported it. An `Err` other than
+    /// the default's is a read that failed, which says nothing. Asked at every poll that
+    /// needs it, and defaulted, as [`reruns_on_ready`](RemoteHost::reruns_on_ready) is.
+    fn same_workflow(
+        &self,
+        _cr: &ChangeRequest,
+        _one: &Check,
+        _other: &Check,
+    ) -> Result<Option<bool>> {
+        Err(Error::NotImplemented {
+            operation: "RemoteHost::same_workflow",
         })
     }
 
@@ -1052,7 +1107,9 @@ pub struct GitHub {
     listed: Listed,
     /// What blocks a merge into each base, as one operation read it — see
     /// [`GitHub::required_by`].
-    required: Required,
+    required: OncePerOperation<RequiredChecks>,
+    /// What a run ran from and what a file at a commit holds: [`GitHub::fixed`].
+    fixed: OncePerOperation<std::result::Result<String, String>>,
     /// The last answer each REST read gave in this operation, with its `ETag` — see
     /// [`GitHub::rest`].
     conditional: Conditional,
@@ -1138,32 +1195,57 @@ impl PartialEq for Conditional {
 
 impl Eq for Conditional {}
 
-/// The checks each base requires, by base, with the operation that read them: kept
-/// for the rest of that operation and for nobody else, as [`Listed`] keeps what a
+/// Answers that hold for the whole of one operation, by what was asked: kept for the rest
+/// of the operation that read them and for nobody else, as [`Listed`] keeps what a
 /// listing said. Not part of which host this is, so a clone starts with nothing.
-#[derive(Debug, Default)]
-struct Required(std::sync::Mutex<BTreeMap<String, (u64, RequiredChecks)>>);
+#[derive(Debug)]
+struct OncePerOperation<T>(std::sync::Mutex<BTreeMap<String, (u64, T)>>);
 
-impl std::ops::Deref for Required {
-    type Target = std::sync::Mutex<BTreeMap<String, (u64, RequiredChecks)>>;
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl<T: Clone> OncePerOperation<T> {
+    /// What `asked` answers in the current operation: the answer kept for it, or `read`'s,
+    /// which is then kept. A read that fails is not kept, and outside an operation
+    /// nothing is.
+    fn answer(&self, asked: &str, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Some(operation) = OPERATION.with(std::cell::Cell::get) else {
+            return read();
+        };
+        let held = || {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let kept = held()
+            .get(asked)
+            .filter(|(when, _)| *when == operation)
+            .map(|(_, answer)| answer.clone());
+        if let Some(answer) = kept {
+            return Ok(answer);
+        }
+        let answer = read()?;
+        held().insert(asked.to_owned(), (operation, answer.clone()));
+        Ok(answer)
     }
 }
 
-impl Clone for Required {
+impl<T> Default for OncePerOperation<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::default())
+    }
+}
+
+impl<T> Clone for OncePerOperation<T> {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl PartialEq for Required {
+impl<T> PartialEq for OncePerOperation<T> {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl Eq for Required {}
+impl<T> Eq for OncePerOperation<T> {}
 
 /// The draft state and description a `gh pr list` answered beside each change request
 /// it found, by number, so the read a caller makes next of that same change request —
@@ -1197,6 +1279,51 @@ std::thread_local! {
 
 /// The next operation's number, unique for the life of the process.
 static NEXT_OPERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The open change requests from `head`, whatever their base, from a host that can list
+/// them that way; from one written before it could, those into `base`, which is the one
+/// question every caller asked before.
+pub(crate) fn open_changes_from(
+    host: &dyn RemoteHost,
+    head: &str,
+    base: &str,
+) -> Result<Vec<ChangeRequest>> {
+    match host.find_open_changes_from(head) {
+        Err(Error::NotImplemented { .. }) => host.find_changes(head, base),
+        answered => answered,
+    }
+}
+
+/// The one open change request from `head`, or `None` where the host holds none.
+///
+/// One head has one change request, so a host holding several is refused, naming each,
+/// rather than one of them being taken: whichever was taken, the other would go on
+/// carrying a review of the same work.
+pub(crate) fn the_open_change_from(
+    host: &dyn RemoteHost,
+    head: &str,
+    base: &str,
+) -> Result<Option<ChangeRequest>> {
+    let mut open = open_changes_from(host, head, base)?;
+    if open.len() > 1 {
+        return Err(several_open_from(head, &open));
+    }
+    Ok(open.pop())
+}
+
+pub(crate) fn several_open_from(head: &str, open: &[ChangeRequest]) -> Error {
+    let named: Vec<String> = open
+        .iter()
+        .map(|change| format!("{} (into {:?})", change.url, change.base))
+        .collect();
+    invalid(format!(
+        "the host holds {count} open change requests from {head:?} — {named} — and one head \
+         carries one change request, so nothing here chooses between them and no other is \
+         opened: close every one but the change to keep on the host, then run this again",
+        count = open.len(),
+        named = named.join(", "),
+    ))
+}
 
 /// Run `operation` as one operation of this crate's: what a `GitHub` host lists inside it
 /// may answer the reads made inside it, and nothing outside it. An operation run inside
@@ -1296,6 +1423,155 @@ impl PartialEq for Listed {
 impl Eq for Listed {}
 
 impl GitHub {
+    /// `read`, asked of the host once per operation as `asked` and answered from memory
+    /// after, for something that cannot change: which file a run ran from, or a file at a
+    /// commit. A refusal is kept too, so an unreadable file is not asked for at every
+    /// poll; a host that did not answer at all is asked again.
+    fn fixed(&self, asked: &str, read: impl FnOnce() -> Result<String>) -> Result<String> {
+        self.fixed
+            .answer(asked, || {
+                let answer = read();
+                let unanswered =
+                    matches!(&answer, Err(failed) if gh::Unanswered::of(failed).is_some());
+                match answer {
+                    Err(Error::Invalid { reason }) if !unanswered => Ok(Err(reason)),
+                    answer => answer.map(Ok),
+                }
+            })?
+            .map_err(invalid)
+    }
+
+    /// The name under `.github/workflows/` of the workflow file `check` ran from, off the
+    /// record of the workflow run it is a job of — one REST read per run and operation — or
+    /// `None` where no run of this repository is behind it. A record naming no such file is
+    /// refused here, so nothing else is ever put in a request or compared as a workflow.
+    fn workflow_behind(&self, cr: &ChangeRequest, check: &Check) -> Result<Option<String>> {
+        let Some(run) = check
+            .url
+            .as_ref()
+            .and_then(|link| actions_run(link, &cr.url, &self.repo))
+        else {
+            return Ok(None);
+        };
+        self.fixed(&format!("run {run}"), || {
+            let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
+            let path = record
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| invalid(format!("workflow run {run} names no workflow file")))?;
+            workflow_name(path).map(str::to_owned)
+        })
+        .map(Some)
+    }
+
+    /// The text of `.github/workflows/<workflow>` at commit `sha`, as GitHub's contents
+    /// API hands it over raw. `workflow` is a name [`workflow_name`] accepted.
+    fn workflow_file(&self, workflow: &str, sha: &str) -> Result<String> {
+        gh::invoke(&[
+            "api",
+            &format!(
+                "repos/{}/contents/.github/workflows/{workflow}?ref={sha}",
+                self.repo
+            ),
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+        ])
+    }
+
+    /// One REST listing of the open change requests from `head`, into `base` where one
+    /// is named and into any base where none is.
+    ///
+    /// GitHub's REST API rather than `gh pr list`, which is a GraphQL query: the two
+    /// allowances are separate, and the GraphQL one is the one other tools on the same
+    /// login spend. The head is matched as `<owner>:<branch>`, which is how the REST
+    /// API names a head in the repository itself.
+    fn list_open(&self, head: &str, base: Option<&str>) -> Result<Vec<ChangeRequest>> {
+        addressable_branch(head, "the head branch")?;
+        let owner = self.repo.split('/').next().unwrap_or_default();
+        let query = |value: &str| {
+            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
+        };
+        let into = base.map_or_else(String::new, |base| format!("&base={}", query(base)));
+        let value = self.rest(&format!(
+            "repos/{}/pulls?head={}{into}&state=open&per_page={PAGE}",
+            self.repo,
+            query(&format!("{owner}:{head}")),
+        ))?;
+        let items = value.as_array().ok_or_else(|| {
+            invalid(format!(
+                "GitHub listed change requests as {value}, not a list"
+            ))
+        })?;
+        let mut changes = Vec::new();
+        for item in items {
+            let url = item
+                .get("html_url")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let parsed = Url::parse(url).map_err(|e| {
+                invalid(format!(
+                    "GitHub listed a change request at {url:?}, not a URL: {e}"
+                ))
+            })?;
+            let number = item
+                .get("number")
+                .and_then(|value| value.as_u64())
+                .ok_or_else(|| {
+                    invalid(format!(
+                        "GitHub listed a change request with no number: {item}"
+                    ))
+                })?
+                .to_string();
+            let head_sha = pull_head(item)?;
+            // The base asked for where the listing named one, which is every entry it
+            // answers; otherwise the one the entry reports, which a change's base is only
+            // ever answered with.
+            let base = match base {
+                Some(base) => base.to_owned(),
+                None => {
+                    let reported = item
+                        .pointer("/base/ref")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|reported| !reported.is_empty())
+                        .ok_or_else(|| {
+                            invalid(format!(
+                                "GitHub listed change request {number} with no base branch: {item}"
+                            ))
+                        })?;
+                    addressable_branch(
+                        reported,
+                        &format!("the base GitHub listed change request {number} into,"),
+                    )?;
+                    reported.to_owned()
+                }
+            };
+            let text = |name: &str| match item.get(name) {
+                // GitHub answers an empty body as null; a title is never empty.
+                Some(serde_json::Value::Null) if name == "body" => Some(""),
+                other => other.and_then(serde_json::Value::as_str),
+            };
+            let description = match (text("title"), text("body")) {
+                (Some(title), Some(body)) => Some(Description {
+                    title: title.to_owned(),
+                    body: body.to_owned(),
+                }),
+                _ => None,
+            };
+            self.listed.keep(
+                &number,
+                item.get("draft").and_then(serde_json::Value::as_bool),
+                description,
+            );
+            changes.push(ChangeRequest {
+                id: ChangeId(number),
+                url: parsed,
+                head_sha,
+                base,
+            });
+        }
+        Ok(changes)
+    }
+
     /// Address this host at one repository, named `owner/name`.
     ///
     /// Checked here rather than at each call: the slug is interpolated into every
@@ -1320,7 +1596,8 @@ impl GitHub {
         Ok(Self {
             repo,
             listed: Listed::default(),
-            required: Required::default(),
+            required: OncePerOperation::default(),
+            fixed: OncePerOperation::default(),
             conditional: Conditional::default(),
         })
     }
@@ -1788,27 +2065,7 @@ impl GitHub {
     /// publication reading it once for both is what keeps moving the checks to REST from
     /// adding requests.
     fn required_by(&self, base: &str) -> Result<RequiredChecks> {
-        let operation = OPERATION.with(std::cell::Cell::get);
-        if let Some(operation) = operation {
-            let kept = self
-                .required
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(base)
-                .filter(|(when, _)| *when == operation)
-                .map(|(_, answer)| answer.clone());
-            if let Some(answer) = kept {
-                return Ok(answer);
-            }
-        }
-        let answer = self.read_required(base)?;
-        if let Some(operation) = operation {
-            self.required
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(base.to_owned(), (operation, answer.clone()));
-        }
-        Ok(answer)
+        self.required.answer(base, || self.read_required(base))
     }
 
     fn read_required(&self, base: &str) -> Result<RequiredChecks> {
@@ -1997,6 +2254,67 @@ fn actions_job<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'li
         }
         _ => None,
     }
+}
+
+/// The id of the GitHub Actions run `link` is a job page of, held to the same whole
+/// shape [`actions_job`] holds it to.
+fn actions_run<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'link str> {
+    actions_job(link, change, repo)?;
+    let segments: Vec<&str> = link.path_segments()?.filter(|s| !s.is_empty()).collect();
+    segments.get(4).copied()
+}
+
+/// The file name `path`, which GitHub named as a workflow run's file, has directly under
+/// `.github/workflows/`, refused where it is not one that is safe in a request.
+fn workflow_name(path: &str) -> Result<&str> {
+    path.strip_prefix(".github/workflows/")
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                && !name.starts_with('.')
+        })
+        .ok_or_else(|| {
+            invalid(format!(
+                "GitHub named {path:?} as a workflow run's file, which is not a file under \
+                 .github/workflows/"
+            ))
+        })
+}
+
+/// Whether a workflow file's `on:` runs it when a draft is marked ready for review;
+/// `None` where it could not be read.
+///
+/// Only `pull_request` and `pull_request_target` fire on it, and only where their `types`
+/// name it: their default types are `opened`, `synchronize` and `reopened`.
+fn runs_on_ready_for_review(on: &serde_json::Value) -> Option<bool> {
+    use serde_json::Value;
+    let named = |value: &Value| -> Option<Vec<String>> {
+        match value {
+            Value::String(one) => Some(vec![one.clone()]),
+            Value::Array(many) => many
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => None,
+        }
+    };
+    let Value::Object(events) = on else {
+        return named(on).map(|_| false);
+    };
+    let mut fires = false;
+    for event in ["pull_request", "pull_request_target"] {
+        let types = match events.get(event) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Object(config)) => config.get("types"),
+            Some(_) => return None,
+        };
+        if let Some(types) = types.filter(|types| !types.is_null()) {
+            fires |= named(types)?.iter().any(|kind| kind == "ready_for_review");
+        }
+    }
+    Some(fires)
 }
 
 /// One workflow job, as the Actions API reports it.
@@ -2343,75 +2661,14 @@ impl RemoteHost for GitHub {
     }
 
     /// One REST listing of the open change requests from `head` into `base`.
-    ///
-    /// GitHub's REST API rather than `gh pr list`, which is a GraphQL query: the two
-    /// allowances are separate, and the GraphQL one is the one other tools on the same
-    /// login spend. The head is matched as `<owner>:<branch>`, which is how the REST
-    /// API names a head in the repository itself.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
         addressable_branch(head, "the head branch")?;
         addressable_branch(base, "the base branch")?;
-        let owner = self.repo.split('/').next().unwrap_or_default();
-        let query = |value: &str| {
-            url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>()
-        };
-        let value = self.rest(&format!(
-            "repos/{}/pulls?head={}&base={}&state=open&per_page={PAGE}",
-            self.repo,
-            query(&format!("{owner}:{head}")),
-            query(base),
-        ))?;
-        let items = value.as_array().ok_or_else(|| {
-            invalid(format!(
-                "GitHub listed change requests as {value}, not a list"
-            ))
-        })?;
-        let mut changes = Vec::new();
-        for item in items {
-            let url = item
-                .get("html_url")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default();
-            let parsed = Url::parse(url).map_err(|e| {
-                invalid(format!(
-                    "GitHub listed a change request at {url:?}, not a URL: {e}"
-                ))
-            })?;
-            let number = item
-                .get("number")
-                .and_then(|value| value.as_u64())
-                .ok_or_else(|| {
-                    invalid(format!(
-                        "GitHub listed a change request with no number: {item}"
-                    ))
-                })?
-                .to_string();
-            let head_sha = pull_head(item)?;
-            let text = |name: &str| match item.get(name) {
-                // GitHub answers an empty body as null; a title is never empty.
-                Some(serde_json::Value::Null) if name == "body" => Some(""),
-                other => other.and_then(serde_json::Value::as_str),
-            };
-            let description = match (text("title"), text("body")) {
-                (Some(title), Some(body)) => Some(Description {
-                    title: title.to_owned(),
-                    body: body.to_owned(),
-                }),
-                _ => None,
-            };
-            self.listed.keep(
-                &number,
-                item.get("draft").and_then(serde_json::Value::as_bool),
-                description,
-            );
-            changes.push(ChangeRequest {
-                id: ChangeId(number),
-                url: parsed,
-                head_sha,
-                base: base.to_owned(),
-            });
-        }
-        Ok(changes)
+        self.list_open(head, Some(base))
+    }
+
+    fn find_open_changes_from(&self, head: &str) -> Result<Vec<ChangeRequest>> {
+        self.list_open(head, None)
     }
 
     /// GitHub's "List pull requests", closed ones, page after page until a page comes
@@ -2894,6 +3151,43 @@ impl RemoteHost for GitHub {
             in_progress,
             complete,
         })
+    }
+
+    /// Two REST reads, each made once per operation however often it is asked: the
+    /// workflow run the check is a job of, for the workflow file it ran from, and that
+    /// file at the head commit, whose `on:` answers.
+    fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool> {
+        let sha = commit(&cr.head_sha)?;
+        let name = self.workflow_behind(cr, check)?.ok_or_else(|| {
+            invalid(format!(
+                "the host names no GitHub Actions run of {} behind it",
+                self.repo
+            ))
+        })?;
+        let text = self.fixed(&format!("{name} at {sha}"), || {
+            self.workflow_file(&name, sha)
+        })?;
+        let path = format!(".github/workflows/{name}");
+        let workflow: serde_json::Value = crate::yaml::from_str(&text)
+            .map_err(|unread| invalid(format!("{path} is not a workflow file: {unread}")))?;
+        workflow
+            .get("on")
+            .and_then(runs_on_ready_for_review)
+            .ok_or_else(|| invalid(format!("which events {path} runs on could not be read")))
+    }
+
+    fn same_workflow(
+        &self,
+        cr: &ChangeRequest,
+        one: &Check,
+        other: &Check,
+    ) -> Result<Option<bool>> {
+        let Some(own) = self.workflow_behind(cr, one)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .workflow_behind(cr, other)?
+            .map(|workflow| workflow == own))
     }
 
     /// One GraphQL query document, paged — see `review::github`.

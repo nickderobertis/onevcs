@@ -220,10 +220,24 @@ fn resumable(
     let _about = crate::usage::about(&resolution.key, Some(branch));
     let open = publish::change_host(&resolution.key)
         .and_then(|slug| hosting.for_repo(&slug))
-        .and_then(|host| host.find_changes(branch, &boundary.base));
-    let Some(change) = open.ok().and_then(|open| {
-        open.into_iter()
-            .find(|change| change.id == boundary.change && change.head_sha == boundary.tip)
+        .and_then(|host| crate::host::open_changes_from(host.as_ref(), branch, &boundary.base));
+    // Found by its head alone, as a publication finds it, and resumed only where it is
+    // the one open change from the head and still into the base it was verified against:
+    // one moved onto another base takes the whole path, which moves it back rather than
+    // opening a second, and so do several open from the head, which the whole path
+    // refuses by every name rather than resuming one of them.
+    let open = open.ok();
+    if open.as_ref().is_some_and(|open| open.len() > 1) {
+        return Ok(stale(
+            &resolution.key,
+            branch,
+            &format!("the host holds more than one open change request from {branch:?}"),
+        ));
+    }
+    let Some(change) = open.into_iter().flatten().find(|change| {
+        change.id == boundary.change
+            && change.head_sha == boundary.tip
+            && change.base == boundary.base
     }) else {
         return Ok(stale(
             &resolution.key,

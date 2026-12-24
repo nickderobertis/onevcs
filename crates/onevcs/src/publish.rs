@@ -2874,13 +2874,16 @@ fn land_as_change(
     let author = host.authenticated_user()?;
     let lifecycle = !context.drafts.disabled;
 
-    let existing = host.find_changes(&context.branch, context.target.base())?;
+    // The head's change request whatever its base: one somebody moved onto another
+    // parent is still this head's, and is moved back rather than joined by a second.
+    let existing =
+        crate::host::the_open_change_from(&host, &context.branch, context.target.base())?;
     // Whether the host already held this change request: with the lifecycle off,
     // that decides whether there can be a draft to lift, since a change this
     // publication just opened without a reason is one nobody drafted.
-    let adopted = !existing.is_empty();
-    let change = match existing.into_iter().next() {
-        Some(change) => change,
+    let adopted = existing.is_some();
+    let change = match existing {
+        Some(change) => onto_the_resolved_base(context, &host, stream, change)?,
         // Asked immediately before the effect: a publication cancelled while it read the
         // host opens no change request.
         None if context.cancellation.is_cancelled() => {
@@ -2908,6 +2911,69 @@ fn land_as_change(
     };
     record_boundary(context, &change, pushed);
     land_opened_change(context, stream, &host, &author, &change, adopted, pushed)
+}
+
+/// The change request a publication adopted, on the base the publication resolved.
+///
+/// A change already there is taken as it is. One somebody moved onto another parent —
+/// by hand, or by a restack that retargeted it — is moved back in one write, carrying
+/// the publication's description where it was given one, and is the same change request
+/// afterwards: its number, its review and its draft state stay. A host that refuses the
+/// move is the publication's refusal, and nothing is opened in its place, because a
+/// second change request from the same head is the duplicate this exists to prevent.
+fn onto_the_resolved_base(
+    context: &Context<'_>,
+    host: &dyn RemoteHost,
+    stream: &mut Stream,
+    change: ChangeRequest,
+) -> Result<ChangeRequest> {
+    let base = context.target.base().to_string();
+    let base = base.as_str();
+    if change.base == base {
+        return Ok(change);
+    }
+    // llmlint: ignore[changed_behavior_has_e2e] a cancellation that lands between the
+    // listing and this write has no instant a journey can arrange through the binary, and
+    // waiting for one would make the journey a race. It is the rule every effect of a
+    // publication follows (ask immediately before it), which the cancellation journeys in
+    // `tests/e2e/publication_watch.rs` drive at the push; this applies it to the one
+    // other write this path makes.
+    if context.cancellation.is_cancelled() {
+        return Err(cancelled_while(&format!(
+            "its publishing push ran and {:?} is on origin, and {} was not moved from {:?} \
+             onto {base:?}",
+            context.branch, change.url, change.base
+        )));
+    }
+    // Only the host's refusal is reworded: an unimplemented seam, a cancellation or a
+    // missing prerequisite keeps its own kind, and with it its own exit code.
+    host.retarget_change(&change.id, base, context.body.as_deref())
+        .map_err(|refused| match refused {
+            Error::Invalid { reason: refused } => crate::error::invalid(format!(
+                "{url} is {branch:?}'s open change request, into {from:?}, and the host refused \
+                 moving it onto {base:?}, which this publication resolved: {refused}. No other \
+                 change request was opened for the branch: move {url} onto {base:?} on the host, \
+                 or close it, then publish again",
+                url = change.url,
+                branch = context.branch,
+                from = change.base,
+            )),
+            typed => typed,
+        })?;
+    stream.emit(
+        EventKind::ChangeRetargeted,
+        object(crate::standings::retargeted_payload(
+            &change.url,
+            &change.base,
+            base,
+            crate::standings::RetargetOutcome::Retargeted,
+            context.body.is_some(),
+        )),
+    );
+    Ok(ChangeRequest {
+        base: base.to_owned(),
+        ..change
+    })
 }
 
 /// Resume a publication whose verification already passed, at its hosted checks.
@@ -3298,7 +3364,7 @@ impl Landing<'_, '_> {
         let elapsed = Elapsed {
             reason,
             already_armed: watcher.armed,
-            skipped: &watcher.skipped_at_elapse,
+            awaiting: &watcher.awaiting_at_elapse,
             queued: self.queues_on_elapse.then(|| self.queued(&turn)),
         };
         match arm_on_elapse(
@@ -3590,8 +3656,8 @@ struct Elapsed<'w> {
     reason: String,
     /// Whether the watch already armed the host's merge — `change-auto`'s merge watch.
     already_armed: bool,
-    /// The required checks that had concluded skipped when the bound elapsed.
-    skipped: &'w [String],
+    /// The skipped required checks that were still awaiting a run when the bound elapsed.
+    awaiting: &'w Awaiting,
     /// The `merge-queued` payload recorded where this arms the merge — only where the
     /// publication records one for asking the host to land the change on its clock.
     queued: Option<serde_json::Map<String, serde_json::Value>>,
@@ -3626,11 +3692,11 @@ enum WatchEnded {
 /// that merges at the moment it is armed — its checks passed in between — lands it
 /// here, and the publication ends as any landing does.
 ///
-/// A change any of whose required checks had concluded **skipped** when the wait
-/// elapsed is never lifted or armed: the host's auto-merge reads a skipped required
-/// check as satisfied, and a repository whose workflow does not run again on the lift
-/// would then merge with that check never run. It is left as it was, and the refusal
-/// names each skipped check.
+/// A change one of whose skipped required checks still awaited a run when the wait elapsed
+/// ([`Watcher::awaiting_a_run`]) is never lifted or armed: the host's auto-merge reads the
+/// skip as satisfied, so it could merge before the run the lift starts replaces it. It is
+/// left as it was, and the refusal names each such check. Any other skip is the host's own
+/// verdict and holds nothing back.
 fn arm_on_elapse(
     host: &dyn RemoteHost,
     change: &ChangeRequest,
@@ -3642,16 +3708,16 @@ fn arm_on_elapse(
     let Elapsed {
         reason,
         already_armed,
-        skipped,
+        awaiting,
         queued,
     } = elapsed;
-    if !skipped.is_empty() {
+    if !awaiting.is_empty() {
         return Err(Error::ChecksUnsettled {
             reason: format!(
                 "{reason}. Required check {skipped} concluded skipped, which the host's \
                  auto-merge would read as passed, so {url} is {left} — this publication lifted \
                  nothing and armed no merge for it",
-                skipped = guidance::listed(skipped),
+                skipped = guidance::listed(&awaiting.keys().collect::<Vec<_>>()),
                 url = change.url,
                 left = if already_armed {
                     "left with the merge its watch had already armed"
@@ -3836,11 +3902,16 @@ fn refuse_a_draft_over_a_reviewed_change(
     let host = change_host(&context.resolution.key)
         .ok()
         .and_then(|slug| context.hosting.for_repo(&slug).ok())?;
-    let open = host
-        .find_changes(&context.branch, context.target.base())
-        .ok()?
-        .into_iter()
-        .next()?;
+    // Any open change from the head, whatever its base, since that is the change this
+    // publication would adopt — and several are a definite answer too, refused here
+    // before the push rather than after it, naming each.
+    let mut open =
+        crate::host::open_changes_from(host.as_ref(), &context.branch, context.target.base())
+            .ok()?;
+    if open.len() > 1 {
+        return Some(crate::host::several_open_from(&context.branch, &open));
+    }
+    let open = open.pop()?;
     match host.is_draft(&open) {
         Ok(false) => Some(already_open_for_review(context, &open, reason)),
         _ => None,
@@ -4273,13 +4344,7 @@ pub(crate) fn checks_verdict(
 /// holds the change; and where the declaration could not be read, an empty set is
 /// the host having marked nothing required *yet* rather than its answer that nothing is.
 fn lets_through(standing: &[Standing<'_>], declared: &Declared) -> bool {
-    (*declared == Declared::Nothing || !standing.is_empty())
-        && standing.iter().all(|standing| {
-            matches!(
-                standing.state,
-                Some(CheckState::Passed | CheckState::Skipped)
-            )
-        })
+    (*declared == Declared::Nothing || !standing.is_empty()) && satisfied(standing)
 }
 
 /// Where one required check stands in a reading: its name, the state its entries
@@ -4405,10 +4470,10 @@ struct Watcher<'a> {
     elapsed: bool,
     /// Whether the host's own merge has been armed on the change by this watch.
     armed: bool,
-    /// The required checks that had concluded skipped when the bound elapsed. The
-    /// host's auto-merge reads a skipped required check as satisfied, so a watch that
-    /// elapsed over any is never armed.
-    skipped_at_elapse: Vec<String>,
+    /// The skipped required checks still awaiting a run when the bound elapsed. The host's
+    /// auto-merge reads a skipped required check as satisfied, so a watch that ends with
+    /// one of these arms nothing.
+    awaiting_at_elapse: Awaiting,
     /// When the host last answered `head_activity` with work in progress on the pushed
     /// head, which is reused until [`Watcher::reuse`] has passed since — and only that
     /// answer: an empty one, a refusal, or one about another commit is asked again.
@@ -4444,10 +4509,87 @@ impl<'a> Watcher<'a> {
             declaration: None,
             elapsed: false,
             armed: false,
-            skipped_at_elapse: Vec::new(),
+            awaiting_at_elapse: Awaiting::new(),
             busy_since: None,
             reuse: std::time::Duration::from_secs_f64(gh::head_activity_reuse()?),
         })
+    }
+
+    /// Of `skipped`, required checks the host reports skipped, the ones whose skip does not
+    /// settle them yet, each with why. `ran` is every run that could have replaced one.
+    ///
+    /// The host counts a skipped required check as satisfied, and so does this watch,
+    /// whatever the check was skipped for. The one exception is a check whose workflow runs
+    /// again when a draft is marked ready for review: the run the lift starts decides it.
+    /// Where the host cannot say whether it does, that run is awaited too, since the side
+    /// a wrong answer must fall on is a change left waiting.
+    ///
+    /// Decided per workflow, never per name: several workflows can report one name, and a
+    /// run of one says nothing of the job another has still to run. So a skip that awaits a
+    /// run goes on awaiting it until one of `ran` is its own workflow's
+    /// ([`Watcher::replaced`]).
+    fn awaiting_a_run(&self, skipped: &[&Check], ran: &[&Check]) -> Awaiting {
+        let at_the_push = ChangeRequest {
+            head_sha: self.pushed.clone(),
+            ..self.change.clone()
+        };
+        let mut awaiting = Awaiting::new();
+        for check in skipped {
+            let why = match self.host.reruns_on_ready(&at_the_push, check) {
+                Ok(false) => continue,
+                Ok(true) => "its workflow runs on `ready_for_review`, so the run a lift starts \
+                             decides it"
+                    .to_owned(),
+                Err(unread) => format!(
+                    "whether its workflow runs again on `ready_for_review` could not be read: {}",
+                    cannot_say(&unread)
+                ),
+            };
+            let only = skipped.iter().filter(|s| s.name == check.name).count() == 1;
+            match self.replaced(&at_the_push, check, only, ran) {
+                Ok(true) => {}
+                Ok(false) => {
+                    awaiting.entry(check.name.clone()).or_insert(why);
+                }
+                Err(unread) => {
+                    awaiting.entry(check.name.clone()).or_insert(format!(
+                        "{why}, and which workflow each run of it came from could not be read: {}",
+                        cannot_say(&unread)
+                    ));
+                }
+            }
+        }
+        awaiting
+    }
+
+    /// Whether one of `ran` is a run of the workflow behind `skip`, and so its answer.
+    ///
+    /// Where the host has no way to say which workflow a run came from, the name is all
+    /// there is to match by: it is enough for the `only` skip of that name, and an `Err`
+    /// for one of several, since nothing then says which of them the run answers. A read
+    /// that failed is always an `Err`, so an outage never decides which workflow answered.
+    fn replaced(
+        &self,
+        at_the_push: &ChangeRequest,
+        skip: &Check,
+        only: bool,
+        ran: &[&Check],
+    ) -> Result<bool> {
+        let mut unread = None;
+        for run in ran.iter().filter(|run| run.name == skip.name) {
+            match self.host.same_workflow(at_the_push, skip, run) {
+                Ok(Some(true)) => return Ok(true),
+                Ok(Some(false)) => {}
+                Ok(None) | Err(Error::NotImplemented { .. }) if only => return Ok(true),
+                Ok(None) => {
+                    unread = Some(Error::NotImplemented {
+                        operation: "RemoteHost::same_workflow",
+                    });
+                }
+                Err(error) => unread = Some(error),
+            }
+        }
+        unread.map_or(Ok(false), Err)
     }
 
     /// This watch, bounded by a bound that began at `started` — a later round of one
@@ -4638,23 +4780,29 @@ impl<'a> Watcher<'a> {
     /// watch's gate run as one that reached no verdict.
     ///
     /// `declared` is what `standing` was read against, so the sentence says which of
-    /// the host's answers the standing came from.
+    /// the host's answers the standing came from, and `awaiting` is every skipped required
+    /// check that still awaited a run, which the sentence names with why.
     fn unsettled(
         &mut self,
         stream: &mut Stream,
         reading: &Reading,
         standing: &[Standing<'_>],
         declared: &Declared,
+        awaiting: Awaiting,
         awaited: &str,
     ) -> Error {
         self.elapsed = true;
-        self.skipped_at_elapse = skipped_in(standing);
+        self.awaiting_at_elapse = awaiting;
         self.record_gate(stream, gate_run::Ruling::NoVerdict, standing);
         unsettled(
             self.change,
             self.pushed,
             &reading.reported,
-            Requirement { standing, declared },
+            Requirement {
+                standing,
+                declared,
+                awaiting: &self.awaiting_at_elapse,
+            },
             self.bound,
             awaited,
         )
@@ -4775,15 +4923,26 @@ fn settle_ready(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<()> {
         // a head this run replaced — so the watch keeps waiting rather than merging on
         // an emptiness that is really somebody else's verdict having been filtered out.
         if watcher.out_of_time() {
+            let standing = reading.standing(&declared);
+            let checks = reading.reported.checks();
+            let awaiting = watcher.awaiting_a_run(&skips_behind(&standing, checks), &ran(checks));
             return Err(watcher.unsettled(
                 stream,
                 &reading,
-                &reading.standing(&declared),
+                &standing,
                 &declared,
+                awaiting,
                 "settled its required checks on",
             ));
         }
         watcher.pause()?;
+    }
+}
+
+fn cannot_say(unread: &Error) -> String {
+    match unread {
+        Error::NotImplemented { .. } => "this host cannot say".to_owned(),
+        unread => unread.to_string(),
     }
 }
 
@@ -4796,15 +4955,39 @@ fn skipped_in(standing: &[Standing<'_>]) -> Vec<String> {
         .collect()
 }
 
+/// The skipped required checks awaiting a run, by name, each with why its skip does not
+/// settle it: [`Watcher::awaiting_a_run`]'s answer.
+type Awaiting = BTreeMap<String, String>;
+
+/// Every skipped run among `checks` of a required check in `standing`, one that passed in
+/// another run included: that run may be another workflow's.
+fn skips_behind<'c>(standing: &[Standing<'_>], checks: &'c [Check]) -> Vec<&'c Check> {
+    checks
+        .iter()
+        .filter(|check| {
+            check.state() == CheckState::Skipped
+                && standing.iter().any(|standing| standing.name == check.name)
+        })
+        .collect()
+}
+
+fn ran(checks: &[Check]) -> Vec<&Check> {
+    checks
+        .iter()
+        .filter(|check| check.state() != CheckState::Skipped)
+        .collect()
+}
+
 /// Watch a draft's required checks until they are green on it, lifting it early where
 /// none of them has run by the grace window. `true` is green on the draft; `false` is
 /// a draft lifted early whose checks then ran green as a ready change's.
 ///
-/// **A skipped required check has not run** while the change is a draft: a workflow
-/// that gates a job on the change not being one reports `skipped` without having
-/// verified anything. So green on a draft is every required check `passed`, and a
-/// draft where the only thing stopping that is checks that have not run — absent, or
-/// skipped — while **nothing on its head is still running** ([`Watcher::still_running`])
+/// **Green on a draft** is every required check satisfied as the host counts it: passed, or
+/// skipped, which settles it as `passed-with-skipped`. One skip is left out: a check whose
+/// workflow runs again on `ready_for_review`, or cannot be read to say
+/// ([`Watcher::awaiting_a_run`]), has not run yet. A draft where the only thing stopping
+/// green is checks that have not run — absent, or awaiting that run — while **nothing on
+/// its head is still running** ([`Watcher::still_running`])
 /// is the draft-skipping repository: once the grace window elapses it is lifted,
 /// `draft-lifted` and `draft-lifted-early` are recorded, one warning line is printed
 /// unless `drafts.warn_on_early_lift` is off, and the watch goes on as
@@ -4832,19 +5015,21 @@ fn settle_draft(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<bool> 
         if let Some(failed) = red(&standing) {
             return Err(watcher.failed(stream, &standing, failed));
         }
-        if !standing.is_empty()
-            && standing
-                .iter()
-                .all(|standing| standing.state == Some(CheckState::Passed))
-        {
-            watcher.record_settled(stream, &standing, marked);
-            return Ok(true);
+        let skips = skips_behind(&standing, reading.reported.checks());
+        let ran = ran(reading.reported.checks());
+        let mut awaits = false;
+        if !standing.is_empty() && satisfied(&standing) {
+            awaits = !watcher.awaiting_a_run(&skips, &ran).is_empty();
+            if !awaits {
+                watcher.record_settled(stream, &standing, marked);
+                return Ok(true);
+            }
         }
-        let not_run: Vec<String> = standing
-            .iter()
-            .filter(|standing| matches!(standing.state, None | Some(CheckState::Skipped)))
-            .map(|standing| standing.name.clone())
-            .collect();
+        // `awaits` where one workflow passed a check another has still to run.
+        let not_run = awaits
+            || standing
+                .iter()
+                .any(|standing| matches!(standing.state, None | Some(CheckState::Skipped)));
         let running = standing.iter().any(|standing| {
             matches!(
                 standing.state,
@@ -4854,39 +5039,50 @@ fn settle_draft(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<bool> 
         // Nothing is known to be required and nothing reported is marked required: a
         // host that will not say what a merge needs. That is never read as "none", so
         // it is not green at once — it waits the grace window. Then, where checks ran
-        // on the draft and none of them was skipped, the host's own marking is the
-        // answer, exactly as a ready change's watch reads it; where nothing ran, or
-        // something was skipped, it is the draft-skipping repository, and only a lift
-        // can show what runs.
+        // on the draft and none of them awaits the run a lift starts, the host's own
+        // marking is the answer, exactly as a ready change's watch reads it; where nothing
+        // ran, or something awaits that run, only a lift can show what runs.
         let unseen = matches!(declared, Declared::Unknown(_)) && standing.is_empty();
         let grace_elapsed = watcher.started.elapsed() >= grace;
         let about = reading.reported.checks();
         if unseen
             && grace_elapsed
             && !about.is_empty()
-            && about
-                .iter()
-                .all(|check| check.state() != CheckState::Skipped)
+            && watcher
+                .awaiting_a_run(
+                    &about
+                        .iter()
+                        .filter(|check| check.state() == CheckState::Skipped)
+                        .collect::<Vec<_>>(),
+                    &ran,
+                )
+                .is_empty()
         {
             watcher.record_settled(stream, &standing, marked);
             return Ok(true);
         }
-        if grace_elapsed
-            && !running
-            && (!not_run.is_empty() || unseen)
-            && !watcher.still_running(&reading)
-        {
+        if grace_elapsed && !running && (not_run || unseen) && !watcher.still_running(&reading) {
             let snapshot = reading.reported.checks().to_vec();
-            lift_early(watcher, stream, &not_run, grace)?;
+            let awaiting = watcher.awaiting_a_run(&skips, &ran);
+            let awaited: Vec<String> = standing
+                .iter()
+                .filter(|standing| {
+                    standing.state.is_none() || awaiting.contains_key(&standing.name)
+                })
+                .map(|standing| standing.name.clone())
+                .collect();
+            lift_early(watcher, stream, &awaited, grace)?;
             return settle_after_early_lift(watcher, stream, &declared, &snapshot, grace)
                 .map(|()| false);
         }
         if watcher.out_of_time() {
+            let awaiting = watcher.awaiting_a_run(&skips, &ran);
             return Err(watcher.unsettled(
                 stream,
                 &reading,
                 &standing,
                 &declared,
+                awaiting,
                 "settled its required checks on",
             ));
         }
@@ -4973,17 +5169,18 @@ fn ran_after_the_lift(check: &Check, snapshot: &[Check]) -> bool {
 /// Watch a change lifted early until a run the host attached **after** the lift
 /// settles its required checks.
 ///
-/// What was reported while it was a draft is `snapshot`, and a draft-era `skipped` in
-/// it is not a verdict: nothing ran. So the watch needs a run the host attached since
-/// — told from the draft's by [`ran_after_the_lift`] — and where none of the required
-/// checks has one within another grace window, and nothing on the head is still
-/// running ([`Watcher::still_running`]), it ends [`Error::ChecksUnsettled`] saying they
-/// did not re-run — never merging, and never lifting anything, on skips from the draft.
-/// While the draft's own workflow is still going it waits, bounded by the check wait: a
-/// required check that workflow creates later was absent from `snapshot`, so it is a
-/// post-lift run. Once one has appeared, the ordinary rule applies, under which a
-/// skipped required check from a post-lift run satisfies the watch and is recorded as
-/// `passed-with-skipped`.
+/// What was reported while it was a draft is `snapshot`. A required check's skip from it is
+/// satisfied, as the host counts it, unless its workflow runs again on
+/// `ready_for_review` or cannot be read to say ([`Watcher::awaiting_a_run`]): that check
+/// needs a run of that same workflow the host attached since the lift — told from the
+/// draft's by [`ran_after_the_lift`] — so the host still showing the old skip in the moment before the
+/// run appears settles nothing. Where no required check has a run since within another
+/// grace window, and nothing on the head is still running ([`Watcher::still_running`]), it
+/// ends [`Error::ChecksUnsettled`] saying they did not re-run, naming each one awaited and
+/// why. While the draft's own workflow is still going it waits, bounded by the check wait:
+/// a required check that workflow creates later was absent from `snapshot`, so it is a
+/// post-lift run. A skipped required check from a post-lift run satisfies the watch, and
+/// every skip that does is recorded as `passed-with-skipped`.
 fn settle_after_early_lift(
     watcher: &mut Watcher<'_>,
     stream: &mut Stream,
@@ -4996,10 +5193,25 @@ fn settle_after_early_lift(
     loop {
         let reading = watcher.read(stream)?;
         let checks = reading.reported.checks();
-        // A draft-era skip is not a verdict, so it is as though it were not there.
+        let everything: Vec<&Check> = checks.iter().collect();
+        let draft_skipped: Vec<&Check> = skips_behind(&standings(&everything, declared), checks)
+            .into_iter()
+            .filter(|skip| from_the_draft(skip))
+            .collect();
+        // A run since the lift answers whatever it concluded, a skip included.
+        let answering: Vec<&Check> = checks
+            .iter()
+            .filter(|check| check.state() != CheckState::Skipped || !from_the_draft(check))
+            .collect();
+        let awaiting = watcher.awaiting_a_run(&draft_skipped, &answering);
+        // A draft's skip of a check that awaits a run is as though it were not there.
         let counted: Vec<&Check> = checks
             .iter()
-            .filter(|check| !(from_the_draft(check) && check.state() == CheckState::Skipped))
+            .filter(|check| {
+                !(from_the_draft(check)
+                    && check.state() == CheckState::Skipped
+                    && awaiting.contains_key(&check.name))
+            })
             .collect();
         let standing = standings(&counted, declared);
         if let Some(failed) = red(&standing) {
@@ -5009,14 +5221,7 @@ fn settle_after_early_lift(
             !from_the_draft(check)
                 && (standing.is_empty() || standing.iter().any(|s| s.name == check.name))
         });
-        if rerun
-            && standing.iter().all(|standing| {
-                matches!(
-                    standing.state,
-                    Some(CheckState::Passed | CheckState::Skipped)
-                )
-            })
-        {
+        if awaiting.is_empty() && (rerun || !draft_skipped.is_empty()) && satisfied(&standing) {
             watcher.record_settled(stream, &standing, declared.unread());
             return Ok(());
         }
@@ -5027,35 +5232,54 @@ fn settle_after_early_lift(
                     "the required checks on {url} did not re-run after its draft was lifted: no \
                      run the host attached to {commit} after the lift appeared within {seconds}s \
                      and nothing on it is still running, while the runs from while it was a \
-                     draft were skipped or never started, which is not a verdict. {DRAFT_CI}; \
-                     or run the checks by hand",
+                     draft were skipped or never started, which is not a verdict{unrun}. \
+                     {DRAFT_CI}; or run the checks by hand",
                     url = watcher.change.url,
                     commit = watcher.pushed.0,
                     seconds = grace.as_secs_f64(),
+                    unrun = not_yet_run(&awaiting),
                 ),
             });
         }
         if watcher.out_of_time() {
-            let unsettled = watcher.unsettled(
+            // One awaiting its run is named even though its skip is not in `standing`: the
+            // host's auto-merge would read that skip as satisfied.
+            return Err(watcher.unsettled(
                 stream,
                 &reading,
                 &standing,
                 declared,
+                awaiting,
                 "settled its required checks on",
-            );
-            // A draft-era skip is not a verdict here, and the host's auto-merge would read
-            // one as satisfied — so a required check standing on nothing but one is named
-            // skipped, which leaves the change unarmed rather than merging what never ran.
-            let reported: Vec<&Check> = checks.iter().collect();
-            for name in skipped_in(&standings(&reported, declared)) {
-                if !watcher.skipped_at_elapse.contains(&name) {
-                    watcher.skipped_at_elapse.push(name);
-                }
-            }
-            return Err(unsettled);
+            ));
         }
         watcher.pause()?;
     }
+}
+
+fn not_yet_run(awaiting: &Awaiting) -> String {
+    if awaiting.is_empty() {
+        return String::new();
+    }
+    let named: Vec<String> = awaiting
+        .iter()
+        .map(|(check, why)| format!("{check:?}: {why}"))
+        .collect();
+    format!(
+        ". Not yet run: {}. Re-run each one's workflow on the ready change, or publish a new \
+         commit",
+        named.join("; ")
+    )
+}
+
+/// A skip counts because the host's own merge lets one through.
+fn satisfied(standing: &[Standing<'_>]) -> bool {
+    standing.iter().all(|standing| {
+        matches!(
+            standing.state,
+            Some(CheckState::Passed | CheckState::Skipped)
+        )
+    })
 }
 
 /// Arm the host's own merge on a change whose required checks settled green and were
@@ -5120,7 +5344,16 @@ fn await_the_merge(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<Wat
             return Ok(WatchEnded::Resettle);
         }
         if watcher.out_of_time() {
-            return Err(watcher.unsettled(stream, &reading, &standing, &declared, "merged"));
+            // These checks have already settled, so a skip among them is accepted and awaits
+            // nothing.
+            return Err(watcher.unsettled(
+                stream,
+                &reading,
+                &standing,
+                &declared,
+                Awaiting::new(),
+                "merged",
+            ));
         }
     }
 }
@@ -5181,6 +5414,7 @@ fn checks_failed(check: &Check, logs: &BTreeMap<Execution, crate::event::Artifac
 struct Requirement<'s, 'c> {
     standing: &'s [Standing<'c>],
     declared: &'s Declared,
+    awaiting: &'s Awaiting,
 }
 
 /// The bound elapsed, naming what the host had not settled.
@@ -5218,7 +5452,11 @@ fn unsettled(
             ),
         };
     }
-    let Requirement { standing, declared } = requirement;
+    let Requirement {
+        standing,
+        declared,
+        awaiting,
+    } = requirement;
     let pending: Vec<String> = standing
         .iter()
         .filter_map(|standing| match standing.state {
@@ -5241,11 +5479,6 @@ fn unsettled(
             )
         })
         .collect();
-    let skipped: Vec<&str> = standing
-        .iter()
-        .filter(|standing| standing.state == Some(CheckState::Skipped))
-        .map(|standing| standing.name.as_str())
-        .collect();
     let named = if !pending.is_empty() {
         let verdicts = if no_verdict.is_empty() {
             String::new()
@@ -5255,10 +5488,10 @@ fn unsettled(
         format!("still unsettled: {}{verdicts}", pending.join(", "))
     } else if !no_verdict.is_empty() {
         format!("completed with no verdict: {}", no_verdict.join(", "))
-    } else if !skipped.is_empty() {
+    } else if !awaiting.is_empty() {
         format!(
             "skipped on the draft, so not run on it: {}",
-            guidance::listed(&skipped)
+            guidance::listed(&awaiting.keys().collect::<Vec<_>>())
         )
     } else if standing.is_empty() {
         match declared {
@@ -5283,9 +5516,10 @@ fn unsettled(
     // llmlint: ignore[names_match_behavior] one fixed kind for the bound's three endings.
     Error::ChecksUnsettled {
         reason: format!(
-            "the host had not {awaited} {url} within {seconds}s; {named}{read_from}",
+            "the host had not {awaited} {url} within {seconds}s; {named}{read_from}{unrun}",
             url = change.url,
             seconds = bound.as_secs_f64(),
+            unrun = not_yet_run(awaiting),
         ),
     }
 }

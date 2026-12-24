@@ -706,13 +706,7 @@ pub fn retarget_change(providers: &Providers<'_>, request: &RetargetRequest) -> 
         repository.record_change(
             &url,
             EventKind::ChangeRetargeted,
-            json!({
-                "change_url": url.to_string(),
-                "from": from,
-                "to": base,
-                "outcome": "unchanged",
-                "body_written": false,
-            }),
+            retargeted_payload(&url, &from, &base, RetargetOutcome::Unchanged, false),
         );
         return Ok(Retargeted {
             change: url,
@@ -793,13 +787,7 @@ pub fn retarget_change(providers: &Providers<'_>, request: &RetargetRequest) -> 
     repository.record_change(
         &url,
         EventKind::ChangeRetargeted,
-        json!({
-            "change_url": url.to_string(),
-            "from": from,
-            "to": base,
-            "outcome": outcome_word(outcome),
-            "body_written": request.body.is_some(),
-        }),
+        retargeted_payload(&url, &from, &base, outcome, request.body.is_some()),
     );
     Ok(Retargeted {
         change: url,
@@ -1237,6 +1225,24 @@ fn draft_word(draft: bool) -> &'static str {
     } else {
         "ready for review"
     }
+}
+
+/// The `change-retargeted` payload, which `change retarget` and a publication moving its
+/// adopted change request back onto its base both record.
+pub(crate) fn retargeted_payload(
+    change: &url::Url,
+    from: &str,
+    to: &str,
+    outcome: RetargetOutcome,
+    body_written: bool,
+) -> serde_json::Value {
+    json!({
+        "change_url": change.to_string(),
+        "from": from,
+        "to": to,
+        "outcome": outcome_word(outcome),
+        "body_written": body_written,
+    })
 }
 
 fn outcome_word(outcome: RetargetOutcome) -> &'static str {

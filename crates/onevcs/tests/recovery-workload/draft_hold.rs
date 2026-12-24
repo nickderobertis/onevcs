@@ -55,6 +55,8 @@ pub(super) enum Shape {
     /// (ii) A required check skipped on the draft and a run in progress with no
     /// incomplete check from the grace window on, then one empty answer that lifts it,
     /// then no post-lift run and work in progress again on the same head to the bound.
+    /// The skip is classified on the draft — its workflow runs on `ready_for_review`, so
+    /// it awaits that run — and that classification holds across every later poll.
     TwoPhase,
     /// (iii) Required jobs skipped and nothing in progress, lifted at the grace window.
     DraftSkipping,
@@ -83,6 +85,9 @@ pub(super) struct Scenario {
     pub reused_reads: u64,
     /// The requests those reads took — the workflow runs and the check suites.
     pub activity_requests: u64,
+    /// The requests classifying skipped required checks took — each run's record and each
+    /// workflow file at the head commit.
+    pub classification_requests: u64,
     pub wall_ms: u64,
 }
 
@@ -302,6 +307,28 @@ fn checks(done: bool, gate: Option<&str>) -> String {
 const RUNNING: &str = "ci|in_progress|\n";
 const FINISHED: &str = "ci|completed|success\n";
 
+/// crozier's workflow as the skip classification reads it, with the aggregate `gate`
+/// skipped while the change is a draft and run on `ready_for_review`.
+const WORKFLOW: &str = "\
+name: ci
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+jobs:
+  check: {runs-on: ubuntu-latest, steps: [{run: make check}]}
+  sdk-env: {runs-on: ubuntu-latest, steps: [{run: make sdk-env}]}
+  install: {runs-on: ubuntu-latest, steps: [{run: make install}]}
+  package: {runs-on: ubuntu-latest, steps: [{run: make package}]}
+  live-e2e: {runs-on: ubuntu-latest, steps: [{run: make live-e2e}]}
+  commitlint: {runs-on: ubuntu-latest, steps: [{run: make commitlint}]}
+  llmlint: {runs-on: ubuntu-latest, steps: [{run: make llmlint}]}
+  gate:
+    needs: [check, sdk-env, install, package, live-e2e]
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps: [{run: make gate}]
+";
+
 /// Script the stand-in for `shape`, and answer whether reading `index` of the rollup —
 /// counted from zero — reports nothing incomplete on the draft, which is when a watch
 /// past its grace window would ask what is running.
@@ -320,12 +347,19 @@ fn script(host: &Host, shape: Shape) -> fn(u64) -> bool {
             host.write("checks.rows", &checks(true, Some("skipped")));
             host.write("runs.rows", RUNNING);
             host.write("timeline/30/runs.rows", FINISHED);
-            host.write("runs.rows.after-ready", RUNNING);
+            // After the lift the run awaited behind `gate` does not appear, while another
+            // workflow runs to the bound.
+            host.write(
+                "runs.rows.after-ready",
+                &format!("{FINISHED}deploy-preview|in_progress|\n"),
+            );
+            host.write("workflows/ci.yml", WORKFLOW);
             |_| true
         }
         Shape::DraftSkipping => {
             host.write("checks.rows", &checks(true, Some("skipped")));
             host.write("checks.rows.after-ready", &checks(true, Some("success")));
+            host.write("workflows/ci.yml", WORKFLOW);
             |_| true
         }
         Shape::NeverIdle => {
@@ -355,6 +389,15 @@ fn measure(root: PathBuf, shape: Shape) -> Scenario {
     let is_activity = |call: &str| {
         call.starts_with("api ")
             && (call.contains("/actions/runs?head_sha=") || call.contains("/check-suites"))
+    };
+    let is_classification = |call: &str| {
+        call.split_whitespace().nth(1).is_some_and(|path| {
+            let path = path.split('?').next().unwrap_or_default();
+            path.contains("/contents/.github/workflows/")
+                || path.rsplit_once("/actions/runs/").is_some_and(|(_, run)| {
+                    !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
     };
     // A reading reads the change request's head, then the check runs and the commit
     // statuses on it; what blocks the merge is the rulesets and classic protection.
@@ -415,6 +458,7 @@ fn measure(root: PathBuf, shape: Shape) -> Scenario {
         activity_reads: polls.iter().filter(|(_, asked)| *asked).count() as u64,
         reused_reads: reused,
         activity_requests: calls.iter().filter(|call| is_activity(call)).count() as u64,
+        classification_requests: calls.iter().filter(|call| is_classification(call)).count() as u64,
         wall_ms,
     }
 }
@@ -495,9 +539,12 @@ fn draft_early_lift_added_host_requests() {
     for scenario in [&needs_gated, &two_phase, &draft_skipping, &never_idle] {
         assert!(scenario.activity_reads >= 1, "{scenario:?}");
     }
+    // The two-phase watch classified its skip once — one run's record and one workflow
+    // file — and asked neither again however many polls followed.
+    assert_eq!(two_phase.classification_requests, 2, "{two_phase:?}");
 
     let record = Record {
-        version: 1,
+        version: 2,
         build: provenance.clone(),
         scale: SCALE,
         poll_seconds: REAL_POLL,
@@ -510,7 +557,8 @@ fn draft_early_lift_added_host_requests() {
     for scenario in &record.scenarios {
         eprintln!(
             "draft hold {:?}: {} polls, {} check-read requests, {} requests in all, {} \
-             head-activity reads ({} answered by reuse) costing {} requests, {}ms",
+             head-activity reads ({} answered by reuse) costing {} requests, {} \
+             classification requests, {}ms",
             scenario.shape,
             scenario.polls,
             scenario.check_read_requests,
@@ -518,6 +566,7 @@ fn draft_early_lift_added_host_requests() {
             scenario.activity_reads,
             scenario.reused_reads,
             scenario.activity_requests,
+            scenario.classification_requests,
             scenario.wall_ms
         );
     }
