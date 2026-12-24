@@ -466,7 +466,8 @@ test("a report that cannot be made costs the job no record", () =>
     await job.pre();
     await job.step({ named: "first", token: PERSONAL.value, shell: "bash", times: 1, at: Date.now() });
     const kept = job.kept();
-    rmSync(join(job.temp, "github-usage-tools"), { recursive: true });
+    // Windows can hold the onevcs.exe the step ran for a moment after it exits.
+    rmSync(join(job.temp, "github-usage-tools"), { recursive: true, maxRetries: 10, retryDelay: 100 });
     await warns(job.post("success"), "report the job's GitHub usage");
     assert.equal(job.summary(), "");
     assert.equal(job.records().length, 1);
