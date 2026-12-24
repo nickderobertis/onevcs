@@ -110,6 +110,7 @@ pub mod releases;
 mod remainder;
 mod remembered;
 mod remote_calls;
+mod replace_branch;
 pub mod repository_config;
 mod retire;
 mod retire_diagnostics;
@@ -203,6 +204,7 @@ pub use releases::{
     ReleaseSource, ReleaseStatus, ReleaseStyle, ReleaseTarget, ReleasesFile, RepositoryReleases,
     ResolvedAdoption, SupersededRelease, TargetName, TargetRelease, TargetSource,
 };
+pub use replace_branch::{ReplaceBranchRequest, ReplacedBranch};
 pub use retire::{
     BranchHolder, BranchHolderKind, BranchRef, Derivation, FailedHolder, KeepReason, RetireMode,
     RetireOutcome, RetirePass, RetireRequest, Retired, Retirement, RetirementClass,
@@ -428,6 +430,31 @@ pub fn session_holders(repo: &str) -> Result<Vec<SessionHolder>> {
 pub fn preserve(request: &PreserveRequest) -> Result<Preserved> {
     let _running = crate::usage::running("preserve");
     preserve::run(&store::load()?, request)
+}
+
+/// Replace the head a branch has on its origin with a rewritten commit, under a lease.
+///
+/// The library form of `onevcs replace-branch`, for a branch whose history its caller has
+/// rewritten — to remove data that must not stay in it, for example. The rewriting is
+/// the caller's: nothing here filters or changes content. The push is
+/// `--force-with-lease` on [`expected_head`](ReplaceBranchRequest::expected_head), runs
+/// the repository's own `pre-push` hook over the rewritten tree, and is held to the
+/// public boundary like every other write to a remote.
+///
+/// Refused, with nothing pushed: a base branch — the identity's registered base or the
+/// origin's default branch — and a rewritten commit the repository does not have or that
+/// is the expected head already, as [`Error::Invalid`]; an origin that has the branch
+/// anywhere but at the expected head, as [`Error::SyncConflict`]; and a push the hook or
+/// the origin turned down, as [`Error::PushRejected`].
+///
+/// No change request is opened, closed, edited or merged. The old commits are not
+/// erased: they stay readable on the host by commit id, and in any fork or clone.
+pub fn replace_branch(
+    providers: &Providers<'_>,
+    request: &ReplaceBranchRequest,
+) -> Result<ReplacedBranch> {
+    let _running = crate::usage::running("replace-branch");
+    replace_branch::run(providers, &store::load()?, request)
 }
 
 /// Assemble, advance, or confirm a synthetic stack base, and push what moved.

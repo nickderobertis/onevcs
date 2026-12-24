@@ -3205,12 +3205,31 @@ fn advertised_head(cwd: &Path, remote: &str) -> Result<Option<String>> {
     if !listing.ok() {
         return Ok(None);
     }
-    Ok(listing.stdout.lines().find_map(|line| {
+    Ok(symbolic_head(&listing.stdout))
+}
+
+/// The branch the remote's own HEAD names now, asked of the remote every time, and
+/// `None` where that HEAD names no branch the remote has.
+///
+/// Where [`default_branch`] answers from the checkout's record of it and falls back to
+/// local knowledge, this refuses a remote that would not answer: it is what a verb asks
+/// before deciding a branch is *not* the default one.
+pub fn default_branch_now(cwd: &Path, remote: &str) -> Result<Option<String>> {
+    checked(&["ls-remote", "--symref", remote, "HEAD"], Some(cwd))
+        .map(|listing| symbolic_head(&listing.stdout))
+}
+
+/// The branch an `ls-remote --symref <remote> HEAD` listing says HEAD names.
+///
+/// The pattern also matches any other ref whose last component is `HEAD`, so only the
+/// line about HEAD itself is read.
+fn symbolic_head(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
         line.strip_prefix("ref: refs/heads/")
-            .and_then(|rest| rest.split('\t').next())
+            .and_then(|rest| rest.strip_suffix("\tHEAD"))
             .filter(|branch| !branch.is_empty())
             .map(str::to_owned)
-    }))
+    })
 }
 
 /// Whether a fully spelled ref exists.

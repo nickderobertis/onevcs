@@ -336,6 +336,7 @@ fn all_event_kinds() -> Vec<EventKind> {
         EventKind::LockAcquired,
         EventKind::CommitPreserved,
         EventKind::BranchPreserved,
+        EventKind::BranchReplaced,
         EventKind::Push,
         EventKind::ChangeOpened,
         EventKind::ChangeDrafted,
@@ -382,6 +383,7 @@ fn all_event_kinds() -> Vec<EventKind> {
             | EventKind::LockAcquired
             | EventKind::CommitPreserved
             | EventKind::BranchPreserved
+            | EventKind::BranchReplaced
             | EventKind::Push
             | EventKind::ChangeOpened
             | EventKind::ChangeDrafted
@@ -3935,6 +3937,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ("change close", operation!(onevcs::close_change)),
         ("change ready", operation!(onevcs::ready_change)),
         ("preserve", operation!(onevcs::preserve)),
+        ("replace-branch", operation!(onevcs::replace_branch)),
         ("stack-base", operation!(onevcs::assemble_stack_base)),
         ("recover", operation!(onevcs::recover)),
         ("recoverable", operation!(<dyn Vcs>::recoverable_matching)),

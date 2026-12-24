@@ -5675,6 +5675,17 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    /// What a push outside any publication wrote, stored as an artifact alone: no
+    /// `push` event names it, so the refusal it is handed to is what does.
+    pub(crate) fn as_artifact(output: &str) -> Self {
+        Self {
+            artifact: stream::store_artifact("log", output)
+                .ok()
+                .map(|stored| crate::event::ArtifactId(stored.id)),
+            preserved: None,
+        }
+    }
+
     /// Where the whole of what the push wrote can be read, as a refusal says it.
     ///
     /// Both when both are there, because they answer different questions: the

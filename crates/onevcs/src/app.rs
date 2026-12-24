@@ -21,11 +21,11 @@ use crate::cli::{
     PoolPruneArgs, PoolStatusArgs, PreserveArgs, PublishArgs, PublishBranchArgs, ReclaimArgs,
     RecoverArgs, RecoverableArgs, RegisterArgs, ReleaseAcknowledgeArgs, ReleaseCheckAdoptionArgs,
     ReleaseCommand, ReleaseDeclarationArgs, ReleaseDiscoverArgs, ReleaseHoldupArgs,
-    ReleaseLatestArgs, ReleaseStatusArgs, ReleaseTargetsArgs, ReposArgs, ResolveArgs, RetireArgs,
-    RetireFinishedArgs, RulesApplyArgs, RulesCheckArgs, RulesCommand, SessionCommand,
-    SessionHoldersArgs, SessionOpenArgs, SessionTokenArgs, ShimArgs, ShimCommand, StackBaseArgs,
-    StandingCommentCommand, StatusArgs, SupersedeArgs, SweepArgs, SweepFormat, SyncArgs,
-    UsageCommand, UsageReportArgs,
+    ReleaseLatestArgs, ReleaseStatusArgs, ReleaseTargetsArgs, ReplaceBranchArgs, ReposArgs,
+    ResolveArgs, RetireArgs, RetireFinishedArgs, RulesApplyArgs, RulesCheckArgs, RulesCommand,
+    SessionCommand, SessionHoldersArgs, SessionOpenArgs, SessionTokenArgs, ShimArgs, ShimCommand,
+    StackBaseArgs, StandingCommentCommand, StatusArgs, SupersedeArgs, SweepArgs, SweepFormat,
+    SyncArgs, UsageCommand, UsageReportArgs,
 };
 use crate::declaration::{RegistryId, RepositoryPath};
 use crate::error::{self, Error, Result};
@@ -119,6 +119,7 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             ChangeCommand::Close(args) => change_close(args, providers),
         },
         Command::Preserve(args) => preserve_branch(args),
+        Command::ReplaceBranch(args) => replace_branch(args, providers),
         Command::StackBase(args) => stack_base(args, providers),
         Command::Recover(args) => recover_branch(args, providers),
         Command::Recoverable(args) => recoverable(args, providers),
@@ -2056,6 +2057,32 @@ fn preserve_branch(args: &PreserveArgs) -> Result<u8> {
             from = preserved.from.display(),
         ),
     }
+    Ok(0)
+}
+
+/// Report what `onevcs replace-branch` did, and what it leaves behind: the old commits
+/// outlive the replacement, on the host and in this host's own copies of the branch.
+fn replace_branch(args: &ReplaceBranchArgs, providers: &Providers<'_>) -> Result<u8> {
+    let replaced = crate::replace_branch(
+        providers,
+        &crate::ReplaceBranchRequest {
+            repo: args.repo.clone(),
+            branch: args.branch.clone(),
+            expected_head: args.expect.clone(),
+            rewritten: args.with.clone(),
+            term_scope: args.term_scope.scope(),
+        },
+    )?;
+    println!(
+        "replaced: branch {branch:?} of {identity} is on {remote} at {new}, where it was at \
+         {old}. The old commits stay readable on the host by commit id and in any fork or \
+         clone, and local copies of the branch are left as they were",
+        branch = replaced.branch,
+        identity = replaced.identity,
+        remote = replaced.remote,
+        new = replaced.new_head.0,
+        old = replaced.old_head.0,
+    );
     Ok(0)
 }
 

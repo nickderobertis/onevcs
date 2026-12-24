@@ -71,6 +71,7 @@ pub fn significance(kind: EventKind, result: EmissionResult) -> Significance {
         | EventKind::LockAcquired
         | EventKind::CommitPreserved
         | EventKind::BranchPreserved
+        | EventKind::BranchReplaced
         | EventKind::Push
         | EventKind::DraftLifted
         | EventKind::DraftLiftedEarly

@@ -1215,7 +1215,7 @@ base it is going onto, it is proposed and ruled on, and what carries it is relea
 ```text
 development  session-opened fetch lock-wait lock-acquired commit-preserved
              branch-preserved recovery-attested session-closed push:own-branch
-             worktree-provisioned worktree-provision-failed
+             worktree-provisioned worktree-provision-failed branch-replaced
 integrate    merge-queued merge-completed sync-conflict push:any-other-branch
              branch-superseded branch-retired gate-run:pre-push
              stack-base-assembled base-merge base-arrived
@@ -7053,7 +7053,7 @@ The producer classification table is exhaustive over current kinds:
 | base-merge | progress | Current decision records are merged, skipped or deferred; typed failures use the universal override below |
 | release-probed | progress | blocker for not-answered; released and no-release remain progress |
 | branch-retired | progress | blocker for incomplete retirement; successful retirement remains progress |
-| session-opened, session-closed, commit-preserved, branch-preserved, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, change-closed, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read, remote-calls | progress | Ordinary success or running |
+| session-opened, session-closed, commit-preserved, branch-preserved, branch-replaced, push, draft-lifted, draft-lifted-early, merge-armed, publication-resumed, host-wait, merge-queued, merge-completed, recovery-attested, release-acknowledged, release-observed, branch-superseded, review-reply-posted, change-retargeted, change-reopened, change-closed, fetch, lock-wait, lock-acquired, change-described, review-comments-read, change-standings-read, remote-calls | progress | Ordinary success or running |
 
 Required check significance uses the watch's existing cached declaration, falling
 back to the host's per-check marking only when that declaration is unavailable.
@@ -9179,6 +9179,60 @@ be done, and never fails the job. What a job's tools send without `gh`, `onevcs`
 `onetaskgraph` is not recorded.
 
 Event kinds added: none.
+
+## Amendment: a rewritten branch replaces its head on the origin, under a lease
+
+A branch whose history was rewritten, to remove data that must not stay in it for example,
+had no verb to reach its origin, only a raw forced push that nothing checks or records.
+Rewriting stays the caller's: the verb filters and changes no content. Additive.
+
+```
+onevcs replace-branch <BRANCH> --repo <REPO> --expect <COMMIT> --with <COMMIT> [--term-scope <identity>]... [--term-scope-empty]
+```
+
+```rust
+pub struct ReplaceBranchRequest {
+    pub repo: String,           // an identity key, an alias, an origin URL or a path
+    pub branch: String,
+    pub expected_head: String,  // the lease: a complete commit id
+    pub rewritten: String,      // a complete commit id
+    pub term_scope: TermScope,  // omitted on the wire when Registry
+}
+pub struct ReplacedBranch {
+    pub identity: String,
+    pub branch: String,
+    pub remote: String,
+    pub old_head: Sha,
+    pub new_head: Sha,
+}
+/// The library form of `onevcs replace-branch`.
+pub fn replace_branch(providers: &Providers, request: &ReplaceBranchRequest) -> Result<ReplacedBranch>;
+```
+
+- **The push is `--force-with-lease` on `expected_head`** and writes that one ref. It runs
+  the repository's own `pre-push` hook in a tree at the rewritten commit, with the
+  comparison remote and base a publication hands it, and is held to the public boundary
+  first like every other write to a remote. The rewritten commit is found in any registered
+  checkout or session clone of the identity, whether or not a branch names it.
+- **It refuses, pushing nothing**: a base branch (the identity's registered base, or the
+  branch the origin's own `HEAD` names when asked), a rewritten commit no repository of the
+  identity has, one equal to the expected head, and a value that is no complete commit id,
+  as `Invalid` (exit 2); an origin that has the branch anywhere else or not at all, before
+  the hook runs or by the time the push reaches it, as `SyncConflict` naming the lease (exit
+  3); and a push the hook or the origin turned down, as `PushRejected` (exit 1). An origin
+  that will not say what its default branch is refuses the verb.
+- **It opens, closes, edits and merges no change request.** One already open on the branch
+  is left to the host, which shows it on the new head.
+- **The old commits are not erased.** They stay readable on the host by commit id and in any
+  fork or clone, and this host's own copies of the branch are left as they were.
+
+Event kinds added: `branch-replaced`.
+
+- `branch-replaced`: `{identity, branch, remote, old_head, new_head}`, at `development`,
+  once the origin took the push and never for a refusal. It is written to the branch's own
+  session stream where a session record names the branch, and otherwise to
+  `replace-branch-<slug>`. It is not `push`, whose one producer is a publication, and no
+  `gate-run` is recorded, which is a publication attempt's.
 
 ## Amendment: a checkout's state, read through onevcs with no registry
 
