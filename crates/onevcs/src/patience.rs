@@ -206,12 +206,8 @@ impl RemoteHost for Patient<'_> {
         self.ask(|| self.host.find_open_changes_from(head))
     }
 
-    fn skipped_check_sources(
-        &self,
-        cr: &ChangeRequest,
-        checks: &[crate::host::Check],
-    ) -> Result<Vec<Option<crate::host::SkippedCheckSource>>> {
-        self.ask(|| self.host.skipped_check_sources(cr, checks))
+    fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool> {
+        self.ask(|| self.host.reruns_on_ready(cr, check))
     }
 
     // `find_merged_changes` is deliberately not forwarded: no publication asks it, and

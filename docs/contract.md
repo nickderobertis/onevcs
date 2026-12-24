@@ -3940,9 +3940,9 @@ pub struct Drafts { pub disabled: Option<bool>, pub warn_on_early_lift: Option<b
   required, which is what the base's rulesets and classic protection naming nothing say —
   is green at once: no grace wait and no warning. An incomplete, unknown or unreadable
   answer is never read as "none".
-- **Draft-skipping CI.** A workflow job gated on `draft == false` reports `skipped`. So
-  while the change is a draft, a required check that is **absent or concluded `skipped`**
-  has not run. If none of the required checks has run when the grace window
+- **Draft-skipping CI.** While the change is a draft, a required check that is **absent**,
+  or **skipped and awaiting the run a lift starts** (*A skipped required check settles as the
+  host counts it*, below), has not run; any other skipped required check is satisfied. If none of the required checks has run when the grace window
   `ONEVCS_DRAFT_CHECKS_GRACE_SECONDS` elapses — it defaults to **120 seconds**, and is
   validated like `ONEVCS_CHECKS_POLL_SECONDS` and `ONEVCS_CHECKS_TIMEOUT_SECONDS`, a finite
   number of seconds above zero, before anything is pushed — and nothing on the pushed head
@@ -3952,8 +3952,8 @@ pub struct Drafts { pub disabled: Option<bool>, pub warn_on_early_lift: Option<b
   stderr unless `warn_on_early_lift` is false, and the watch goes on. Two further cases
   are **the manager's rulings on this amendment**, accepted as part of C2 rather than read
   out of its first text:
-  - *Partial draft-skipping CI.* Where some required checks ran and passed on the draft
-    and the rest are absent or concluded `skipped`, the draft is lifted early at the grace
+  - *Partial draft-skipping CI.* Where some required checks are satisfied on the draft
+    and the rest have not run, the draft is lifted early at the grace
     window as well — the user's lift-and-warn ruling applied to a repository whose CI skips
     only some checks on drafts — with the same warning line, `draft-lifted-early` event and
     `warn_on_early_lift` suppression. A pending or failed required check never triggers an
@@ -3962,8 +3962,8 @@ pub struct Drafts { pub disabled: Option<bool>, pub warn_on_early_lift: Option<b
     or incomplete `required_checks_on` — the draft is not green at once, since that answer
     is not "none": it waits the grace window and then reads the host's own per-check
     `required` marking, the way a ready change's watch already does. If checks ran on it
-    and none was skipped it is then judged by that marking; if nothing ran, or something
-    was skipped, it is lifted early, since a draft that is never lifted is never verified.
+    and none awaits the run a lift starts it is then judged by that marking; if nothing ran,
+    or something awaits that run, it is lifted early, since a draft that is never lifted is never verified.
     The host's merge path still rules on any merge. **The record says so**: a settlement
     read from the host's marking because the declaration could not be read never reads as
     an ordinary complete answer — its `checks-settled` carries `requirement: {read_from:
@@ -3974,14 +3974,14 @@ pub struct Drafts { pub disabled: Option<bool>, pub warn_on_early_lift: Option<b
   `ChangeOpen` (`change-open`, either approvals — the one case a team change is ready before
   green, which the user accepted), and red or the bound end `ChecksFailed` /
   `ChecksUnsettled` with the change ready.
-- **After an early lift**, a draft-era `skipped` is not a verdict: the watch needs a run
-  the host attached after the lift, and if none of the required checks has one within the
+- **After an early lift**, a draft-era `skipped` that awaits the run a lift starts is not a
+  verdict: the watch needs a run the host attached after the lift, and if none of the required checks has one within the
   grace window, with nothing on the pushed head still running (the same amendment below),
   it ends `ChecksUnsettled` with a reason saying the required checks did not re-run after
   the lift, and what to do: run the required checks on drafts, whose results attach to the
   head commit so a workflow that runs on drafts needs no `ready_for_review` trigger — only a
   workflow that skips its required jobs on drafts needs that trigger, at one more run per
-  lift. It never merges, and never lifts anything, on draft-era skips. Once a
+  lift. It never merges on a draft-era skip that awaits such a run. Once a
   post-lift run exists the ordinary rules apply, under which a post-lift `skipped` satisfies
   the watch and is recorded as `passed-with-skipped`, never as passed.
 
@@ -4079,10 +4079,10 @@ host's raw `status` and `conclusion`. `checks-settled`, above. And `onevcs statu
 read `just work-status` renders — shows each check's state, in its human rendering and in
 its `--json`, whose report version is **10**: every check carries `state`, and
 `publication.draft` may be `{"kind": "awaiting-checks"}`. What the watch does with
-`skipped` is C2's rule on the new state: while the change is a draft a skipped required
-check has not run; after an early lift a draft-era skip never counts; otherwise a skipped
-required check satisfies the watch, as the host's own merge path does, and the watch records
-`checks-settled` with `verdict: "passed-with-skipped"`.
+`skipped` is one rule on the new state: a skipped required check satisfies the watch, as it
+satisfies the host's own merge path, and the watch records `checks-settled` with `verdict:
+"passed-with-skipped"` — except where a draft's lift runs its workflow again (*A skipped
+required check settles as the host counts it*, below).
 
 **The testing crate follows.** `onevcs-testing`'s repository-side publication and its host
 implement the same lifecycle — drafts by default, the watch for all three change policies,
@@ -4350,16 +4350,17 @@ kept for review is never lifted either. That supersedes, for `change-auto` and
 `change-direct` only, the "bound elapsed | any | stay a draft → `ChecksUnsettled`" row
 of the draft lifecycle's table.
 
-**The exception: a skipped required check** (the manager's ruling for this node). When
-the wait elapses and **any** required check has concluded `skipped` — on a draft or on a
-ready change — the change request is neither lifted nor armed: the host's auto-merge
-reads a skipped required check as satisfied, and a repository whose workflow does not
-run again on the lift (printobserver's does not) would merge with that check never run.
+**The exception: a skipped required check that awaits a run.** When
+the wait elapses and **any** skipped required check still awaits the run a lift starts (*A
+skipped required check settles as the host counts it*, below), the change request is neither
+lifted nor armed: the host's auto-merge reads the skip as satisfied, and could merge before
+that run replaces it.
 The publication ends `checks-unsettled` as before, **without** `armed` and with no
-`merge-armed`, and its reason names each skipped required check. Where `change-auto`'s
-merge watch had already armed the host's merge before the wait elapsed, nothing further
-is asked of the host, the ending carries no `armed`, and the reason says the merge that
-watch armed stands.
+`merge-armed`, and its reason names each such check and why it was awaited. Where
+`change-auto`'s merge watch had already armed the host's merge before the wait elapsed,
+nothing further is asked of the host, the ending carries no `armed`, and the reason says the
+merge that watch armed stands. Any other skipped required check is satisfied and holds
+nothing back.
 
 ```rust
 pub enum PublishOutcome {                // one variant gains one field:
@@ -4415,8 +4416,8 @@ its CI — reading as ready while unverified, and, wherever the workflow also tr
 the lift ended a publication `checks-unsettled` while the draft's own run was still going.
 
 **The early lift.** Beyond the conditions above — the grace window elapsed, no required
-check red, pending or without a verdict, and some required check absent or concluded
-`skipped` — a draft is lifted early only when nothing on its pushed head is still running:
+check red, pending or without a verdict, and some required check absent or awaiting the run
+a lift starts — a draft is lifted early only when nothing on its pushed head is still running:
 
 - **(a)** no check the host reports about the pushed commit, required or not, has not
   completed — an Actions job, a check run an external app posted, a commit status still
@@ -4451,12 +4452,11 @@ other-commit answer falls back to (a)). While either shows work in progress the 
 on waiting, bounded as always by the check wait. A required check the still-running
 workflow creates later was absent from the draft-era snapshot, so it is a post-lift run and
 settles the watch by the ordinary rule. With nothing in progress and no post-lift run, the
-ending still fires, with the reworded reason below. A draft-era `skipped` is still never a
-verdict.
+ending still fires, with the reworded reason below.
 
 **Unchanged.** The grace window, every `drafts:` rules key and every event payload are
 unchanged; no event kind, payload field or rules-file key is added. A repository whose
-required jobs conclude `skipped` on drafts, or where nothing runs at all, is still lifted
+required jobs await the run a lift starts, or where nothing runs at all, is still lifted
 early at the grace window with the same `draft-lifted`/`draft-lifted-early` records and the
 same warning under `drafts.warn_on_early_lift`. A red required check still fails at once, a
 pending required check still never triggers a lift, and the "nothing required" and
@@ -4513,6 +4513,44 @@ by poll on both sides of a lift that happens on a clock. Its repository side hol
 watch to the same (a) and (b) at its early lift and its after-lift ending. Its state
 document is version 23; a version 22 document reads as a host whose checks hold still
 between readings and that reports nothing running beyond them.
+
+### A skipped required check settles as the host counts it
+
+**Recorded from onevcs#831: the user's ruling**, relayed by the manager. GitHub counts a
+skipped required check as satisfied, and onevcs takes that verdict. Once every required check
+on the pushed head has passed or is skipped, the change settles as `passed-with-skipped`,
+naming the skipped ones, and follows its policy — a draft as much as a ready change, with no
+grace window waited out and no early lift. onevcs does not work out why a check was skipped:
+a path filter, the repository's own script and a condition on the change being a draft all
+settle alike. A required check that never reported, or that failed, blocks as before.
+
+**One case waits.** Where the workflow behind a draft's skipped required check runs on
+`ready_for_review`, lifting the draft starts a run whose verdict replaces the skip. That check
+has not run: the draft is lifted early at the grace window, and the watch settles on the run
+the lift starts, told from the draft's by its start. The draft's own skip never settles it,
+however soon after the lift the host is read. Where the host cannot say whether the workflow
+runs again — its file cannot be read, or no GitHub Actions run is behind the check — the
+watch waits in the same way. Either ending names the check and why it was awaited: the "did
+not re-run" one, and the elapsed wait's, which then arms nothing. Several skips of one name
+wait where any of them does.
+
+A change request a publication finds already ready is read as the host counts it, a skip
+included: the publication lifted nothing, so no run of its making is coming. Only its elapsed
+wait asks whether a skip awaits a run, before it arms a merge over one.
+
+```rust
+pub trait RemoteHost {                                 // beside head_activity:
+    fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool>;  // default: NotImplemented
+}
+```
+
+`GitHub` answers it from two reads, each made once in a publication however often it polls: the
+workflow run the check is a job of, for the file it ran from, and that file at the pushed head,
+whose `pull_request` or `pull_request_target` `types` either name `ready_for_review` or do not.
+An `Err` is "cannot say", and is waited on. `onevcs-testing`'s host holds no workflow files and
+answers the default, so a consumer's skipped check on a draft awaits its run.
+
+Event kinds added: none.
 
 ### A hook a publication runs finds its repository from where it starts, never from an inherited `GIT_DIR`
 

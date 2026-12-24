@@ -608,8 +608,14 @@ What is easy to undo is how `publish.rs` holds the lifecycle's rules.
   non-empty answer is reused for `gh::head_activity_reuse` (ten polls) and whose `Err` or
   other-commit answer is no answer. A required aggregate gated by `needs:` is absent while
   its prerequisites run, which is exactly what a draft-skipped check looks like; this is
-  the only thing telling the two apart. An after-lift watch that elapses names a check
-  standing on a draft-era skip as skipped, so it is never armed on one.
+  the only thing telling the two apart.
+- **A skipped required check is satisfied, as the host counts it, and nothing here asks why it
+  was skipped** (the user's ruling, onevcs#831). `Watcher::awaiting_a_run` is the one
+  exception, asked wherever a skip is read — the draft's settle, the early lift, the settle
+  after it, and the elapsed wait's arming: a check whose workflow runs on `ready_for_review`,
+  or whose triggers cannot be read, awaits the run a lift starts. Do not add a second
+  classifier of skips. It asks the host at every poll and `GitHub::fixed` answers the repeats,
+  a refusal included, which is what holds the request budget.
 - **`drafts: {disabled: true}` is the pre-lifecycle path kept whole**, and it is how a
   journey reaches a merge the host holds past the watch (`AUTOMATED_READY` in
   `tests/e2e/host.rs`) — a draft whose checks never settle is never armed at all.

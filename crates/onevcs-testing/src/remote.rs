@@ -622,16 +622,12 @@ impl<T: Store<HostState>> RemoteHost for Host<T> {
         })
     }
 
-    /// Record the read and answer that this host holds no workflow files to classify a
-    /// skip by, which a publication reads as a skip nothing vouches for.
-    fn skipped_check_sources(
-        &self,
-        cr: &ChangeRequest,
-        _checks: &[Check],
-    ) -> Result<Vec<Option<onevcs::SkippedCheckSource>>> {
-        self.called("skipped_check_sources", &[&cr.id], ReadCost::default())?;
+    /// Record the read and answer that this host holds no workflow files to say, which a
+    /// publication waits on as one whose lift may start a new run.
+    fn reruns_on_ready(&self, cr: &ChangeRequest, _check: &Check) -> Result<bool> {
+        self.called("reruns_on_ready", &[&cr.id], ReadCost::default())?;
         Err(Error::NotImplemented {
-            operation: "RemoteHost::skipped_check_sources",
+            operation: "RemoteHost::reruns_on_ready",
         })
     }
 

@@ -913,8 +913,8 @@ fn after_an_early_lift_a_draft_era_skip_is_not_read_as_green_and_no_rerun_is_uns
             && reason.contains("ready_for_review"),
         "the reason names what did not happen and its likely cause: {reason}"
     );
-    // The testing host has no seam that says where a skip came from, so the skip is one
-    // it cannot vouch for — work not yet run, never a pass.
+    // The testing host cannot say whether the workflow runs again on the lift, so that run
+    // is waited for, and the ending says why it was.
     assert!(
         reason.contains("Not yet run: \"gate\"") && reason.contains("this host cannot say"),
         "{reason}"
@@ -3841,74 +3841,37 @@ fn a_check_that_first_appears_after_the_watch_ended_is_recorded_once() {
     assert_eq!(check_records(&session).len(), records.len());
 }
 
-/// A workflow on `pull_request` with no `ready_for_review`, whose required job named
-/// `test` runs only where a path filter says the change touched source, and whose `docs`
-/// runs only where it touched the documentation.
-const PATH_FILTERED: &str = "\
+/// A workflow run on `on`, an `on:` value, with a `changes` job and a `test` that `skip`
+/// decides whether to run.
+fn workflow(on: &str, skip: &str) -> String {
+    format!(
+        "\
 name: ci
-on:
-  pull_request:
-    branches: [main]
+on: {on}
 jobs:
   changes:
     runs-on: ubuntu-latest
-    outputs:
-      src: ${{ steps.filter.outputs.src }}
-    steps:
-      - uses: dorny/paths-filter@v3
-        id: filter
-        with:
-          base: ${{ github.event.pull_request.base.ref }}
-          filters: |
-            src: ['src/**']
-            docs: ['docs/**', 'drafts/**']
-  unit:
-    name: test
-    needs: changes
-    if: needs.changes.outputs.src == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - run: make test
-  docs:
-    needs: changes
-    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.docs == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: make docs
-";
-
-/// The same workflow, run again when a draft is marked ready for review.
-const PATH_FILTERED_ON_READY: &str = "\
-name: ci
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-jobs:
-  changes:
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo changes
+    steps: [{{run: ./changed.sh}}]
   test:
     needs: changes
-    if: needs.changes.outputs.src == 'true'
+    if: {skip}
     runs-on: ubuntu-latest
-    steps:
-      - run: make test
-";
+    steps: [{{run: make test}}]
+"
+    )
+}
 
-/// A workflow that runs `lint` only on a ready change, and again when a draft is lifted.
-const LINT_ON_READY: &str = "\
-name: lint
-on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-jobs:
-  lint:
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    steps:
-      - run: make lint
-";
+/// The `on:` of a workflow that does not run again when a draft is lifted.
+const NOT_ON_READY: &str = "[push, pull_request]";
+
+/// The `on:` of one that does.
+const ON_READY: &str = "{pull_request: {types: [opened, synchronize, ready_for_review]}}";
+
+/// A job that runs only where an earlier job said the change touched its paths.
+const BY_PATHS: &str = "needs.changes.outputs.src == 'true'";
+
+/// A job that runs only on a change that is not a draft.
+const BY_DRAFT: &str = "${{ !github.event.pull_request.draft }}";
 
 /// `onevcs publish TOKEN` with the draft's grace window at `grace` seconds, answering
 /// whether it succeeded and everything it printed.
@@ -3948,588 +3911,294 @@ fn calls_to_paths_ending(hosted: &crate::host::Hosted, path: &str) -> Vec<String
         .collect()
 }
 
-#[test]
-fn a_path_filtered_skip_in_a_completed_run_no_lift_reruns_settles_passed_with_skipped_after_the_lift(
-) {
-    // GitHub's own verdict on the draft is green: `changes` ran, `test` was skipped by
-    // the path filter, and the run concluded. Nothing runs `ci` again on a lift.
-    let hosted = crate::host::Hosted::new(AUTO);
+/// A host whose draft has `changes` passed and the required `test` skipped, run from
+/// the workflow file `ci`, or from one the host does not hold.
+fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
+    let hosted = crate::host::Hosted::new(rules);
     hosted.world.host_requires_on("main", &["test"]);
     hosted.world.host_checks(&[
         row("changes", Some("success"), false),
         row("test", Some("skipped"), true),
     ]);
-    hosted.world.host_workflow_file("ci", PATH_FILTERED);
-    let token = hosted.change("feature/workflow-only", "ci: tune the workflow alone");
-
-    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
-
-    assert!(succeeded && said.contains("merged at"), "{said}");
-    assert!(said.contains("lifted out of its draft"), "{said}");
-    let settled = hosted.world.events_of(&token, "checks-settled");
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
-    assert_eq!(
-        settled[0]["payload"]["skipped"],
-        serde_json::json!(["test"])
-    );
-    // Decided from the completed run and its workflow file at the head commit.
-    let head = settled[0]["payload"]["head"].as_str().expect("a head");
-    assert_eq!(calls_to_paths_ending(&hosted, "/actions/runs/1").len(), 1);
-    let read = calls_to_paths_ending(&hosted, "/contents/.github/workflows/ci.yml");
-    assert_eq!(read.len(), 1, "{read:?}");
-    assert!(read[0].contains(&format!("ref={head}")), "{read:?}");
-    assert_eq!(
-        hosted.origin_log().len(),
-        2,
-        "the base advanced by the merge"
-    );
-}
-
-#[test]
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; it polls for about three seconds at the suite's 20 ms poll, as its neighbours in this module do.
-fn a_classified_skip_is_read_once_however_long_the_watch_goes_on_after_it() {
-    // Two workflows. `ci` skipped `test` and `docs` by its path filters and does not run
-    // on a lift — `test` and `docs` in one run, and `docs` again in a second run of the
-    // same file; `lint` skipped its job because the change was a draft, and runs again
-    // on the lift — a run that takes many polls to finish. The watch classifies every
-    // skip at the first reading after the lift, waits on `lint`'s run, and reads no run
-    // and no workflow file twice: not one two skips share, nor one two runs share.
-    let hosted = crate::host::Hosted::new(AUTO);
-    let world = &hosted.world;
-    world.host_requires_on("main", &["test", "docs", "lint"]);
-    world.host_rows(
-        "checks.rows",
-        &[
-            "changes|completed|success|false|job|1",
-            "test|completed|skipped|true|job|1",
-            "docs|completed|skipped|true|job|1",
-            "lint|completed|skipped|true|job|2",
-            "docs|completed|skipped|true|job|3",
-        ],
-    );
-    world.host_rows(
-        "runs.rows",
-        &[
-            "ci|completed|success",
-            "lint|completed|success",
-            "ci|completed|success",
-        ],
-    );
-    // Once lifted, `lint` runs again as run 4 while `ci`'s skips keep the draft's runs.
-    let kept = [
-        "changes|completed|success|false|job|1|2026-09-30T12:00:00Z",
-        "test|completed|skipped|true|job|1|2026-09-30T12:00:00Z",
-        "docs|completed|skipped|true|job|1|2026-09-30T12:00:00Z",
-        "docs|completed|skipped|true|job|3|2026-09-30T12:00:03Z",
-    ];
-    let with = |lint: &'static str| {
-        let mut rows = kept.to_vec();
-        rows.push(lint);
-        rows
-    };
-    world.host_rows(
-        "checks.rows.after-ready",
-        &with("lint|in_progress||true|job|4"),
-    );
-    world.host_rows(
-        "runs.rows.after-ready",
-        &[
-            "ci|completed|success",
-            "lint|completed|success",
-            "ci|completed|success",
-            "lint|in_progress|",
-        ],
-    );
-    world.host_rows(
-        "timeline/40/checks.rows.after-ready",
-        &with("lint|completed|success|true|job|4"),
-    );
-    world.host_rows(
-        "timeline/40/runs.rows.after-ready",
-        &[
-            "ci|completed|success",
-            "lint|completed|success",
-            "ci|completed|success",
-            "lint|completed|success",
-        ],
-    );
-    world.host_workflow_file("ci", PATH_FILTERED);
-    world.host_workflow_file("lint", LINT_ON_READY);
-    let token = hosted.change("feature/two-workflows", "ci: tune two workflows");
-
-    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.05");
-
-    assert!(succeeded && said.contains("merged at"), "{said}");
-    let calls = world.host_calls();
-    let lifted = calls
-        .iter()
-        .position(|call| call.starts_with("pr ready "))
-        .expect("the draft was lifted");
-    let polls_after = calls[lifted..]
-        .iter()
-        .filter(|call| call.contains("/check-runs?per_page"))
-        .count();
-    assert!(polls_after > 10, "the watch went on polling: {polls_after}");
-    for once in [
-        "/actions/runs/1",
-        "/actions/runs/2",
-        "/actions/runs/3",
-        "/contents/.github/workflows/ci.yml",
-        "/contents/.github/workflows/lint.yml",
-    ] {
-        assert_eq!(
-            calls_to_paths_ending(&hosted, once).len(),
-            1,
-            "{once} was asked once: {calls:#?}"
-        );
+    if let Some(ci) = ci {
+        hosted.world.host_workflow_file("ci", ci);
     }
-    let settled = world.events_of(&token, "checks-settled");
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    assert_eq!(settled[0]["payload"]["verdict"], "passed-with-skipped");
-    let skipped: BTreeSet<&str> = settled[0]["payload"]["skipped"]
-        .as_array()
-        .expect("a list")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    assert_eq!(skipped, BTreeSet::from(["docs", "test"]), "{settled:?}");
-}
-
-#[test]
-fn a_path_filtered_skip_from_a_workflow_that_runs_on_ready_for_review_waits_for_that_run() {
-    let hosted = crate::host::Hosted::new(AUTO);
-    hosted.world.host_requires_on("main", &["test"]);
-    hosted.world.host_checks(&[
-        row("changes", Some("success"), false),
-        row("test", Some("skipped"), true),
-    ]);
-    // The lift starts the workflow again, and this time `test` runs and passes.
-    hosted.world.host_checks_after_ready(&[
-        row("changes", Some("success"), false),
-        row("test", Some("success"), true),
-    ]);
     hosted
-        .world
-        .host_workflow_file("ci", PATH_FILTERED_ON_READY);
-    let token = hosted.change("feature/rerun-on-ready", "feat: land on the ready run");
-
-    let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
-
-    assert!(succeeded && said.contains("merged at"), "{said}");
-    let settled = hosted.world.events_of(&token, "checks-settled");
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    assert_eq!(
-        settled[0]["payload"]["verdict"], "passed",
-        "the verdict is the ready run's, not the draft's skip: {settled:?}"
-    );
 }
 
-/// A workflow on `pull_request` with no `ready_for_review` whose required `test` is
-/// skipped while the change is a draft — by `condition` on `test` itself, or by one on
-/// a job further up its `needs`.
-fn draft_skipping(own: &str, upstream: &str) -> String {
-    format!(
-        "\
-name: ci
-on: [pull_request]
-jobs:
-  prepare:
-    if: {upstream}
-    runs-on: ubuntu-latest
-    steps:
-      - run: echo prepare
-  build:
-    needs: prepare
-    runs-on: ubuntu-latest
-    steps:
-      - run: make build
-  test:
-    needs: [build]
-    if: {own}
-    runs-on: ubuntu-latest
-    steps:
-      - run: make test
-"
-    )
-}
-
-/// Nothing of the host to change for a case beyond the workflow it is handed.
-fn as_it_is(_: &crate::host::Hosted) {}
-
-/// One way a lifted draft's skipped `test` is not a verdict: what the case is, the
-/// workflow file the host hands over (none where it hands over none), anything else
-/// about the host, and the words the ending gives for why.
-type NotAVerdict = (
-    &'static str,
-    Option<String>,
-    fn(&crate::host::Hosted),
-    &'static str,
-);
-
-/// Publish a draft whose required `test` was skipped on it, under each case, and hold
-/// every one to an ending that names `test`, why, and how to run it — with nothing
-/// settled, armed or merged.
-///
-/// Every case is a world of its own — its own origin, state root and host — so they
-/// run side by side, and a matrix of them costs about what its slowest case does.
-fn each_leaves_the_lifted_change_unsettled(cases: Vec<NotAVerdict>) {
+/// Run each case in a world of its own, side by side, so a matrix costs about what its
+/// slowest case does.
+fn side_by_side<C: Send>(cases: Vec<C>, journey: impl Fn(C) + Sync) {
     std::thread::scope(|scope| {
         for case in cases {
-            scope.spawn(move || leaves_the_lifted_change_unsettled(case));
+            let journey = &journey;
+            scope.spawn(move || journey(case));
         }
     });
 }
 
-fn leaves_the_lifted_change_unsettled((label, workflow, setup, why): NotAVerdict) {
-    let hosted = crate::host::Hosted::new(AUTO);
-    hosted.world.host_requires_on("main", &["test"]);
-    hosted.world.host_checks(&[
-        row("prepare", Some("success"), false),
-        row("build", Some("success"), false),
-        row("test", Some("skipped"), true),
-    ]);
-    if let Some(workflow) = &workflow {
-        hosted.world.host_workflow_file("ci", workflow);
-    }
-    setup(&hosted);
-    let token = hosted.change("feature/draft-skipped", "feat: land what never ran");
-    let base = hosted.origin_log();
+/// The one `checks-settled` payload of the session.
+fn the_settlement(hosted: &crate::host::Hosted, token: &str) -> Value {
+    let settled = hosted.world.events_of(token, "checks-settled");
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    settled[0]["payload"].clone()
+}
+
+/// The two requests that say whether `ci` runs again on a lift.
+const TRIGGER_READS: [&str; 2] = ["/actions/runs/1", "/contents/.github/workflows/ci.yml"];
+
+#[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each.
+fn a_skipped_required_check_no_lift_runs_again_settles_as_the_host_counts_it_whatever_skipped_it() {
+    // GitHub counts each of these satisfied, and nothing runs `ci` again on a lift: the
+    // change settles on the draft, with no grace window waited out, and merges.
+    side_by_side(
+        vec![
+            ("a path filter", NOT_ON_READY, BY_PATHS),
+            (
+                "the repository's own script",
+                "pull_request",
+                "needs.changes.result == 'failure'",
+            ),
+            (
+                "being a draft",
+                "{pull_request: {branches: [main]}}",
+                BY_DRAFT,
+            ),
+            (
+                "default types",
+                "{pull_request: , push: {branches: [main]}}",
+                BY_DRAFT,
+            ),
+            (
+                "types that leave it out",
+                "{pull_request_target: {types: opened}}",
+                BY_PATHS,
+            ),
+            (
+                "a condition nobody could read",
+                "{pull_request: {types: }}",
+                "[not, one]",
+            ),
+        ],
+        |(label, on, skip)| {
+            let hosted = skipping_test(AUTO, Some(&workflow(on, skip)));
+            let token = hosted.change("feature/skips", "ci: tune the workflow alone");
+
+            let (succeeded, said) = published_through_the_binary(&hosted, &token, "600");
+
+            assert!(succeeded && said.contains("merged at"), "{label}: {said}");
+            let settled = the_settlement(&hosted, &token);
+            assert_eq!(settled["verdict"], "passed-with-skipped", "{label}");
+            assert_eq!(settled["skipped"], serde_json::json!(["test"]), "{label}");
+            assert!(
+                hosted
+                    .world
+                    .events_of(&token, "draft-lifted-early")
+                    .is_empty(),
+                "{label}: it was lifted on its verdict"
+            );
+            assert_eq!(hosted.origin_log().len(), 2, "{label}: the base advanced");
+            let head = settled["head"].as_str().expect("a head");
+            for read in TRIGGER_READS {
+                let calls = calls_to_paths_ending(&hosted, read);
+                assert_eq!(calls.len(), 1, "{label}: {calls:?}");
+                assert!(
+                    !read.contains("contents") || calls[0].contains(&format!("ref={head}")),
+                    "{label}: read at the head commit: {calls:?}"
+                );
+            }
+        },
+    );
+}
+
+#[test]
+fn a_team_draft_whose_skip_no_lift_runs_again_is_kept_for_review_as_passed_with_skipped() {
+    let hosted = skipping_test(TEAM, Some(&workflow(NOT_ON_READY, BY_PATHS)));
+    let token = hosted.change("feature/reviewed", "ci: tune the reviewed workflow");
+
+    let (succeeded, said) = published_through_the_binary(&hosted, &token, "600");
+
+    assert!(succeeded, "{said}");
+    let kept = hosted.world.events_of(&token, "draft-kept-for-review");
+    assert_eq!(kept[0]["payload"]["checks"], "passed-with-skipped");
+    assert!(!hosted.world.path("gh-state/ready-1").exists());
+}
+
+#[test]
+fn a_skip_no_lift_runs_again_settles_with_the_check_only_the_lift_started() {
+    // `test` was skipped for good, and `late`, required too, never reported on the draft:
+    // the lift is for `late` alone, and once it passes the draft's skip settles beside it.
+    let hosted = skipping_test(AUTO, Some(&workflow(NOT_ON_READY, BY_PATHS)));
+    let world = &hosted.world;
+    world.host_requires_on("main", &["test", "late"]);
+    world.host_rows(
+        "checks.rows.after-ready",
+        &[
+            "test|completed|skipped|true|job|1|2026-09-30T12:00:00Z",
+            "late|completed|success|true|job|2",
+        ],
+    );
+    let token = hosted.change("feature/late", "feat: land with a late check");
 
     let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
 
-    assert!(!succeeded, "{label}: {said}");
-    assert!(
-        said.contains("did not re-run after its draft was lifted"),
-        "{label}: {said}"
-    );
-    assert!(
-        said.contains("Not yet run: \"test\"") && said.contains(why),
-        "{label}: the ending names the job and why: {said}"
-    );
-    assert!(
-        said.contains("ready_for_review"),
-        "{label}: and how to run it: {said}"
-    );
-    assert!(
-        hosted.world.events_of(&token, "checks-settled").is_empty(),
-        "{label}"
-    );
-    assert!(
-        hosted.world.events_of(&token, "merge-armed").is_empty(),
-        "{label}"
-    );
-    assert_eq!(hosted.origin_log(), base, "{label}: nothing merged");
-    if why.contains("has not succeeded") {
-        // A run that did not complete successfully is answered without its file.
-        assert!(
-            calls_to_paths_ending(&hosted, "/contents/.github/workflows/ci.yml").is_empty(),
-            "{label}: {:#?}",
-            hosted.world.host_calls()
-        );
-    }
+    assert!(succeeded && said.contains("merged at"), "{said}");
+    let early = world.events_of(&token, "draft-lifted-early");
+    assert_eq!(early[0]["payload"]["awaited"], serde_json::json!(["late"]));
+    let settled = the_settlement(&hosted, &token);
+    assert_eq!(settled["verdict"], "passed-with-skipped");
+    assert_eq!(settled["skipped"], serde_json::json!(["test"]));
 }
 
-/// A second workflow, `gate`, on `pull_request` with no `ready_for_review`, whose job
-/// reporting as `test` runs only on a ready change.
-const GATE_ON_READY_ONLY: &str = "\
-name: gate
-on: [pull_request]
-jobs:
-  test:
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    steps: [{run: make test}]
-";
-
-/// `test` reported twice, as jobs of two runs: `ci`'s path-filter skip and `gate`'s
-/// draft skip, in the order `first` and `second` give their runs.
-fn test_skipped_by_ci_and_by_gate(hosted: &crate::host::Hosted, first: u8, second: u8) {
-    let world = &hosted.world;
-    world.host_workflow_file("gate", GATE_ON_READY_ONLY);
-    world.host_rows(
-        "runs.rows",
-        &["ci|completed|success", "gate|completed|success"],
-    );
-    world.host_rows(
-        "checks.rows",
-        &[
-            "changes|completed|success|false|job|1",
-            &format!("test|completed|skipped|true|job|{first}"),
-            &format!("test|completed|skipped|true|job|{second}"),
+#[test]
+fn a_required_check_that_never_reported_or_failed_still_blocks_beside_a_skip_the_host_counts() {
+    side_by_side(
+        vec![
+            (None, "did not re-run after its draft was lifted"),
+            (
+                Some("failure"),
+                "required check \"build\" concluded failure",
+            ),
         ],
+        |(build, why)| {
+            let hosted = skipping_test(AUTO, Some(&workflow(NOT_ON_READY, BY_PATHS)));
+            hosted.world.host_requires_on("main", &["test", "build"]);
+            if build.is_some() {
+                hosted.world.host_checks(&[
+                    row("test", Some("skipped"), true),
+                    row("build", build, true),
+                ]);
+            }
+            let token = hosted.change("feature/blocked", "feat: land nothing unbuilt");
+            let base = hosted.origin_log();
+
+            let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+            assert!(!succeeded && said.contains(why), "{why}: {said}");
+            assert!(!said.contains("Not yet run: \"test\""), "{why}: {said}");
+            assert!(hosted.world.events_of(&token, "checks-settled").is_empty());
+            assert_eq!(hosted.origin_log(), base, "{why}: nothing merged");
+        },
     );
 }
 
 #[test]
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each, so the matrix takes about two seconds.
-fn a_draft_skip_or_one_its_workflow_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
-    let always = "${{ always() }}";
-    let not_draft = "${{ !github.event.pull_request.draft }}";
-    let on_ready_target = "\
-name: ci
-on:
-  pull_request_target:
-    types: ready_for_review
-jobs:
-  test: {runs-on: ubuntu-latest, steps: [{run: make test}]}
-";
-    let carried_by_the_environment = "\
-name: ci
-on:
-  pull_request:
-jobs:
-  changes:
-    runs-on: ubuntu-latest
-    env:
-      READY: ${{ !github.event.pull_request.draft }}
-    outputs:
-      src: ${{ steps.filter.outputs.src }}
-    steps:
-      - id: filter
-        run: echo \"src=$READY\" >> \"$GITHUB_OUTPUT\"
-  test:
-    needs: changes
-    if: needs.changes.outputs.src == 'true'
-    runs-on: ubuntu-latest
-    steps: [{run: make test}]
-";
-    let named_twice = "\
-name: ci
-on: pull_request
-jobs:
-  test: {runs-on: ubuntu-latest, steps: [{run: make test}]}
-  unit: {name: test, runs-on: ubuntu-latest, steps: [{run: make unit}]}
-";
-    let workflow = |text: &str| Some(text.to_owned());
-    each_leaves_the_lifted_change_unsettled(vec![
-        (
-            "its own condition on the draft",
-            Some(draft_skipping(not_draft, always)),
-            as_it_is,
-            "job \"test\" condition",
-        ),
-        (
-            "a draft condition two jobs up its needs",
-            Some(draft_skipping("success()", not_draft)),
-            as_it_is,
-            "job \"test\" needs \"prepare\"",
-        ),
-        (
-            "a condition on the whole event",
-            Some(draft_skipping(
-                "contains(toJSON(github.event), 'ready')",
-                always,
-            )),
-            as_it_is,
-            "reads `github.event`, which may depend on",
-        ),
-        (
-            "an output a job's environment carries the draft to",
-            workflow(carried_by_the_environment),
-            as_it_is,
-            "reads `github.event.pull_request.draft`, which may depend on",
-        ),
-        (
-            "an output the workflow's environment carries the draft to",
-            Some(PATH_FILTERED.replace(
-                "jobs:",
-                "env: {READY: '${{ !github.event.pull_request.draft }}'}\njobs:",
-            )),
-            as_it_is,
-            "reads `github.event.pull_request.draft`, which may depend on",
-        ),
-        (
-            "a path filter whose step runs only on a ready change",
-            Some(PATH_FILTERED.replace(
-                "id: filter",
-                "id: filter\n        if: github.event.pull_request.draft == false",
-            )),
-            as_it_is,
-            "reads `github.event.pull_request.draft`, which may depend on",
-        ),
-        (
-            "an output a script of the repository's own sets",
-            workflow(
-                &carried_by_the_environment
-                    .replace("READY: ${{ !github.event.pull_request.draft }}", "READY: ask")
-                    .replace("$READY", "$(./changed.sh)"),
-            ),
-            as_it_is,
-            "comes from a step that is not a known path filter",
-        ),
-        (
-            "a needed job that may fail in a run that succeeds",
-            Some(draft_skipping("success()", always).replace(
-                "    needs: prepare\n",
-                "    needs: prepare\n    continue-on-error: true\n",
-            )),
-            as_it_is,
-            "comes from a step that is not a known path filter",
-        ),
-        (
-            "a matrix an expression builds",
-            Some(draft_skipping("success()", always).replace(
-                "    needs: [build]\n",
-                "    needs: [build]\n    strategy: {matrix: {on: \"${{ fromJSON(needs.build.outputs.on) }}\"}}\n",
-            )),
-            as_it_is,
-            "job \"test\" matrix is computed as the workflow runs",
-        ),
-        (
-            "outputs of a job with no steps to read",
-            Some(PATH_FILTERED.replace("    steps:\n      - uses", "    stages:\n      - uses")),
-            as_it_is,
-            "comes from steps this could not read",
-        ),
-        (
-            "a workflow that runs again on ready_for_review, whose run never came",
-            workflow(on_ready_target),
-            as_it_is,
-            "runs on `ready_for_review`, and the run the lift starts did not appear",
-        ),
-        (
-            "a condition that cannot be read",
-            Some(draft_skipping("[not, a, condition]", always)),
-            as_it_is,
-            "has a condition this could not read",
-        ),
-        (
-            "a job the workflow does not define",
-            Some(PATH_FILTERED.replace("name: test", "name: tests")),
-            as_it_is,
-            "no job in .github/workflows/ci.yml reports as \"test\"",
-        ),
-        (
-            "two jobs reporting as the check",
-            workflow(named_twice),
-            as_it_is,
-            "several jobs in .github/workflows/ci.yml report as \"test\"",
-        ),
-        (
-            "a condition on outputs of a job calling a reusable workflow",
-            workflow(
-                "name: ci\non: [pull_request]\njobs:\n  changes:\n    uses: ./.github/workflows/filter.yml\n    with: {state: changes}\n  test:\n    needs: changes\n    if: needs.changes.outputs.src == 'true'\n    runs-on: ubuntu-latest\n    steps: [{run: make test}]\n",
-            ),
-            as_it_is,
-            "needs \"changes\", and its work is a reusable workflow this does not read",
-        ),
-        (
-            "a job that is not a mapping",
-            workflow("name: ci\non: [pull_request]\njobs: {test: ~}\n"),
-            as_it_is,
-            "job \"test\" in .github/workflows/ci.yml is not a job this could read",
-        ),
-        (
-            "a job name that is not text",
-            workflow("name: ci\non: [pull_request]\njobs: {unit: {name: [test]}}\n"),
-            as_it_is,
-            "job \"unit\" in .github/workflows/ci.yml has a name this could not read",
-        ),
-        (
-            "a needed job the workflow does not define",
-            Some(PATH_FILTERED.replace("needs: changes", "needs: [changes, setup]")),
-            as_it_is,
-            "needs \"setup\", which it does not define",
-        ),
-        (
-            "needs that cannot be read",
-            Some(PATH_FILTERED.replace("needs: changes", "needs: {changes: 1}")),
-            as_it_is,
-            "what job \"unit\" in .github/workflows/ci.yml needs could not be read",
-        ),
-        (
-            "events that cannot be read",
-            workflow("name: ci\non: {pull_request: {types: 5}}\njobs: {}\n"),
-            as_it_is,
-            "which events .github/workflows/ci.yml runs on could not be read",
-        ),
-        (
-            "an event that cannot be read",
-            workflow("name: ci\non: {pull_request: 5}\njobs: {}\n"),
-            as_it_is,
-            "which events .github/workflows/ci.yml runs on could not be read",
-        ),
-        (
-            "an event list that names something that is not an event",
-            workflow("name: ci\non: [pull_request, 5]\njobs: {}\n"),
-            as_it_is,
-            "which events .github/workflows/ci.yml runs on could not be read",
-        ),
-        (
-            "no events",
-            workflow("name: ci\njobs: {}\n"),
-            as_it_is,
-            "names no events it runs on",
-        ),
-        (
-            "no jobs",
-            workflow("name: ci\non: [pull_request]\n"),
-            as_it_is,
-            "has no jobs this could read",
-        ),
-        (
-            "a file that is not YAML",
-            workflow("name: [ci\n"),
-            as_it_is,
-            "could not be read as a workflow",
-        ),
-        (
-            "a workflow file the host will not hand over",
-            None,
-            as_it_is,
-            "could not be read",
-        ),
-    ]);
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each, each polling for a second or two at the suite's 20 ms poll.
+fn a_skip_whose_workflow_runs_on_ready_for_review_waits_for_that_run_and_settles_on_its_verdict() {
+    // After the lift the run it started is listed at once, but the host goes on showing
+    // the draft's skip for many readings before that run's own check, then its verdict.
+    // The old skip settles nothing, and the triggers are read once however long that takes.
+    let ran = "changes|completed|success|false|job|1|2026-09-30T12:00:00Z";
+    let old = "test|completed|skipped|true|job|1|2026-09-30T12:00:00Z";
+    side_by_side(
+        vec![
+            ("success", BY_DRAFT, Some("passed")),
+            ("skipped", BY_PATHS, Some("passed-with-skipped")),
+            ("failure", BY_DRAFT, None),
+        ],
+        |(concluded, skip, verdict)| {
+            let hosted = skipping_test(AUTO, Some(&workflow(ON_READY, skip)));
+            let world = &hosted.world;
+            world.host_rows("checks.rows.after-ready", &[ran, old]);
+            world.host_rows(
+                "runs.rows.after-ready",
+                &["ci|completed|success", "ci|in_progress|"],
+            );
+            world.host_rows(
+                "timeline/30/checks.rows.after-ready",
+                &[ran, "test|in_progress||true|job|2"],
+            );
+            world.host_rows(
+                "timeline/45/checks.rows.after-ready",
+                &[ran, &format!("test|completed|{concluded}|true|job|2")],
+            );
+            let token = hosted.change("feature/on-ready", "feat: land on the ready run");
+
+            let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.05");
+
+            let calls = world.host_calls();
+            let lifted = calls
+                .iter()
+                .position(|call| call.starts_with("pr ready "))
+                .expect("the draft was lifted");
+            for read in TRIGGER_READS {
+                let read = calls_to_paths_ending(&hosted, read);
+                assert_eq!(read.len(), 1, "{concluded}: {read:?}");
+            }
+            let after = calls[lifted..]
+                .iter()
+                .filter(|call| call.contains("/check-runs?per_page"))
+                .count();
+            assert!(after > 20, "{concluded}: read on after the lift: {after}");
+            let Some(verdict) = verdict else {
+                assert!(
+                    !succeeded && said.contains("required check \"test\" concluded failure"),
+                    "{concluded}: {said}"
+                );
+                assert!(world.events_of(&token, "checks-settled").is_empty());
+                assert_eq!(hosted.origin_log().len(), 1, "nothing merged");
+                return;
+            };
+            assert!(
+                succeeded && said.contains("merged at"),
+                "{concluded}: {said}"
+            );
+            assert_eq!(the_settlement(&hosted, &token)["verdict"], verdict);
+            let states: Vec<Value> = world
+                .events_of(&token, "change-check")
+                .into_iter()
+                .filter(|event| event["payload"]["name"] == "test")
+                .map(|event| event["payload"]["state"].clone())
+                .collect();
+            assert_eq!(
+                states.len(),
+                3,
+                "the skip, the run and its verdict: {states:?}"
+            );
+        },
+    );
 }
 
+/// One way the run awaited behind the draft's skipped `test` is waited for in vain: the
+/// workflow file (none where the host holds none), anything else about the host, and why
+/// the ending says it waited.
+type InVain = (Option<String>, fn(&crate::host::Hosted), &'static str);
+
 #[test]
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each, through the same helper as the matrix above it, in about a second.
-fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled() {
-    each_leaves_the_lifted_change_unsettled(vec![
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication — `publish.rs`, `host.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each.
+fn a_run_awaited_behind_a_skip_that_never_comes_ends_unsettled_naming_the_job_and_why() {
+    fn as_it_is(_: &crate::host::Hosted) {}
+    const UNREAD: &str = "which events .github/workflows/ci.yml runs on could not be read";
+    let on = |on: &str| Some(workflow(on, BY_PATHS));
+    let cases: Vec<InVain> = vec![
         (
-            "a run that did not succeed",
-            Some(PATH_FILTERED.to_owned()),
-            |hosted| {
-                hosted
-                    .world
-                    .host_workflow_runs(&[("ci", "completed", Some("failure"))]);
-            },
-            "has not succeeded: the host reports it completed, failure",
+            on(ON_READY),
+            as_it_is,
+            "its workflow runs on `ready_for_review`",
         ),
         (
-            "a run its own record says is still going",
-            Some(PATH_FILTERED.to_owned()),
-            |hosted| hosted.world.answer_malformed("run-unfinished"),
-            "has not succeeded: the host reports it not completed, with no conclusion",
+            on("{pull_request_target: {types: ready_for_review}}"),
+            as_it_is,
+            "its workflow runs on `ready_for_review`",
         ),
+        (on("{pull_request: {types: 5}}"), as_it_is, UNREAD),
+        (on("{pull_request: 5}"), as_it_is, UNREAD),
+        (on("[pull_request, 5]"), as_it_is, UNREAD),
+        (Some("name: ci\njobs: {}\n".to_owned()), as_it_is, UNREAD),
         (
-            "a path-filter skip listed before a draft skip of the same name",
-            Some(PATH_FILTERED.to_owned()),
-            |hosted| test_skipped_by_ci_and_by_gate(hosted, 1, 2),
-            "job \"test\" condition",
+            Some("name: [ci\n".to_owned()),
+            as_it_is,
+            "is not a workflow file",
         ),
+        (None, as_it_is, "Not Found (HTTP 404)"),
         (
-            "a draft skip listed before a path-filter skip of the same name",
-            Some(PATH_FILTERED.to_owned()),
-            |hosted| test_skipped_by_ci_and_by_gate(hosted, 2, 1),
-            "job \"test\" condition",
-        ),
-        (
-            "a check no run of this repository's Actions reported",
-            Some(PATH_FILTERED.to_owned()),
+            on(NOT_ON_READY),
             |hosted| hosted.world.answer_malformed("foreign-job"),
-            "could not tie \"test\" to a workflow run on the head commit",
+            "the host names no GitHub Actions run of acme-corp/hosted behind it",
         ),
         (
-            "a run on another commit",
-            Some(PATH_FILTERED.to_owned()),
-            |hosted| hosted.world.answer_malformed("run-on-another-commit"),
-            "could not tie \"test\" to a workflow run on the head commit",
-        ),
-        (
-            "a run naming a file outside .github/workflows",
-            Some(PATH_FILTERED.to_owned()),
+            on(NOT_ON_READY),
             |hosted| {
                 hosted
                     .world
@@ -4537,7 +4206,107 @@ fn a_skip_whose_run_the_host_cannot_vouch_for_leaves_the_lifted_change_unsettled
             },
             "which is not a file under .github/workflows/",
         ),
+    ];
+    side_by_side(cases, |(ci, setup, why)| {
+        let hosted = skipping_test(AUTO, ci.as_deref());
+        setup(&hosted);
+        let token = hosted.change("feature/in-vain", "feat: wait for the ready run");
+        let base = hosted.origin_log();
+
+        let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+        assert!(!succeeded, "{why}: {said}");
+        for stated in [
+            "did not re-run after its draft was lifted",
+            "Not yet run: \"test\"",
+            why,
+            "Re-run each one's workflow on the ready change",
+        ] {
+            assert!(said.contains(stated), "{why}: states {stated:?}: {said}");
+        }
+        for never in ["checks-settled", "merge-armed"] {
+            assert!(hosted.world.events_of(&token, never).is_empty(), "{why}");
+        }
+        assert_eq!(hosted.origin_log(), base, "{why}: nothing merged");
+        // A refusal is remembered as an answer is.
+        for read in TRIGGER_READS {
+            let calls = calls_to_paths_ending(&hosted, read);
+            assert!(calls.len() <= 1, "{why}: {calls:?}");
+        }
+    });
+}
+
+#[test]
+fn a_name_two_workflows_skipped_waits_where_either_runs_on_ready_for_review() {
+    // `ci` never runs again and `gate` does: whichever the host lists first, the check's
+    // name waits for `gate`'s run.
+    side_by_side(vec![("1", "2"), ("2", "1")], |(first, second)| {
+        let hosted = skipping_test(AUTO, Some(&workflow(NOT_ON_READY, BY_PATHS)));
+        let world = &hosted.world;
+        world.host_workflow_file("gate", &workflow(ON_READY, BY_DRAFT));
+        world.host_rows(
+            "runs.rows",
+            &["ci|completed|success", "gate|completed|success"],
+        );
+        let skip = |run: &str| format!("test|completed|skipped|true|job|{run}");
+        world.host_rows("checks.rows", &[&skip(first), &skip(second)]);
+        let token = hosted.change("feature/twice", "feat: land what two workflows skipped");
+
+        let (succeeded, said) = published_through_the_binary(&hosted, &token, "0.2");
+
+        assert!(!succeeded, "{first} then {second}: {said}");
+        assert!(
+            said.contains("Not yet run: \"test\": its workflow runs on `ready_for_review`"),
+            "{first} then {second}: {said}"
+        );
+        assert!(world.events_of(&token, "checks-settled").is_empty());
+    });
+}
+
+#[test]
+fn where_the_host_will_not_say_what_it_requires_a_skip_no_lift_runs_again_asks_for_no_lift() {
+    // Neither protection source answers and nothing is marked required. `docs` was
+    // skipped for good, so an early lift would start nothing: the marking is the answer.
+    let hosted = crate::host::Hosted::new(TEAM);
+    hosted.world.answer_malformed("classic-protection-refused");
+    hosted.world.host_checks(&[
+        row("changes", Some("success"), false),
+        row("docs", Some("skipped"), false),
     ]);
+    hosted
+        .world
+        .host_workflow_file("ci", &workflow(NOT_ON_READY, BY_PATHS));
+    let token = hosted.change("feature/unsaid", "feat: land what nobody requires");
+
+    let output = hosted
+        .world
+        .onevcs()
+        // The rollup would be a whole answer that nothing is required; Actions is not.
+        .env("ONEVCS_CHECK_SOURCE", "actions")
+        .env("ONEVCS_DRAFT_CHECKS_GRACE_SECONDS", "0.2")
+        .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "60")
+        .args(["publish", &token])
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+
+    assert!(output.status.success(), "{said}");
+    assert_eq!(
+        hosted
+            .world
+            .events_of(&token, "draft-kept-for-review")
+            .len(),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        the_settlement(&hosted, &token)["requirement"]["read_from"],
+        "host-marking"
+    );
+    assert!(hosted
+        .world
+        .events_of(&token, "draft-lifted-early")
+        .is_empty());
 }
 
 /// The testing host behind a seam that lists its open change requests from a head as

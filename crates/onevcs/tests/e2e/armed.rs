@@ -520,6 +520,55 @@ fn an_elapsed_wait_over_a_skipped_required_check_lifts_and_arms_nothing() {
 }
 
 #[test]
+fn an_elapsed_wait_arms_over_a_skip_the_host_counts_and_not_over_one_a_lift_runs_again() {
+    // `gate` is still running when the wait elapses. A skipped `lint` whose workflow no
+    // lift runs again is satisfied, so the change is left to its merge; one whose workflow
+    // runs on `ready_for_review` could merge before that run, so it is not.
+    for (types, armed) in [("[opened]", true), ("[opened, ready_for_review]", false)] {
+        let hosted = Hosted::new(AUTO);
+        let lint = Check {
+            name: "lint",
+            status: "completed",
+            conclusion: Some("skipped"),
+            required: true,
+        };
+        hosted.world.host_checks(&[running(), lint]);
+        hosted.world.host_workflow_file(
+            "ci",
+            &format!("name: ci\non: {{pull_request: {{types: {types}}}}}\njobs: {{}}\n"),
+        );
+        let token = hosted.change("feature/elapsed-skip", "feat: the elapsed skip");
+
+        let ended = hosted
+            .world
+            .onevcs()
+            .env("ONEVCS_CHECKS_TIMEOUT_SECONDS", "1")
+            .args(["publish", &token])
+            .assert()
+            .code(1);
+
+        let said = String::from_utf8_lossy(&ended.get_output().stderr).into_owned();
+        assert_eq!(
+            said.contains("Its merge is armed"),
+            armed,
+            "{types}: {said}"
+        );
+        assert_eq!(
+            said.contains("Required check \"lint\" concluded skipped")
+                && said.contains("its workflow runs on `ready_for_review`"),
+            !armed,
+            "{types}: {said}"
+        );
+        assert_eq!(
+            hosted.world.events_of(&token, "merge-armed").len(),
+            usize::from(armed),
+            "{types}"
+        );
+        assert_eq!(asked(&hosted.world, "pr merge"), armed, "{types}");
+    }
+}
+
+#[test]
 fn a_held_draft_and_a_draft_kept_for_review_are_never_lifted_and_change_open_is_unchanged() {
     // A draft held by its session is never watched, so no wait can elapse over it.
     let hosted = Hosted::new(AUTO);

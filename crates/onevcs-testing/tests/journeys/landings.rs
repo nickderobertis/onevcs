@@ -771,7 +771,7 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     let _ = remote.change_standings("main", std::slice::from_ref(&change.id));
     let _ = remote.review_standings("main", &[(change.id.clone(), None)]);
     let _ = remote.follow_checks(&[(change.id.clone(), change.head_sha.clone())]);
-    let _ = remote.skipped_check_sources(&change, &[]);
+    let _ = remote.reruns_on_ready(&change, &check);
     let from_head = remote
         .find_open_changes_from("feature/one")
         .expect("listed by head");
@@ -825,7 +825,7 @@ fn the_ledger_records_a_call_to_every_method_the_host_interface_declares() {
     for method in [
         "read_standing_comment",
         "upsert_standing_comment",
-        "skipped_check_sources",
+        "reruns_on_ready",
     ] {
         assert_eq!(charge(method)[0].charge, ReadCost::default());
         assert_eq!(charge(method)[0].changes, vec![change.id.clone()]);

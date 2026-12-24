@@ -558,29 +558,21 @@ pub trait RemoteHost {
         })
     }
 
-    /// Where each of `checks` — required checks the host reported **skipped** on the
-    /// change request's head commit, `cr.head_sha` — came from: the workflow run each is
-    /// a job of, whether that run has completed and how it ended, and the workflow file
-    /// it ran from as that file stands at the head commit. One answer per check, in the
-    /// order asked; `None` for a check the host cannot tie to a run on that commit.
+    /// Whether the workflow `check` came from runs again when a draft is marked ready for
+    /// review, as that workflow's file stands at the change request's head, `cr.head_sha`.
     ///
-    /// What a draft's watch asks once a draft lifted early still carries skips from
-    /// while it was a draft, to tell a job skipped by a path filter — whose skip GitHub
-    /// counts as passing, and which no lift will run again — from one skipped *because*
-    /// the change was a draft. The host reports no job's reason for skipping, so that is
-    /// decided from the workflow file by the caller; this only reads it. Each run and
-    /// each workflow file is read once per call however many checks share it, and a run
-    /// that did not complete successfully is answered without its file.
+    /// What a draft's watch asks about a **skipped required** check. The host counts such a
+    /// check as satisfied, and so does the watch — except where lifting the draft starts a
+    /// new run of the workflow behind it, whose verdict replaces the skip and is waited for.
+    /// It says nothing of why the check was skipped. An `Err` is "cannot say", which a
+    /// caller waits on and never reads as `false`.
     ///
-    /// Defaulted to the refusal for the reason every other added method is, which a
-    /// caller reads as a skip it cannot classify — never as one that passed.
-    fn skipped_check_sources(
-        &self,
-        _cr: &ChangeRequest,
-        _checks: &[Check],
-    ) -> Result<Vec<Option<SkippedCheckSource>>> {
+    /// Asked at every poll that needs it, so an implementation that spends a request on it
+    /// answers a repeat itself: a file at a commit never changes. Defaulted to the refusal
+    /// for the reason every other added method is.
+    fn reruns_on_ready(&self, _cr: &ChangeRequest, _check: &Check) -> Result<bool> {
         Err(Error::NotImplemented {
-            operation: "RemoteHost::skipped_check_sources",
+            operation: "RemoteHost::reruns_on_ready",
         })
     }
 
@@ -622,33 +614,6 @@ pub struct HeadActivity {
     // field as `complete: bool` for the three consumers that restate it; it has exactly
     // two states, both meaningful, and no third a named type could exclude.
     pub complete: bool,
-}
-
-/// Where a required check the host reported skipped came from, as
-/// [`RemoteHost::skipped_check_sources`] answers it: the run it is a job of, and — only
-/// for a run that completed successfully — the workflow file that run started from.
-///
-/// `#[non_exhaustive]` so that a later fact about the run is not a breaking change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum SkippedCheckSource {
-    /// The run has not completed successfully, so its file was not read.
-    Unsuccessful {
-        /// The workflow file the run was started from, as the host names it.
-        workflow_path: String,
-        /// Where the run is and how it ended, in the host's own words.
-        // llmlint: ignore[invalid_states_unrepresentable] the host's status and conclusion
-        // vocabulary, passed through for a reader as `Check::status` is, for the same open
-        // question; nothing decides on it, since the variant already says it did not succeed.
-        reported: String,
-    },
-    /// The run completed successfully on the head commit.
-    Succeeded {
-        /// The workflow file the run was started from, as the host names it.
-        workflow_path: String,
-        /// That file's text at the change request's head commit.
-        workflow: String,
-    },
 }
 
 /// Whether a change request can merge into its base, as
@@ -1124,7 +1089,9 @@ pub struct GitHub {
     listed: Listed,
     /// What blocks a merge into each base, as one operation read it — see
     /// [`GitHub::required_by`].
-    required: Required,
+    required: OncePerOperation<RequiredChecks>,
+    /// What a run ran from and what a file at a commit holds: [`GitHub::fixed`].
+    fixed: OncePerOperation<std::result::Result<String, String>>,
     /// The last answer each REST read gave in this operation, with its `ETag` — see
     /// [`GitHub::rest`].
     conditional: Conditional,
@@ -1210,32 +1177,57 @@ impl PartialEq for Conditional {
 
 impl Eq for Conditional {}
 
-/// The checks each base requires, by base, with the operation that read them: kept
-/// for the rest of that operation and for nobody else, as [`Listed`] keeps what a
+/// Answers that hold for the whole of one operation, by what was asked: kept for the rest
+/// of the operation that read them and for nobody else, as [`Listed`] keeps what a
 /// listing said. Not part of which host this is, so a clone starts with nothing.
-#[derive(Debug, Default)]
-struct Required(std::sync::Mutex<BTreeMap<String, (u64, RequiredChecks)>>);
+#[derive(Debug)]
+struct OncePerOperation<T>(std::sync::Mutex<BTreeMap<String, (u64, T)>>);
 
-impl std::ops::Deref for Required {
-    type Target = std::sync::Mutex<BTreeMap<String, (u64, RequiredChecks)>>;
-    fn deref(&self) -> &Self::Target {
-        &self.0
+impl<T: Clone> OncePerOperation<T> {
+    /// What `asked` answers in the current operation: the answer kept for it, or `read`'s,
+    /// which is then kept. A read that fails is not kept, and outside an operation
+    /// nothing is.
+    fn answer(&self, asked: &str, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Some(operation) = OPERATION.with(std::cell::Cell::get) else {
+            return read();
+        };
+        let held = || {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let kept = held()
+            .get(asked)
+            .filter(|(when, _)| *when == operation)
+            .map(|(_, answer)| answer.clone());
+        if let Some(answer) = kept {
+            return Ok(answer);
+        }
+        let answer = read()?;
+        held().insert(asked.to_owned(), (operation, answer.clone()));
+        Ok(answer)
     }
 }
 
-impl Clone for Required {
+impl<T> Default for OncePerOperation<T> {
+    fn default() -> Self {
+        Self(std::sync::Mutex::default())
+    }
+}
+
+impl<T> Clone for OncePerOperation<T> {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl PartialEq for Required {
+impl<T> PartialEq for OncePerOperation<T> {
     fn eq(&self, _: &Self) -> bool {
         true
     }
 }
 
-impl Eq for Required {}
+impl<T> Eq for OncePerOperation<T> {}
 
 /// The draft state and description a `gh pr list` answered beside each change request
 /// it found, by number, so the read a caller makes next of that same change request —
@@ -1414,6 +1406,24 @@ impl PartialEq for Listed {
 impl Eq for Listed {}
 
 impl GitHub {
+    /// `read`, asked of the host once per operation as `asked` and answered from memory
+    /// after, for something that cannot change: which file a run ran from, or a file at a
+    /// commit. A refusal is kept too, so an unreadable file is not asked for at every
+    /// poll; a host that did not answer at all is asked again.
+    fn fixed(&self, asked: &str, read: impl FnOnce() -> Result<String>) -> Result<String> {
+        self.fixed
+            .answer(asked, || {
+                let answer = read();
+                let unanswered =
+                    matches!(&answer, Err(failed) if gh::Unanswered::of(failed).is_some());
+                match answer {
+                    Err(Error::Invalid { reason }) if !unanswered => Ok(Err(reason)),
+                    answer => answer.map(Ok),
+                }
+            })?
+            .map_err(invalid)
+    }
+
     /// The text of workflow file `path` at commit `sha`, as GitHub's contents API hands
     /// it over raw. A path that does not name a workflow file is refused before it is
     /// put in a request.
@@ -1556,7 +1566,8 @@ impl GitHub {
         Ok(Self {
             repo,
             listed: Listed::default(),
-            required: Required::default(),
+            required: OncePerOperation::default(),
+            fixed: OncePerOperation::default(),
             conditional: Conditional::default(),
         })
     }
@@ -2024,27 +2035,7 @@ impl GitHub {
     /// publication reading it once for both is what keeps moving the checks to REST from
     /// adding requests.
     fn required_by(&self, base: &str) -> Result<RequiredChecks> {
-        let operation = OPERATION.with(std::cell::Cell::get);
-        if let Some(operation) = operation {
-            let kept = self
-                .required
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(base)
-                .filter(|(when, _)| *when == operation)
-                .map(|(_, answer)| answer.clone());
-            if let Some(answer) = kept {
-                return Ok(answer);
-            }
-        }
-        let answer = self.read_required(base)?;
-        if let Some(operation) = operation {
-            self.required
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(base.to_owned(), (operation, answer.clone()));
-        }
-        Ok(answer)
+        self.required.answer(base, || self.read_required(base))
     }
 
     fn read_required(&self, base: &str) -> Result<RequiredChecks> {
@@ -2243,44 +2234,38 @@ fn actions_run<'link>(link: &'link Url, change: &Url, repo: &str) -> Option<&'li
     segments.get(4).copied()
 }
 
-/// One workflow run's record as a skip's classification reads it: the workflow file it
-/// ran from, and whether it completed successfully — what the host said of it where not.
-#[derive(Clone)]
-enum RunRead {
-    Succeeded { path: String },
-    Unsuccessful { path: String, reported: String },
-}
-
-impl RunRead {
-    /// `record` as a run on commit `sha`, or `None` where it ran against another commit
-    /// or names no workflow file.
-    fn of(record: &serde_json::Value, sha: &str) -> Result<Option<Self>> {
-        let on_the_head = reported_sha(record, "head_sha")?.is_some_and(|at| at.0 == sha);
-        let Some(path) = record
-            .get("path")
-            .and_then(serde_json::Value::as_str)
-            .filter(|path| on_the_head && !path.is_empty())
-        else {
-            return Ok(None);
+/// Whether a workflow file's `on:` runs it when a draft is marked ready for review;
+/// `None` where it could not be read.
+///
+/// Only `pull_request` and `pull_request_target` fire on it, and only where their `types`
+/// name it: their default types are `opened`, `synchronize` and `reopened`.
+fn runs_on_ready_for_review(on: &serde_json::Value) -> Option<bool> {
+    use serde_json::Value;
+    let named = |value: &Value| -> Option<Vec<String>> {
+        match value {
+            Value::String(one) => Some(vec![one.clone()]),
+            Value::Array(many) => many
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+            _ => None,
+        }
+    };
+    let Value::Object(events) = on else {
+        return named(on).map(|_| false);
+    };
+    let mut fires = false;
+    for event in ["pull_request", "pull_request_target"] {
+        let types = match events.get(event) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Object(config)) => config.get("types"),
+            Some(_) => return None,
         };
-        let path = path.to_owned();
-        let conclusion = record.get("conclusion").and_then(serde_json::Value::as_str);
-        Ok(Some(match (is_completed(record), conclusion) {
-            (true, Some("success")) => RunRead::Succeeded { path },
-            (completed, conclusion) => RunRead::Unsuccessful {
-                path,
-                reported: format!(
-                    "{}, {}",
-                    if completed {
-                        "completed"
-                    } else {
-                        "not completed"
-                    },
-                    conclusion.unwrap_or("with no conclusion")
-                ),
-            },
-        }))
+        if let Some(types) = types.filter(|types| !types.is_null()) {
+            fires |= named(types)?.iter().any(|kind| kind == "ready_for_review");
+        }
     }
+    Some(fires)
 }
 
 /// One workflow job, as the Actions API reports it.
@@ -3121,54 +3106,38 @@ impl RemoteHost for GitHub {
         })
     }
 
-    /// One REST read of each distinct run the checks are jobs of — its workflow file,
-    /// where it is, how it ended, and the commit it ran against — and, for a run that
-    /// completed successfully on the head commit, one read of that workflow file at the
-    /// head commit, once per distinct file.
-    fn skipped_check_sources(
-        &self,
-        cr: &ChangeRequest,
-        checks: &[Check],
-    ) -> Result<Vec<Option<SkippedCheckSource>>> {
+    /// Two REST reads, each made once per operation however often it is asked: the
+    /// workflow run the check is a job of, for the workflow file it ran from, and that
+    /// file at the head commit, whose `on:` answers.
+    fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool> {
         let sha = commit(&cr.head_sha)?;
-        let mut runs: BTreeMap<String, Option<RunRead>> = BTreeMap::new();
-        let mut files: BTreeMap<String, String> = BTreeMap::new();
-        let mut answers = Vec::new();
-        for check in checks {
-            let Some(run) = check
-                .url
-                .as_ref()
-                .and_then(|link| actions_run(link, &cr.url, &self.repo))
-            else {
-                answers.push(None);
-                continue;
-            };
-            if !runs.contains_key(run) {
-                let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
-                runs.insert(run.to_owned(), RunRead::of(&record, sha)?);
-            }
-            let answer = match runs.get(run).cloned().flatten() {
-                None => None,
-                Some(RunRead::Unsuccessful { path, reported }) => {
-                    Some(SkippedCheckSource::Unsuccessful {
-                        workflow_path: path,
-                        reported,
-                    })
-                }
-                Some(RunRead::Succeeded { path }) => {
-                    if !files.contains_key(&path) {
-                        files.insert(path.clone(), self.workflow_file(&path, sha)?);
-                    }
-                    let workflow = files.get(&path).cloned().unwrap_or_default();
-                    Some(SkippedCheckSource::Succeeded {
-                        workflow_path: path,
-                        workflow,
-                    })
-                }
-            };
-            answers.push(answer);
-        }
-        Ok(answers)
+        let run = check
+            .url
+            .as_ref()
+            .and_then(|link| actions_run(link, &cr.url, &self.repo))
+            .ok_or_else(|| {
+                invalid(format!(
+                    "the host names no GitHub Actions run of {} behind it",
+                    self.repo
+                ))
+            })?;
+        let path = self.fixed(&format!("run {run}"), || {
+            let record = self.api(&format!("repos/{}/actions/runs/{run}", self.repo))?;
+            record
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| invalid(format!("workflow run {run} names no workflow file")))
+        })?;
+        let text = self.fixed(&format!("{path} at {sha}"), || {
+            self.workflow_file(&path, sha)
+        })?;
+        let workflow: serde_json::Value = crate::yaml::from_str(&text)
+            .map_err(|unread| invalid(format!("{path} is not a workflow file: {unread}")))?;
+        workflow
+            .get("on")
+            .and_then(runs_on_ready_for_review)
+            .ok_or_else(|| invalid(format!("which events {path} runs on could not be read")))
     }
 
     /// One GraphQL query document, paged — see `review::github`.

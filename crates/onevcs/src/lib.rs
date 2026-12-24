@@ -118,7 +118,6 @@ pub mod rules;
 mod rules_apply;
 mod session;
 mod significance;
-mod skip_cause;
 mod stack_base;
 mod standing_comment;
 mod standings;
@@ -167,7 +166,7 @@ pub use holdup::{release_holdup, ReleaseChange, ReleaseHoldup};
 pub use host::{
     ChangeChecks, ChangeId, ChangeRequest, ChangeSpec, Check, CheckSource, CheckState, Description,
     GitHub, HeadActivity, Hosting, MergeOutcome, Mergeability, MergedChange, ProtectionSource,
-    RemoteHost, RequiredChecks, Sha, SkippedCheckSource,
+    RemoteHost, RequiredChecks, Sha,
 };
 pub use import::{Imported, Source as ImportSource, Wrote};
 pub use integrate::{

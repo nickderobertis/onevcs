@@ -11708,8 +11708,8 @@ fn the_base_merge_and_check_wait_amendment_declares_its_surface() {
         "under `on-conflict` the base is merged\nonly where",
         "Where\nthat requirement cannot be read, the base is merged",
         "asked\nbefore anything is changed",
-        "**The exception: a skipped required check**",
-        "When\nthe wait elapses and **any** required check has concluded `skipped`",
+        "**The exception: a skipped required check that awaits a run.**",
+        "When\nthe wait elapses and **any** skipped required check still awaits the run a lift starts",
         "The publication ends `checks-unsettled` as before, **without** `armed`",
     ] {
         assert!(
@@ -11794,6 +11794,19 @@ fn the_draft_hold_amendment_declares_what_a_host_says_is_running_and_the_code_ha
         Earlier.head_activity(&change),
         Err(Error::NotImplemented { operation }) if operation == "RemoteHost::head_activity"
     ));
+    // The one read the later amendment on skipped required checks adds beside it, whose
+    // refusal is "cannot say" and never "does not run again".
+    assert!(amendment_declaring("fn reruns_on_ready").contains(
+        "fn reruns_on_ready(&self, cr: &ChangeRequest, check: &Check) -> Result<bool>;  // default: NotImplemented"
+    ));
+    let skipped: Check = serde_json::from_value(json!({
+        "name": "gate", "status": "completed", "conclusion": "skipped", "required": true,
+    }))
+    .expect("a check reads");
+    assert!(matches!(
+        Earlier.reruns_on_ready(&change, &skipped),
+        Err(Error::NotImplemented { operation }) if operation == "RemoteHost::reruns_on_ready"
+    ));
 
     // The prose the decision is held to, and the reuse window the code reuses for.
     let text = regions().0.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -11804,6 +11817,9 @@ fn the_draft_hold_amendment_declares_what_a_host_says_is_running_and_the_code_ha
         "The grace window, every `drafts:` rules key and every event payload are unchanged",
         "an external app that has posted nothing at all by the grace window",
         "a workflow that runs on drafts needs **no** `ready_for_review` trigger",
+        "GitHub counts a skipped required check as satisfied, and onevcs takes that verdict.",
+        "The draft's own skip never settles it, however soon after the lift the host is read.",
+        "A required check that never reported, or that failed, blocks as before.",
     ] {
         assert!(
             text.contains(stated),

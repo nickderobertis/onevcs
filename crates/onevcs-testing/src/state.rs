@@ -637,10 +637,10 @@ pub(crate) const LEDGER_METHODS: &[&str] = &[
     "reply_to_comment",
     "required_checks_on",
     "requires_up_to_date",
+    "reruns_on_ready",
     "retarget_change",
     "review_comments",
     "review_standings",
-    "skipped_check_sources",
     "upsert_standing_comment",
     "visibility",
 ];

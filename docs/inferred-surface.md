@@ -925,8 +925,7 @@ be resolved by head alone, and `RemoteHost` gains one defaulted read for it,
   somebody asked for.
 - **The default is the unimplemented-seam refusal, and a caller asks `find_changes`
   for the resolved base after it.** An implementation written against the earlier
-  surface goes on publishing exactly as before. `onevcs-testing` is one of those and is
-  left as it is.
+  surface goes on publishing exactly as before.
 - **One open change is reused, and several are refused, naming each.** A publication
   moves the one it reuses onto the base it resolved with `retarget_change`, carrying its
   `--body`/`--body-file` in the same write, and records `change-retargeted` on its own
@@ -936,46 +935,6 @@ be resolved by head alone, and `RemoteHost` gains one defaulted read for it,
 - **`publish-branch` resumes a verified change only while it is still into the base
   it was verified against.** One moved elsewhere takes the whole path, which moves it
   back.
-
-## A skip kept as GitHub's verdict: where a draft-era skip came from
-
-After an early lift, a publication used to drop every required check skipped on the draft
-and wait for a re-run. A path-filtered workflow never starts one, so a change whose checks
-had all concluded ended `ChecksUnsettled` (onevcs#831). The planner directed that the
-skip be kept where the completed run and the workflow file show it was not skipped for the
-draft. `RemoteHost` gains one defaulted read, `skipped_check_sources`, and its
-`#[non_exhaustive]` answer, `SkippedCheckSource`: a run that did not complete
-successfully, or one that did along with its workflow file at the head commit. Both are
-stated in `crates/onevcs/src/host.rs`.
-
-What was inferred:
-
-- **The host reads, and the crate decides.** GitHub answers from `GET
-  actions/runs/{run}`, where the run is read off the check's job link, and from the raw
-  workflow file at the head commit (`contents/.github/workflows/<file>?ref=<sha>`). Each
-  distinct run and file is read once per call, and a file only for a run that completed
-  `success` on that commit. The run record is read rather than its jobs listing because
-  it is the record that names the workflow file. What the file means is decided in the
-  private `skip_cause` module.
-- **A skip is kept only where every test passes.** The run completed successfully. The
-  workflow's `pull_request`/`pull_request_target` types do not name `ready_for_review`
-  (where they do, the lift's run replaces the skip and is waited for). The check matches
-  exactly one job by its `name:` or key. Nothing that decides whether that job runs may
-  be able to depend on the draft state, which is shown by admitting what is known not to
-  rather than by looking for the draft: no `if:` on the job or up its transitive `needs`
-  reads a `github` field outside a short list, none of those jobs calls a reusable
-  workflow or builds its matrix from an expression, and a job whose outputs a condition
-  can read, or that may fail in a run that succeeds, runs only a checkout and known
-  path-filter actions. The lists are in `skip_cause`. Anything unread, unmatched or
-  refused is work not yet run, and the "did not re-run" ending names each such job, why,
-  and how to run it.
-- **A filter written as a repository's own script is refused.** Its code can read the
-  event or ask the host whether the change is a draft, and the workflow file does not
-  show that it does not. A required job it skips ends unsettled, as it did before.
-- **A watch asks once.** Every check the lift's snapshot holds skipped is classified in
-  one call, the first time a reading after the lift needs it, and the answer is kept for
-  the rest of the watch. A host without the method answers the refusal, which reads as
-  "cannot say", so every implementation written before it waits exactly as before.
 
 ## Open questions for the planner
 

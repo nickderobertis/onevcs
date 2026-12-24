@@ -55,8 +55,8 @@ pub(super) enum Shape {
     /// (ii) A required check skipped on the draft and a run in progress with no
     /// incomplete check from the grace window on, then one empty answer that lifts it,
     /// then no post-lift run and work in progress again on the same head to the bound.
-    /// The skip is classified after the lift — its run completed, and its workflow
-    /// skips it on drafts — and that classification holds across every later poll.
+    /// The skip is classified on the draft — its workflow runs on `ready_for_review`, so
+    /// it awaits that run — and that classification holds across every later poll.
     TwoPhase,
     /// (iii) Required jobs skipped and nothing in progress, lifted at the grace window.
     DraftSkipping,
@@ -85,8 +85,8 @@ pub(super) struct Scenario {
     pub reused_reads: u64,
     /// The requests those reads took — the workflow runs and the check suites.
     pub activity_requests: u64,
-    /// The requests classifying draft-era skipped checks took — each run's record and
-    /// each workflow file at the head commit.
+    /// The requests classifying skipped required checks took — each run's record and each
+    /// workflow file at the head commit.
     pub classification_requests: u64,
     pub wall_ms: u64,
 }
@@ -307,11 +307,13 @@ fn checks(done: bool, gate: Option<&str>) -> String {
 const RUNNING: &str = "ci|in_progress|\n";
 const FINISHED: &str = "ci|completed|success\n";
 
-/// crozier's workflow as the skip classification reads it: no `ready_for_review`
-/// trigger, and the aggregate `gate` skipped while the change is a draft.
+/// crozier's workflow as the skip classification reads it, with the aggregate `gate`
+/// skipped while the change is a draft and run on `ready_for_review`.
 const WORKFLOW: &str = "\
 name: ci
-on: [pull_request]
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
 jobs:
   check: {runs-on: ubuntu-latest, steps: [{run: make check}]}
   sdk-env: {runs-on: ubuntu-latest, steps: [{run: make sdk-env}]}
@@ -345,8 +347,8 @@ fn script(host: &Host, shape: Shape) -> fn(u64) -> bool {
             host.write("checks.rows", &checks(true, Some("skipped")));
             host.write("runs.rows", RUNNING);
             host.write("timeline/30/runs.rows", FINISHED);
-            // After the lift the `ci` run that skipped `gate` has completed, so its skip
-            // is classified off the workflow, and another workflow runs to the bound.
+            // After the lift the run awaited behind `gate` does not appear, while another
+            // workflow runs to the bound.
             host.write(
                 "runs.rows.after-ready",
                 &format!("{FINISHED}deploy-preview|in_progress|\n"),
@@ -357,6 +359,7 @@ fn script(host: &Host, shape: Shape) -> fn(u64) -> bool {
         Shape::DraftSkipping => {
             host.write("checks.rows", &checks(true, Some("skipped")));
             host.write("checks.rows.after-ready", &checks(true, Some("success")));
+            host.write("workflows/ci.yml", WORKFLOW);
             |_| true
         }
         Shape::NeverIdle => {
@@ -387,7 +390,7 @@ fn measure(root: PathBuf, shape: Shape) -> Scenario {
         call.starts_with("api ")
             && (call.contains("/actions/runs?head_sha=") || call.contains("/check-suites"))
     };
-    // A skip is classified off its run's record and its workflow file at the head.
+    // A skip is classified by its run's record and its workflow file at the head.
     let is_classification = |call: &str| {
         call.split_whitespace().nth(1).is_some_and(|path| {
             let path = path.split('?').next().unwrap_or_default();
