@@ -1,11 +1,8 @@
 //! Replacing a branch's head on its origin with a rewritten commit: `onevcs
 //! replace-branch`.
 //!
-//! Every journey drives the compiled binary over a real bare origin and real clones: the
-//! rewriting is real git, as a caller's is, every push is a real leased `git push`
-//! through a real `pre-push` hook, and where a branch stands is read off the origin
-//! itself. A refusal is held to the origin's whole ref listing, so a branch moved beside
-//! the one named would fail it too.
+//! A refusal is held to the origin's whole ref listing, so a branch moved beside the one
+//! named would fail it too.
 
 // llmlint: ignore-file[e2e_not_mocked] the remote host's own decisioning is the one
 // boundary an offline, credential-free gate cannot drive, and `world.rs` installs the
@@ -60,7 +57,6 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// Assert no replacement of [`BRANCH`] was recorded: its stream was never written.
 fn recorded_nothing(world: &World) {
     let read = world
         .onevcs()
@@ -70,8 +66,6 @@ fn recorded_nothing(world: &World) {
     assert!(stderr(&read).contains("no event stream"), "{read:?}");
 }
 
-/// What a replacement leaves as it was in a repository of this host's: every ref, what
-/// `HEAD` names, and the index and working tree.
 fn local_state(world: &World, repo: &Path) -> [String; 3] {
     [
         refs(world, repo),
@@ -130,7 +124,7 @@ impl Rewritten {
         );
     }
 
-    /// Somebody else's clone of the origin, on [`BRANCH`] with a commit nobody pushed yet.
+    /// A clone whose newer commit on [`BRANCH`] is left for the journey to push.
     fn somebody_elses(&self) -> PathBuf {
         let elsewhere = self.world().clone_of(&self.fixture.origin, "elsewhere");
         self.world().git(&elsewhere, &["checkout", "-q", BRANCH]);
@@ -442,7 +436,6 @@ fn an_origin_without_the_registered_base_refuses_the_verb_until_the_base_is_reco
     assert!(stderr(&output).contains("Nothing was pushed"));
     recorded_nothing(world);
 
-    // The advice in the refusal is what lets the verb through.
     for advised in ["git fetch origin", "git remote set-head origin trunk"] {
         assert!(stderr(&output).contains(advised), "{}", stderr(&output));
         let args = advised.split(' ').skip(1).collect::<Vec<_>>();
@@ -510,7 +503,6 @@ fn a_hooks_refusal_that_could_not_be_stored_is_still_the_refusal() {
     rewritten
         .fixture
         .verified_by("echo 'the gate says no'; exit 1");
-    // A file where the artifacts directory belongs, so no artifact can be written.
     let artifacts = rewritten.world().home().join("artifacts");
     assert!(!artifacts.exists(), "nothing has been stored yet");
     std::fs::write(&artifacts, "").expect("a file in the way");
@@ -578,7 +570,6 @@ fn an_origin_that_declines_the_push_is_reported_as_that_and_not_as_the_lease() {
 fn a_replacement_that_could_not_be_recorded_is_not_made() {
     let rewritten = Rewritten::new();
     let before = rewritten.refs();
-    // A file where the streams directory belongs, so no stream can be opened.
     let streams = rewritten.world().home().join("streams");
     assert!(!streams.exists(), "nothing has been recorded yet");
     std::fs::write(&streams, "").expect("a file in the way");
@@ -639,7 +630,6 @@ fn an_open_change_request_and_every_other_branch_are_left_to_the_host() {
         local,
         "the checkout's and the session's copies stay"
     );
-    // A branch a session holds is recorded on that session's own stream.
     let [event] = &world.events_of(&token, "branch-replaced")[..] else {
         panic!("the session's stream carries the replacement once");
     };
@@ -668,7 +658,6 @@ fn a_replacement_is_held_to_the_private_terms_of_the_scope_it_names() {
     };
     let owner = ["--term-scope", "github.com/hiddenco/quietharbor"];
     let other = ["--term-scope", "github.com/otherhold/meadowlark"];
-    // Every scope that takes in the repository whose term the commit carries refuses it.
     host.refused(&scoped(&old, &new, &[]), "an added line", &before, "unset");
     host.refused(
         &scoped(&old, &new, &owner),
@@ -691,7 +680,6 @@ fn a_replacement_is_held_to_the_private_terms_of_the_scope_it_names() {
         "the two flags exclude each other"
     );
 
-    // A scope without that repository lets it through, and so does the empty one.
     let output = scoped(&old, &new, &other);
     host.published(&output, &before, "a scope naming another repository");
     assert_eq!(host.origin_refs(), before.replace(&old, &new));

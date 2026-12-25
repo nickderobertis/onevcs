@@ -1,13 +1,8 @@
 //! Replacing the head a branch has on its origin with a rewritten commit, under a lease.
 //!
-//! The rewriting is the caller's; this decides only whether the result may take the
-//! branch's place, and records that it did. A base branch is out of reach, and the lease
-//! is what keeps newer work on the branch from being written over.
-//!
-//! The push is made from a clone cut for it, with the rewritten commit checked out,
-//! because that is how a publication runs the repository's `pre-push` hook: a hook that
-//! builds or lints the tree it stands in must stand in the tree being pushed, never in
-//! whatever an operator's checkout happens to hold.
+//! The push is made from a clone cut for it, with the rewritten commit checked out: a
+//! `pre-push` hook that builds or lints the tree it stands in must stand in the tree being
+//! pushed, never in whatever an operator's checkout happens to hold.
 
 use std::path::{Path, PathBuf};
 
@@ -26,7 +21,6 @@ use crate::stream::Stream;
 use crate::workspace::{self, object};
 use crate::{home, ids, merge_path, policy, publish};
 
-/// The remote a replacement pushes to, which is the only one it knows.
 const ORIGIN: &str = "origin";
 
 /// Which branch to replace, and with what.
@@ -70,7 +64,6 @@ pub struct ReplacedBranch {
     pub new_head: Sha,
 }
 
-/// The whole of the verb: the command is a rendering of what this answers.
 pub fn run(
     providers: &Providers<'_>,
     registry: &Registry,
@@ -143,8 +136,8 @@ pub fn run(
     let mut stream = open_stream(&resolution, branch)?;
     let pushed = push(&worktree, branch, &expected, &rewritten, &base)?;
     if !pushed.accepted() {
-        // A stale lease is told from every other refusal by where the origin has the
-        // branch, never by what git or the hook wrote.
+        // Where the origin has the branch tells a stale lease from every other refusal;
+        // git's wording varies, and a hook can write anything.
         hold_the_lease(publication, branch, &expected)?;
         return Err(publish::rejected(
             &format!("the push replacing {branch:?}"),
@@ -165,8 +158,6 @@ pub fn run(
     Ok(replaced)
 }
 
-/// Refuse a base branch, and answer the identity's registered base.
-///
 /// Two questions, because they part when a repository's default branch is renamed: the
 /// base this host's checkout recorded, and the one the origin names now. An origin that
 /// will not say refuses the verb rather than leaving its default branch unguarded, and so
@@ -203,8 +194,7 @@ fn refuse_a_base(resolution: &Resolution, branch: &str) -> Result<String> {
     }
 }
 
-/// The first repository holding the commit `named` names, and that commit — which is not
-/// `named` itself where that is an annotated tag's id.
+/// The commit answered is not `named` itself where that is an annotated tag's id.
 fn locate<'a>(checkouts: &'a [PathBuf], named: &ObjectId) -> Option<(&'a Path, ObjectId)> {
     checkouts.iter().find_map(|checkout| {
         git::has_commit(checkout.as_path(), &Sha(named.to_string()))
@@ -214,8 +204,6 @@ fn locate<'a>(checkouts: &'a [PathBuf], named: &ObjectId) -> Option<(&'a Path, O
     })
 }
 
-/// Refuse where the origin has the branch anywhere but at `expected`.
-///
 /// An origin that would not say answers nothing here, and the push's own lease decides.
 fn hold_the_lease(publication: &Path, branch: &str, expected: &ObjectId) -> Result<()> {
     let stands = match git::remote_tip(publication, ORIGIN, branch, &[])? {
@@ -233,7 +221,6 @@ fn hold_the_lease(publication: &Path, branch: &str, expected: &ObjectId) -> Resu
     })
 }
 
-/// Push the rewritten commit over exactly the expected head, through the `pre-push` hook.
 fn push(
     worktree: &Path,
     branch: &str,
@@ -260,8 +247,6 @@ fn push(
     }
 }
 
-/// The branch's own session stream where a session record names the branch, and otherwise
-/// `replace-branch-<slug>`, as a preservation is recorded.
 fn open_stream(resolution: &Resolution, branch: &str) -> Result<Stream> {
     let token = workspace::all()?
         .into_iter()
@@ -273,7 +258,6 @@ fn open_stream(resolution: &Resolution, branch: &str) -> Result<Stream> {
     Ok(stream)
 }
 
-/// A complete commit id as the caller typed it, in git's own lower-case spelling.
 fn commit_id(what: &str, typed: &str) -> Result<ObjectId> {
     ObjectId::parse(&typed.to_ascii_lowercase()).ok_or_else(|| {
         refused(format!(
@@ -288,7 +272,6 @@ fn refused(why: String) -> Error {
     }
 }
 
-/// The directory one replacement is pushed from, removed however the verb ends.
 struct Scratch(PathBuf);
 
 impl Scratch {

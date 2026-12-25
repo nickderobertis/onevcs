@@ -327,9 +327,8 @@ mod provisioning;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod preserve;
-// Unix only: it drives real bare origins, real `git push`es and real `pre-push` hooks,
-// and the same substituted `gh` as `host.rs` to assert that a replacement writes to no
-// change request. Its own header carries the reason in full.
+// Unix only: its `pre-push` hooks and its `gh` are POSIX shell. Its own header says why
+// `gh` is substituted.
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod replace_branch;

@@ -5675,8 +5675,8 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// What a push outside any publication wrote, stored as an artifact alone: no
-    /// `push` event names it, so the refusal it is handed to is what does.
+    /// For a push outside any publication: no `push` event names the artifact, so the
+    /// refusal has to.
     pub(crate) fn as_artifact(output: &str) -> Self {
         Self {
             artifact: stream::store_artifact("log", output)

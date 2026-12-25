@@ -2060,8 +2060,6 @@ fn preserve_branch(args: &PreserveArgs) -> Result<u8> {
     Ok(0)
 }
 
-/// Report what `onevcs replace-branch` did, and what it leaves behind: the old commits
-/// outlive the replacement, on the host and in this host's own copies of the branch.
 fn replace_branch(args: &ReplaceBranchArgs, providers: &Providers<'_>) -> Result<u8> {
     let replaced = crate::replace_branch(
         providers,

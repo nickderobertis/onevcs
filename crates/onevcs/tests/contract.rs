@@ -13235,8 +13235,7 @@ fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contrac
     assert_eq!(fixture["artifact_name"], artifact);
 }
 
-/// One command's usage line as its parser states it: each argument in the parser's order,
-/// an optional one in brackets and a repeatable one followed by an ellipsis.
+/// Spelled as `docs/contract.md` spells a usage line, so the two compare as text.
 fn usage_of(name: &str) -> String {
     let parser = Cli::command();
     let command = parser
@@ -13275,7 +13274,6 @@ fn the_branch_replacement_amendment_states_the_command_and_the_function_as_they_
         .expect("the amendment spells the `replace-branch` usage");
     assert_eq!(documented.trim(), usage_of("replace-branch"));
 
-    // Each signature is read off its own declaration, up to what ends it there.
     let signature = |source: &str, ends: char| -> String {
         let (_, after) = source
             .split_once("pub fn replace_branch(")
@@ -13294,7 +13292,6 @@ fn the_branch_replacement_amendment_states_the_command_and_the_function_as_they_
 fn the_branch_replacement_types_carry_exactly_the_fields_the_amendment_declares() {
     let declarations = amendment_declaring("pub struct ReplaceBranchRequest");
     let source = repo_file("crates/onevcs/src/replace_branch.rs");
-    // Name, type and order alike, each read off its own declaration.
     for name in ["ReplaceBranchRequest", "ReplacedBranch"] {
         assert_eq!(
             documented_fields(&declarations, name),

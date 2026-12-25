@@ -3209,18 +3209,12 @@ fn advertised_head(cwd: &Path, remote: &str) -> Result<Option<String>> {
     Ok(symbolic_head(&listing.stdout))
 }
 
-/// What a remote says of its base branches, in one answer.
 pub struct BasesNow {
-    /// The branch the remote's own HEAD names, and `None` where that HEAD names no
-    /// branch the remote has.
+    /// `None` where the remote's own HEAD names no branch it has.
     pub default: Option<Ref>,
-    /// Whether the remote has the branch it was asked about.
     pub has_registered: bool,
 }
 
-/// The remote's default branch, and whether it has `registered`, asked of the remote
-/// every time.
-///
 /// Where [`default_branch`] answers from the checkout's record of it and falls back to
 /// local knowledge, this refuses a remote that would not answer, or that names a branch no
 /// verb could be given: it is what a verb asks before deciding a branch is *not* the
@@ -3246,10 +3240,8 @@ pub fn bases_now(cwd: &Path, remote: &str, registered: &str) -> Result<BasesNow>
     })
 }
 
-/// The branch an `ls-remote --symref <remote> HEAD` listing says HEAD names.
-///
-/// The pattern also matches any other ref whose last component is `HEAD`, so only the
-/// line about HEAD itself is read.
+/// `ls-remote`'s `HEAD` pattern also matches any other ref whose last component is `HEAD`,
+/// so only the line about HEAD itself is read.
 fn symbolic_head(listing: &str) -> Option<String> {
     listing.lines().find_map(|line| {
         line.strip_prefix("ref: refs/heads/")
