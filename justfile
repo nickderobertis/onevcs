@@ -416,7 +416,7 @@ _recovery-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ONEVCS_RECOVERY_BINARY="$PWD/target/release/onevcs" ONEVCS_RECOVERY_LATENCY="$PWD/target/release/examples/recoverable_latency" cargo nextest run -p onevcs --test recovery-workload --locked -E 'binary(recovery-workload)' --status-level fail {{recovery-no-tests}}
     @node --test scripts/recoverable-budget.test.mjs scripts/boundary-check-budget.test.mjs crates/onevcs/scripts/draft-early-lift-budget.test.mjs crates/onevcs/scripts/retire-hour-host-requests-budget.test.mjs crates/onevcs/scripts/boundary-sanitize-budget.test.mjs crates/onevcs/scripts/recovery-cleanup-budget.test.mjs
 
-onebudgetspec-version := "0.1.1"
+onebudgetspec-version := "0.3.4"
 onebudgetspec-root := justfile_directory() / "target" / "tools" / ("onebudgetspec-" + onebudgetspec-version)
 
 # Provision the released checker; no implicit installation in a budget read.
@@ -425,11 +425,12 @@ _ensure-onebudgetspec:
       || cargo install onebudgetspec --locked --quiet --version {{onebudgetspec-version}} --root "{{onebudgetspec-root}}" \
       || { echo "onebudgetspec {{onebudgetspec-version}} could not be installed; run 'just bootstrap', then retry" >&2; exit 1; }
 
-# Read the producing tier's completed telemetry through the released checker.
+# Read the producing tier's completed telemetry through the released checker. Every check
+# saves its report outside `target/`, which CI's cargo cache restores from another run.
 budgets:
     @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] || [ -x "{{onebudgetspec-root}}/bin/onebudgetspec.exe" ] \
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
-    @"{{onebudgetspec-root}}/bin/onebudgetspec" check budgets.yaml crates/onevcs/budgets.yaml
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check budgets.yaml crates/onevcs/budgets.yaml --save-results budget-reports/onevcs.json
 _scripts-e2e-test: (_cover "onevcs-scripts-e2e" scripts-tier)
 _scripts-e2e-test-quick: (_quick scripts-tier)
 _contract-test: (_cover "onevcs-contract" contract-tier)
@@ -670,7 +671,7 @@ _github-workflows-bootstrap:
 
 # Workflow scheduling reports use the same released checker as the root budgets.
 _github-workflows-budgets:
-    @set -o pipefail; "{{onebudgetspec-root}}/bin/onebudgetspec" check .github/budgets.yaml --json | node .github/budget-verdict.mjs
+    @set -o pipefail; "{{onebudgetspec-root}}/bin/onebudgetspec" check .github/budgets.yaml --json --save-results budget-reports/github-workflows.json | node .github/budget-verdict.mjs
 
 # Real native release packaging, isolated from blanket check and publishing.
 release-packaging:
@@ -683,7 +684,7 @@ workload:
 _pool-workload:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --release --locked --quiet
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ONEVCS_POOL_WORKLOAD_BINARY="$PWD/target/release/onevcs" cargo nextest run -p onevcs --test pool-workload --locked --status-level fail {{recovery-no-tests}}
-    @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/pool-workload/budgets.yaml
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/pool-workload/budgets.yaml --save-results budget-reports/pool-workload.json
 
 # What recording costs each `gh` call, over the release binary. The figures are judged by the
 # `budgets` target, which reads what this and the CI-fetch journeys wrote.
@@ -694,7 +695,7 @@ _usage-workload-test:
 _usage-workload-budgets:
     @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
-    @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/usage-workload/budgets.yaml
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/usage-workload/budgets.yaml --save-results budget-reports/usage-workload.json
 
 _usage-action-bootstrap:
     @npm ci --prefix actions/github-usage --ignore-scripts --no-audit --no-fund --silent \
@@ -723,7 +724,7 @@ _usage-action-journeys binary:
 _usage-action-budgets:
     @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
-    @"{{onebudgetspec-root}}/bin/onebudgetspec" check actions/github-usage/budgets.yaml
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check actions/github-usage/budgets.yaml --save-results budget-reports/usage-action.json
 
 # --- Pool maintenance (onevcs.toml declares it; onevcs runs it in idle warm slots) ---
 
@@ -754,4 +755,4 @@ pool-maintenance-budget:
 _pool-maintenance-budgets:
     @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
-    @"{{onebudgetspec-root}}/bin/onebudgetspec" check pool-maintenance/budgets.yaml --label host
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check pool-maintenance/budgets.yaml --label host --save-results budget-reports/pool-maintenance.json

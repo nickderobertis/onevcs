@@ -19,7 +19,7 @@ import {
     glob,
 } from "../workflow-graph.mjs";
 import { classify as classifyEvent } from "../macos-policy.mjs";
-import { history } from "./policy.test.mjs";
+import { history, protectedNames } from "./policy.test.mjs";
 const classes = [
     ["pr-opened", "pull_request", "opened", "main"],
     ["pr-synchronize", "pull_request", "synchronize", "main"],
@@ -33,19 +33,6 @@ const classes = [
     ["scheduled", "schedule", null, "main"],
     ["manual-default", "workflow_dispatch", null, "main"],
     ["manual-opt-in", "workflow_dispatch", null, "main"],
-];
-const protectedNames = [
-    "cross (macos-latest)",
-    "cross (windows-latest)",
-    "deny",
-    "gate",
-    "install (macos-latest)",
-    "install (ubuntu-latest)",
-    "install (windows-latest)",
-    "llmlint",
-    "msrv",
-    "pr-title",
-    "visual-docs / report (x86_64, shots/current, shots/verify, Visual docs)",
 ];
 // Classify each derived event the way its workflow run does: a pull request by
 // the real classifier over a generated git history, anything else by its name.

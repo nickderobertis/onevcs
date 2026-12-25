@@ -62,6 +62,9 @@
       "cache": false,
       "inputs": [
         "workflowSource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/budget-reports/github-workflows.json"
       ]
     },
     "check": {

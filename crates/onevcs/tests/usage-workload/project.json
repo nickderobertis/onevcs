@@ -53,6 +53,9 @@
           "dependentTasksOutputFiles": "target/budget-records/**/*",
           "transitive": false
         }
+      ],
+      "outputs": [
+        "{workspaceRoot}/budget-reports/usage-workload.json"
       ]
     },
     "check": {

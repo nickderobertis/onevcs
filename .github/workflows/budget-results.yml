@@ -1,0 +1,38 @@
+name: Budget results
+
+# Saves the base branch's budget history: the merged pull request's figures, which
+# ci.yml's jobs measured and uploaded there. It stands alone because ci.yml cancels a
+# push's run when the next push arrives, and that commit's result would go with it.
+on:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: budget-results-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  budget-results:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      # Finds the pull request this commit merged, whose saved figures are the push's.
+      pull-requests: read
+    # Not the workflow's group: a job waiting on its own run's group is cancelled.
+    concurrency:
+      group: budget-report-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Each saved base commit's ancestry is proved from the checkout.
+          fetch-depth: 0
+      - uses: nickderobertis/onebudgetspec-github-action@v1
+        with:
+          token: ${{ github.token }}
+          collect-only: true
+          saved-results-artifacts: budget-check-results-*

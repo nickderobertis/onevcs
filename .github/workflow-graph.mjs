@@ -51,7 +51,7 @@ export function expression(source, context) {
     ).evaluate();
     return JSON.parse(JSON.stringify(result, data.replacer));
 }
-function interpolate(value, context) {
+export function interpolate(value, context) {
     if (typeof value !== "string") return value;
     if (/^\$\{\{[^]*\}\}$/.test(value)) return expression(value, context);
     return value.replace(/\$\{\{([^]*?)\}\}/g, (_, body) =>
