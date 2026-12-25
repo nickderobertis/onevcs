@@ -20,6 +20,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      # llmlint: ignore[least_privilege_grants] The action documents one permission set for its collect-only job in either workflow, and runs here from its moving v1 tag; policy.test.mjs holds both jobs to that set.
       pull-requests: write
     # Not the workflow's group: a job waiting on its own run's group is cancelled.
     concurrency:
