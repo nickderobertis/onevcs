@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.0](https://github.com/nickderobertis/onevcs/compare/v0.78.1...v0.79.0) - 2026-12-25
+
+### Added
+
+- *(branch)* push a rewritten history of a non-base branch under a lease ([#856](https://github.com/nickderobertis/onevcs/pull/856))
+
 ## [0.78.1](https://github.com/nickderobertis/onevcs/compare/v0.78.0...v0.78.1) - 2026-12-24
 
 ### Fixed
