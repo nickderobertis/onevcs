@@ -11,7 +11,7 @@
 //!   the real one — so the record is measured against the push, and the time git
 //!   spends outside the hook is shown to be inside the run;
 //! - a change request's required checks, held pending by the host from
-//!   `onevcs-testing` for a measured span and then settled, for each verdict a watch
+//!   `onevcs-testing` until the watch is waiting on them and then settled, for each verdict a watch
 //!   can reach and across a session that publishes twice;
 //! - a merge the substituted `gh` performs on its own clock, which reads years before
 //!   the journey — seen by the publication's watch, asked for by the publication, or
@@ -564,10 +564,15 @@ fn publish(host: &FileHost, session: &Session) -> Publication {
     .expect("the publication runs")
 }
 
-/// Hold the checks on the change request at `path` pending until the publication of
-/// `session` has opened or adopted it for the `nth` time — the moment its watch
-/// begins — and for `held` after that, then report `then`: what a host does while
-/// its CI runs. Answers when it last reported `then`, in epoch milliseconds.
+/// Hold the checks on the change request at `path` pending until the `nth` watch of
+/// `session` has read them from the host twice, then report `then`: what a host does
+/// while its CI runs. Answers when it last reported `then`, in epoch milliseconds.
+/// Called before that watch's publication starts.
+///
+/// The reads are what is waited for, because only a watch makes them: `change-opened`
+/// is recorded before the watch begins. A second read means the first answered pending
+/// and the watch waited out a poll, so it began measurably before the settlement
+/// however slowly either thread runs, and no span has to be slept to show it.
 ///
 /// The state is replaced whole and atomically, by a rename, because the publication
 /// is reading the same document the whole time: a file-backed host writes in place,
@@ -581,13 +586,21 @@ fn settle_after(
     session: &Session,
     nth: usize,
     path: PathBuf,
-    held: Duration,
     then: Vec<Check>,
 ) -> std::thread::JoinHandle<i64> {
     let stream = world
         .home()
         .join("streams")
         .join(format!("{}.ndjson", session.token.0));
+    let host = FileHost::create(&path).expect("the seeded host");
+    let readings = |host: &FileHost| {
+        host.ledger()
+            .expect("the host's ledger is readable")
+            .iter()
+            .filter(|call| call.method == "change_checks")
+            .count()
+    };
+    let earlier = readings(&host);
     std::thread::spawn(move || {
         let recorded = |kind: &str| {
             let kind = format!(r#""kind":"{kind}""#);
@@ -598,16 +611,13 @@ fn settle_after(
                 .count()
         };
         let waiting = std::time::Instant::now();
-        while recorded("change-opened") < nth {
+        while readings(&host) < earlier + 2 {
             assert!(
                 waiting.elapsed() < Duration::from_secs(60),
-                "the publication opened its change request"
+                "the publication's watch read its pending checks and went on waiting"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        std::thread::sleep(held);
-        let host =
-            FileHost::create(&path).expect("the host is readable while its checks are pending");
         let mut at = None;
         // Bounded, so a watch that never ends answers through the journey's own
         // assertions rather than a flipper that never returns.
@@ -651,7 +661,6 @@ fn a_watched_change_records_its_required_checks_as_one_gate_run_timed_to_the_wat
         &session,
         1,
         path.clone(),
-        Duration::from_millis(1500),
         vec![
             check(
                 "gate",
@@ -699,7 +708,7 @@ fn a_watched_change_records_its_required_checks_as_one_gate_run_timed_to_the_wat
         "the run is inside the publication"
     );
     assert!(
-        started <= settled_at - 1000,
+        started < settled_at,
         "the watch began on the head while the host still held the checks pending"
     );
     assert!(
@@ -707,7 +716,7 @@ fn a_watched_change_records_its_required_checks_as_one_gate_run_timed_to_the_wat
         "the watch settled only once the host settled the checks"
     );
     assert!(
-        payload["seconds"].as_f64().expect("a number") >= 1.0,
+        payload["seconds"].as_f64().expect("a number") > 0.0,
         "a watch that spans time never reads zero: {payload}"
     );
     // One record per watch: the settlement itself is still recorded beside it.
@@ -868,8 +877,8 @@ fn a_session_that_publishes_twice_numbers_each_watch_as_its_own_attempt() {
         "{first_publication:?}"
     );
 
-    // The work is fixed and the host's CI runs again, held pending for a measured
-    // span before it goes green.
+    // The work is fixed and the host's CI runs again, held pending until the
+    // second watch is waiting on it, before it goes green.
     world.commit_file(
         &session.worktree,
         "fix.txt",
@@ -893,7 +902,6 @@ fn a_session_that_publishes_twice_numbers_each_watch_as_its_own_attempt() {
         &session,
         2,
         path.clone(),
-        Duration::from_millis(1200),
         vec![check(
             "gate",
             true,
@@ -933,7 +941,10 @@ fn a_session_that_publishes_twice_numbers_each_watch_as_its_own_attempt() {
         first_ended <= second_started,
         "{first_run} then {second_run}"
     );
-    assert!(second_started <= settled_at - 1000 && second_ended >= settled_at);
+    assert!(
+        second_started < settled_at && settled_at <= second_ended,
+        "the second watch spans the settlement at {settled_at}: {second_run}"
+    );
 }
 
 /// What the host answers when asked when a change request merged.
