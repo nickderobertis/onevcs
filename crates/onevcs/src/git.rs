@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 use crate::error::{self, Error, Result};
 use crate::host::Sha;
 use crate::recovery_cache::{EntryName, Found};
+use crate::workspace::Ref;
 use crate::{ids, lock};
 
 mod kept;
@@ -3205,12 +3206,49 @@ fn advertised_head(cwd: &Path, remote: &str) -> Result<Option<String>> {
     if !listing.ok() {
         return Ok(None);
     }
-    Ok(listing.stdout.lines().find_map(|line| {
+    Ok(symbolic_head(&listing.stdout))
+}
+
+pub struct BasesNow {
+    /// `None` where the remote's own HEAD names no branch it has.
+    pub default: Option<Ref>,
+    pub has_registered: bool,
+}
+
+/// Where [`default_branch`] answers from the checkout's record of it and falls back to
+/// local knowledge, this refuses a remote that would not answer, or that names a branch no
+/// verb could be given: it is what a verb asks before deciding a branch is *not* the
+/// default one.
+pub fn bases_now(cwd: &Path, remote: &str, registered: &str) -> Result<BasesNow> {
+    let reference = format!("refs/heads/{registered}");
+    let listing = checked(
+        &["ls-remote", "--symref", remote, "HEAD", &reference],
+        Some(cwd),
+    )?;
+    let default = symbolic_head(&listing.stdout)
+        .map(Ref::try_from)
+        .transpose()
+        .map_err(|reason| Error::Invalid {
+            reason: format!("the default branch the remote {remote:?} names is unusable: {reason}"),
+        })?;
+    Ok(BasesNow {
+        default,
+        has_registered: listing.stdout.lines().any(|line| {
+            line.split_once('\t')
+                .is_some_and(|(id, named)| named == reference && ObjectId::parse(id).is_some())
+        }),
+    })
+}
+
+/// `ls-remote`'s `HEAD` pattern also matches any other ref whose last component is `HEAD`,
+/// so only the line about HEAD itself is read.
+fn symbolic_head(listing: &str) -> Option<String> {
+    listing.lines().find_map(|line| {
         line.strip_prefix("ref: refs/heads/")
-            .and_then(|rest| rest.split('\t').next())
+            .and_then(|rest| rest.strip_suffix("\tHEAD"))
             .filter(|branch| !branch.is_empty())
             .map(str::to_owned)
-    }))
+    })
 }
 
 /// Whether a fully spelled ref exists.

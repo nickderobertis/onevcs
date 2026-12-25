@@ -336,6 +336,7 @@ fn all_event_kinds() -> Vec<EventKind> {
         EventKind::LockAcquired,
         EventKind::CommitPreserved,
         EventKind::BranchPreserved,
+        EventKind::BranchReplaced,
         EventKind::Push,
         EventKind::ChangeOpened,
         EventKind::ChangeDrafted,
@@ -382,6 +383,7 @@ fn all_event_kinds() -> Vec<EventKind> {
             | EventKind::LockAcquired
             | EventKind::CommitPreserved
             | EventKind::BranchPreserved
+            | EventKind::BranchReplaced
             | EventKind::Push
             | EventKind::ChangeOpened
             | EventKind::ChangeDrafted
@@ -3935,6 +3937,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
         ("change close", operation!(onevcs::close_change)),
         ("change ready", operation!(onevcs::ready_change)),
         ("preserve", operation!(onevcs::preserve)),
+        ("replace-branch", operation!(onevcs::replace_branch)),
         ("stack-base", operation!(onevcs::assemble_stack_base)),
         ("recover", operation!(onevcs::recover)),
         ("recoverable", operation!(<dyn Vcs>::recoverable_matching)),
@@ -12373,7 +12376,7 @@ fn check_visibility_amendment_states_the_surface_the_crate_exports() {
     );
 }
 
-/// The fields a `pub struct` the amendment section declares, in order, each as
+/// The fields a `pub struct` a section declares, in order, each as
 /// `name: Type` — read off both spellings it uses, the one-line `{ pub a: A, pub b: B }`
 /// and one field a line.
 fn documented_fields(section: &str, name: &str) -> Vec<String> {
@@ -13230,6 +13233,127 @@ fn the_usage_action_s_fixture_names_a_job_s_instance_and_artifact_as_the_contrac
         .expect("the contract names the artifact");
     let (artifact, _) = stated.split_once('`').expect("the name is closed");
     assert_eq!(fixture["artifact_name"], artifact);
+}
+
+/// Spelled as `docs/contract.md` spells a usage line, so the two compare as text.
+fn usage_of(name: &str) -> String {
+    let parser = Cli::command();
+    let command = parser
+        .find_subcommand(name)
+        .unwrap_or_else(|| panic!("the parser has `{name}`"));
+    let mut usage = format!("onevcs {name}");
+    for arg in command
+        .get_arguments()
+        .filter(|arg| arg.get_long() != Some("help"))
+    {
+        let long = arg.get_long().map(|long| format!("--{long}"));
+        let value = arg.get_action().takes_values().then(|| {
+            let [value] = arg.get_value_names().expect("its value is named") else {
+                panic!("{arg:?} takes one value at a time");
+            };
+            format!("<{value}>")
+        });
+        let spelled = [long, value].into_iter().flatten().collect::<Vec<_>>();
+        let spelled = spelled.join(" ");
+        let spelled = if arg.is_required_set() {
+            spelled
+        } else {
+            format!("[{spelled}]")
+        };
+        let repeats = matches!(arg.get_action(), clap::ArgAction::Append);
+        usage.push_str(&format!(" {spelled}{}", if repeats { "..." } else { "" }));
+    }
+    usage
+}
+
+#[test]
+fn the_branch_replacement_amendment_states_the_command_and_the_function_as_they_are() {
+    let documented = usage_in(&regions().0)
+        .into_iter()
+        .find(|body| body.starts_with("onevcs replace-branch "))
+        .expect("the amendment spells the `replace-branch` usage");
+    assert_eq!(documented.trim(), usage_of("replace-branch"));
+
+    let signature = |source: &str, ends: char| -> String {
+        let (_, after) = source
+            .split_once("pub fn replace_branch(")
+            .expect("it declares the function");
+        let (signature, _) = after.split_once(ends).expect("the signature ends");
+        let compact: String = signature.split_whitespace().collect();
+        compact.replace(",)", ")")
+    };
+    assert_eq!(
+        signature(&amendment_declaring("pub struct ReplaceBranchRequest"), ';'),
+        signature(&repo_file("crates/onevcs/src/lib.rs"), '{'),
+    );
+}
+
+#[test]
+fn the_branch_replacement_types_carry_exactly_the_fields_the_amendment_declares() {
+    let declarations = amendment_declaring("pub struct ReplaceBranchRequest");
+    let source = repo_file("crates/onevcs/src/replace_branch.rs");
+    for name in ["ReplaceBranchRequest", "ReplacedBranch"] {
+        assert_eq!(
+            documented_fields(&declarations, name),
+            documented_fields(&source, name),
+            "{name}"
+        );
+    }
+    let declared = |name: &str| -> BTreeSet<String> {
+        documented_fields(&declarations, name)
+            .iter()
+            .filter_map(|field| field.split_once(':'))
+            .map(|(field, _)| field.to_owned())
+            .collect()
+    };
+    let keys = |value: &Value| -> BTreeSet<String> {
+        value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let mut request = onevcs::ReplaceBranchRequest {
+        repo: "widgets".to_owned(),
+        branch: "feature/thing".to_owned(),
+        expected_head: "a".repeat(40),
+        rewritten: "b".repeat(40),
+        term_scope: onevcs::TermScope::Identities(Vec::new()),
+    };
+    let wire = serde_json::to_value(&request).expect("a request serializes");
+    assert_eq!(keys(&wire), declared("ReplaceBranchRequest"));
+    request.term_scope = onevcs::TermScope::Registry;
+    let wire = serde_json::to_value(&request).expect("a request serializes");
+    assert!(wire.get("term_scope").is_none(), "{wire}");
+    let read: onevcs::ReplaceBranchRequest = serde_json::from_value(wire).expect("it reads back");
+    assert_eq!(read, request);
+
+    let replaced = onevcs::ReplacedBranch {
+        identity: "github.com/acme-corp/widgets".to_owned(),
+        branch: request.branch,
+        remote: "https://github.com/acme-corp/widgets.git".to_owned(),
+        old_head: onevcs::Sha(request.expected_head),
+        new_head: onevcs::Sha(request.rewritten),
+    };
+    let wire = serde_json::to_value(&replaced).expect("an answer serializes");
+    assert_eq!(keys(&wire), declared("ReplacedBranch"));
+    // The event's payload is this value, so the amendment's payload is held to it too.
+    let (_, payload) = regions()
+        .0
+        .split_once("- `branch-replaced`: `{")
+        .map(|(before, after)| (before.to_owned(), after.to_owned()))
+        .expect("the amendment states the payload");
+    let payload: BTreeSet<String> = payload
+        .split_once('}')
+        .expect("the payload closes")
+        .0
+        .split(", ")
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(keys(&wire), payload);
+    let read: onevcs::ReplacedBranch = serde_json::from_value(wire).expect("it reads back");
+    assert_eq!(read, replaced);
 }
 
 #[test]

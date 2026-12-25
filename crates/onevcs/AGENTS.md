@@ -498,6 +498,23 @@ every identity whose rules do not publish `local-direct`, so it lands none of th
 branches this report is most often read about — the ones a run left in its own
 clone.
 
+## One verb writes over a branch's history, and only under the caller's lease
+
+`replace_branch.rs` is `onevcs replace-branch`. Four things are easy to undo.
+
+- **A base branch is asked about twice**, of the checkout's record and of the origin's own
+  `HEAD` (`git::bases_now`): they part when a default branch is renamed, and
+  `git::default_branch` alone answers from the record. A registered base the origin no
+  longer has refuses the verb: the clone still tracks it, so the boundary check and the
+  hook would compare with a branch that is gone.
+- **The push is made from a clone with the rewritten commit checked out**, never from the
+  checkout holding it: a `pre-push` gate judges the tree it stands in.
+- **The destination and the hook are the publication checkout's**, never those of the
+  checkout or session holding the commit, whose origin may be another repository's: the
+  base and visibility checks were made of the former.
+- **A failed lease is told from every other refusal by where the origin has the branch**,
+  asked again after the push, never by what git or the hook wrote.
+
 ## A stack base is the other branch that reaches a remote unpublished
 
 `stack_base.rs` is `onevcs stack-base` and `assemble_stack_base`: a branch cut from a

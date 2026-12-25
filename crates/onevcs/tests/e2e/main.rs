@@ -327,6 +327,11 @@ mod provisioning;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod preserve;
+// Unix only: its `pre-push` hooks and its `gh` are POSIX shell. Its own header says why
+// `gh` is substituted.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod replace_branch;
 // Unix only: a shell shim for `git` that commits onto a branch as a verb's own push
 // starts, then runs the real git. Its own header carries the reason in full.
 #[cfg(unix)]

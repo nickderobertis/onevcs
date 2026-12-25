@@ -282,6 +282,10 @@ usage-operations-tier := "binary(e2e) & test(/^(request_labels|usage::operations
 # timed pipes are no unrelated change's to run.
 usage-recording-tier := "binary(e2e) & test(/^usage::/) & not (" + usage-operations-tier + ")"
 
+# What `replace-branch` does to an origin: its journeys clone, rewrite and push over and over,
+# so they are run for what a replacement reads and for no other command's change.
+replace-branch-tier := "binary(e2e) & test(/^replace_branch::/)"
+
 # The usage report's other journeys belong to the report's own project, beside its crate:
 # they drive the built `onevcs`, so they stay in its `e2e` binary.
 usage-report-tier := "binary(e2e) & test(/^usage_store::/) & not (" + usage-ci-fetch-tier + ") & not (" + usage-compaction-tier + ")"
@@ -295,7 +299,7 @@ graph-tier := "binary(e2e) & test(/^graph::/)"
 coverage-script-tier := "binary(e2e) & test(/^coverage::/)"
 
 # `onevcs-e2e:test` — the binary's remaining journeys.
-e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + usage-ci-fetch-tier + ") & not (" + usage-compaction-tier + ") & not (" + usage-recording-tier + ") & not (" + usage-operations-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
+e2e-tier := "binary(e2e) & not " + scripts-suites + " & not (" + export-bounds-tier + ") & not (" + export-cancellation-tier + ") & not (" + recovery-cost-tier + ") & not (" + check-watch-tier + ") & not (" + usage-report-tier + ") & not (" + usage-ci-fetch-tier + ") & not (" + usage-compaction-tier + ") & not (" + usage-recording-tier + ") & not (" + usage-operations-tier + ") & not (" + replace-branch-tier + ") & not (" + graph-tier + ") & not (" + coverage-script-tier + ")"
 # `onevcs-scripts-e2e:test` — the journeys over the scripts and packaging.
 scripts-tier := "binary(e2e) & " + scripts-suites
 # `onevcs-contract:test` — the contract tests over workflows, manifests and docs.
@@ -350,6 +354,10 @@ _usage-operations-test: (_cover "onevcs-usage-operations" usage-operations-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _usage-operations-test-quick:
     @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(usage-operations-tier)}} {{recovery-no-tests}}
+_replace-branch-test: (_cover "onevcs-replace-branch" replace-branch-tier)
+# The journeys are Unix-only, so on Windows the tier selects nothing.
+_replace-branch-test-quick:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo nextest run --workspace --locked --status-level fail -E {{quote(replace-branch-tier)}} {{recovery-no-tests}}
 _graph-test: (_cover "onevcs-graph" graph-tier)
 # The journeys are Unix-only, so on Windows the tier selects nothing.
 _graph-test-quick:
@@ -429,7 +437,7 @@ _contract-test-quick: (_quick contract-tier)
 
 # The coverage floor over every instrumented tier's profile, merged into one report.
 _crate-coverage:
-    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-usage-ci-fetch onevcs-usage-compaction onevcs-usage-recording onevcs-usage-operations onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
+    @bash scripts/coverage.sh report {{coverage-floor}} onevcs onevcs-e2e onevcs-sessionless-e2e onevcs-recovery-cost onevcs-export-bounds onevcs-export-cancellation onevcs-check-watch onevcs-usage-report onevcs-usage-ci-fetch onevcs-usage-compaction onevcs-usage-recording onevcs-usage-operations onevcs-replace-branch onevcs-scripts-e2e onevcs-graph onevcs-coverage-script onevcs-contract onevcs-recovery
 
 # A build of `onevcs` that actually shipped, reading what this one writes. It is a
 # separate cargo project, and `compat/Cargo.toml` says why: two packages named

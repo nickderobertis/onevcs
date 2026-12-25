@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 23] = [
+const GATE_PROJECTS: [&str; 24] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -41,6 +41,7 @@ const GATE_PROJECTS: [&str; 23] = [
     "onevcs-recovery",
     "onevcs-recovery-cost",
     "onevcs-pool-workload",
+    "onevcs-replace-branch",
     "onevcs-scripts-e2e",
     "onevcs-sessionless-e2e",
     "onevcs-usage-action",
@@ -335,6 +336,7 @@ fn a_change_confined_to_scripts_npm_or_workflows_reaches_the_tiers_that_read_the
                 "onevcs-graph",
                 "onevcs-recovery",
                 "onevcs-recovery-cost",
+                "onevcs-replace-branch",
                 "onevcs-scripts-e2e",
                 "onevcs-sessionless-e2e",
                 "onevcs-usage-ci-fetch",
@@ -486,6 +488,36 @@ fn the_recording_journeys_follow_what_they_drive_and_not_other_commands_or_suite
                 running.contains("onevcs-usage-operations"),
             ),
             (recording, operations),
+            "a change to {path} selected {tasks:?}"
+        );
+    }
+}
+
+#[test]
+fn the_replacement_journeys_follow_what_a_replacement_reads_and_no_other_command() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("crates/onevcs/src/replace_branch.rs", true),
+        ("crates/onevcs/src/git.rs", true),
+        ("crates/onevcs/src/boundary/screen.rs", true),
+        ("crates/onevcs/src/publish.rs", true),
+        ("crates/onevcs/tests/e2e/replace_branch.rs", true),
+        ("crates/onevcs/tests/fixtures/gh", true),
+        ("crates/onevcs/src/retire.rs", false),
+        ("crates/onevcs/src/history.rs", false),
+        ("crates/onevcs/tests/e2e/cli.rs", false),
+        ("crates/onevcs-usage-report/src/window.rs", false),
+        ("crates/onevcs-testing/src/recovery.rs", false),
+        ("docs/contract.md", false),
+    ] {
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-replace-branch"),
+            expected,
             "a change to {path} selected {tasks:?}"
         );
     }
@@ -969,6 +1001,7 @@ fn the_release_pull_request_gets_the_sweep_and_an_ordinary_one_the_affected_tier
             "onevcs-graph",
             "onevcs-recovery",
             "onevcs-recovery-cost",
+            "onevcs-replace-branch",
             "onevcs-scripts-e2e",
             "onevcs-sessionless-e2e",
             "onevcs-usage-ci-fetch",

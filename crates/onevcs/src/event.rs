@@ -70,6 +70,14 @@ pub enum EventKind {
     /// preservation is the opposite of one: no change request is opened, no base is
     /// touched, and the branch is exactly as recoverable afterwards as it was before.
     BranchPreserved,
+    /// A branch's head on its origin was replaced by a rewritten commit, under a lease
+    /// on the head it had; carries the branch, the identity, the origin URL, and the old
+    /// and new heads.
+    ///
+    /// Not [`Push`](EventKind::Push), for the reason
+    /// [`BranchPreserved`](EventKind::BranchPreserved) is not: the one producer of
+    /// `push` is a publication, and a replacement publishes nothing.
+    BranchReplaced,
     /// A branch was pushed.
     Push,
     /// A change request was opened; carries its URL and the host kind.
@@ -341,6 +349,7 @@ impl EventKind {
             EventKind::LockAcquired => "lock-acquired",
             EventKind::CommitPreserved => "commit-preserved",
             EventKind::BranchPreserved => "branch-preserved",
+            EventKind::BranchReplaced => "branch-replaced",
             EventKind::Push => "push",
             EventKind::ChangeOpened => "change-opened",
             EventKind::ChangeDrafted => "change-drafted",
@@ -432,6 +441,8 @@ impl PhaseOf for Phase {
             // name proposes nothing and integrates nothing, and a `local-direct`
             // identity has no Review phase for it to be in.
             | EventKind::BranchPreserved
+            // The branch's own work, rewritten: nothing is proposed or integrated by it.
+            | EventKind::BranchReplaced
             // The repair of a preserved branch, and therefore the work being made:
             // it puts the branch back into a state its merge path can rule on, and
             // it happens before that branch may enter one at all.

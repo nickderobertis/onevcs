@@ -54,7 +54,8 @@
             "onevcs-usage-ci-fetch",
             "onevcs-usage-compaction",
             "onevcs-usage-recording",
-            "onevcs-usage-operations"
+            "onevcs-usage-operations",
+            "onevcs-replace-branch"
           ]
         }
       ],

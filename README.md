@@ -100,6 +100,14 @@ verb that lands it, with the origin beside it. The library form is `preserve`,
 answering `Pushed`, `AlreadyOnOrigin`, or `NoRemote`, and `recoverable` is the
 enumeration beside it.
 
+A branch whose history was rewritten, to remove data that must not stay in it for
+example, **replaces** its head on the origin: `onevcs replace-branch feature/thing --repo
+widgets --expect <old head> --with <rewritten commit>` pushes the rewritten commit under
+a lease on the old head, through the repository's own `pre-push` hook. It refuses a base
+branch, and an origin that has the branch anywhere but at `--expect` (exit `3`). The old
+commits stay readable on the host by commit id and in any fork or clone. The library form
+is `replace_branch`.
+
 A change that depends on several changes still in review is drafted against a **stack
 base**: `onevcs stack-base widgets --branch stack-base/plan/node --root main --parent
 feature/a --parent feature/c` cuts the branch from `main`, merges each parent into it in
@@ -249,7 +257,7 @@ carries — is kept whole, and the verb says why on stderr.
 
 **Private work may inform public repositories, and public output never names it.**
 Every write to a public destination — `publish`, `publish-branch`, `recover`,
-`preserve`, `integrate --push`, `change describe` — is checked before it reaches the
+`preserve`, `replace-branch`, `integrate --push`, `change describe` — is checked before it reaches the
 remote: its added lines, new paths, every outgoing commit's message against every
 parent, the branch, and the change request's title and body are matched against the
 **terms** of the private repositories this host has registered, and a hit refuses the
@@ -408,7 +416,7 @@ onevcs --help
 verification that failed, a request that was invalid, and a base that moved under
 it.
 
-![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, stack-base, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host, gh and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
+![`onevcs --help` in a terminal: the one-line description, the usage line, and the whole command list — register, repos, resolve, session, publish, publish-branch, change, preserve, replace-branch, stack-base, recover, recoverable, status, import, integrate, sync, sweep, events, artifact, rules, release, pool, retire, reclaim, retire-finished, supersede, boundary, export, host, gh and usage — each with the one-line summary of what it does, then the global help and version options](docs/screenshots/help.svg)
 
 > Every picture in this README is a real capture of this CLI: the release binary
 > driven against a scratch host of real origins, clones and hooks, with no network

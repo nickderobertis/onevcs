@@ -58,6 +58,24 @@ pub enum Command {
     },
     /// Put an unpublished branch on its identity's origin, without publishing it.
     Preserve(PreserveArgs),
+    /// Replace a branch's head on its origin with a rewritten commit, under a lease.
+    ///
+    /// Pushes a history the caller has already rewritten; it filters and changes no
+    /// content itself. The push runs the repository's own `pre-push` hook, and no change
+    /// request is opened, closed or merged: one already open on the branch is left to
+    /// the host, which shows it on the new head.
+    ///
+    /// Refuses, pushing nothing, when the branch is a base branch (the identity's
+    /// registered base or the origin's default branch); when the origin's head of the
+    /// branch is not the expected head, which is the lease failing; when the rewritten
+    /// commit does not exist in the repository, or equals the expected head; when the
+    /// origin does not have the registered base, or names no default branch; when the
+    /// `pre-push` hook refuses; and when the public boundary check refuses what would
+    /// reach a public origin.
+    ///
+    /// The old commits are not erased: they stay readable on the host by commit id, and
+    /// in any fork or clone that has them.
+    ReplaceBranch(ReplaceBranchArgs),
     /// Assemble or advance a stack base: a branch cut from a root carrying a merge of
     /// several parent branches, pushed with no change request.
     StackBase(StackBaseArgs),
@@ -178,6 +196,7 @@ impl Command {
                 ChangeCommand::Close(_) => "change close",
             },
             Command::Preserve(_) => "preserve",
+            Command::ReplaceBranch(_) => "replace-branch",
             Command::StackBase(_) => "stack-base",
             Command::Recover(_) => "recover",
             Command::Recoverable(_) => "recoverable",
@@ -1465,6 +1484,34 @@ pub struct PreserveArgs {
     // rendering of it.
     #[arg(long, value_name = "REPO")]
     pub repo: String,
+    /// Which private repositories the public boundary check derives its terms from.
+    #[command(flatten)]
+    pub term_scope: TermScopeArgs,
+}
+
+/// Arguments for `onevcs replace-branch`.
+#[derive(Debug, Clone, PartialEq, Eq, Parser)]
+pub struct ReplaceBranchArgs {
+    // llmlint: ignore-block[invalid_states_unrepresentable] this module is the parser
+    // only, and every value here is held where `ReplaceBranchRequest` is read: the branch
+    // by git's own ref-name grammar, the repository by `store::resolve`, which tells its
+    // four spellings apart, and both commits as complete object ids before anything is
+    // asked of the origin.
+    /// The branch whose head on the origin is replaced. Never a base branch.
+    pub branch: String,
+    /// The repository the branch belongs to: an identity key, a registered alias, an
+    /// origin URL, or a path.
+    #[arg(long, value_name = "REPO")]
+    pub repo: String,
+    /// The head the origin is expected to hold the branch at, as a complete commit id.
+    /// The push is refused if the origin has it anywhere else.
+    #[arg(long, value_name = "COMMIT")]
+    pub expect: String,
+    /// The rewritten commit to put there, as a complete commit id. Any registered
+    /// checkout or session of the repository may hold it, on a branch or on none.
+    #[arg(long, value_name = "COMMIT")]
+    pub with: String,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
     /// Which private repositories the public boundary check derives its terms from.
     #[command(flatten)]
     pub term_scope: TermScopeArgs,
