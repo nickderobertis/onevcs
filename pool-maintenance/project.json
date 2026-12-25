@@ -12,7 +12,8 @@
     // gate, asks for it by name (`just pool-maintenance-budget`).
     "budgets-host": {
       "command": "just _pool-maintenance-budgets",
-      "options": { "cwd": "." }
+      "options": { "cwd": "." },
+      "outputs": ["{workspaceRoot}/budget-reports/pool-maintenance.json"]
     }
   }
 }

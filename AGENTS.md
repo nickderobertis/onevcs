@@ -170,9 +170,16 @@ not tell you:
   secret, when it is absent — and that token is not allowed to read the scratch
   repository's checks, so one of its journeys cannot pass, and requiring it would
   block every pull request on a permission only the operator can grant. Make it
-  required once that permission exists and a run is green. Nor are `sweep` (below)
-  and `notignored.yml`'s suppressions comment, and no required job `needs` any of
-  them.
+  required once that permission exists and a run is green. Nor are `sweep` (below),
+  `budget-results` and `notignored.yml`'s suppressions comment, and no required job
+  `needs` any of them.
+- **A budget's result is kept as well as judged.** Every budgets check saves its report
+  under `budget-reports/`, the job running it uploads that whatever the verdict, and
+  `budget-results` only collects: in `ci.yml` for a pull request, and in a workflow of
+  its own for a push to `main`, because `ci.yml` cancels a push's run. A new budgets
+  file, budget or job that measures one goes in the list in
+  `.github/tests/policy.test.mjs`, with its report and jobs or why CI does not measure
+  it.
 - **PRs follow `.github/pull_request_template.md`** — terse **What** and **Why**;
   it becomes the squash body. `.github/CODEOWNERS` routes the review by subtree,
   so a packaging or workflow change is not reviewed as if it were a crate change.

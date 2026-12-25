@@ -123,6 +123,9 @@
         "{workspaceRoot}/crates/onevcs/Cargo.toml",
         "{workspaceRoot}/.cargo/config.toml",
         "{workspaceRoot}/scripts/export-*"
+      ],
+      "outputs": [
+        "{workspaceRoot}/budget-reports/onevcs.json"
       ]
     }
   }

@@ -108,6 +108,9 @@
           "transitive": false
         }
       ],
+      "outputs": [
+        "{workspaceRoot}/budget-reports/usage-action.json"
+      ],
       "dependsOn": [
         "test"
       ]

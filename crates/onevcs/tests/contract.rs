@@ -7210,9 +7210,11 @@ fn every_fixed_status_check_context_is_reported_on_a_pull_request() {
     );
 
     // And none of the jobs that are deliberately not required reports a fixed
-    // context's name: the release-PR sweep, the live tier, the suppressions comment.
+    // context's name: the release-PR sweep, the budget results, the live
+    // tier, the suppressions comment.
     for (file, job) in [
         (".github/workflows/ci.yml", "sweep"),
+        (".github/workflows/ci.yml", "budget-results"),
         (".github/workflows/smoke.yml", "smoke"),
         (".github/workflows/notignored.yml", "suppressions"),
     ] {

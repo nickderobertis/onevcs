@@ -11,7 +11,7 @@
       "cache": false,
       // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] These inputs describe the real binary this explicit workload builds; check is a noop with no workload dependency. The task-graph journey proves all-project and source/workload-affected check graphs contain no workload task, so these inputs cannot run the expensive journey on a per-change edge.
       "inputs": ["sharedGlobals", "{projectRoot}/**/*", "{workspaceRoot}/crates/onevcs/src/**/*", "{workspaceRoot}/Cargo.toml", "{workspaceRoot}/Cargo.lock", "{workspaceRoot}/crates/onevcs/Cargo.toml"],
-      "outputs": ["{workspaceRoot}/target/budget-records"]
+      "outputs": ["{workspaceRoot}/target/budget-records", "{workspaceRoot}/budget-reports/pool-workload.json"]
     },
     // llmlint: ignore-end[new_projects_keep_the_graph_uniform]
     "check": { "executor": "nx:noop", "dependsOn": [] }

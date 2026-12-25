@@ -110,6 +110,13 @@ jobs:
       - uses: ./.github/actions/setup-just
       - run: just bootstrap
       - run: just check
+      - name: Save the budget reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: budget-check-results-test
+          path: budget-reports/
+          if-no-files-found: ignore
 
   upload:
     name: upload (${{ matrix.target }})

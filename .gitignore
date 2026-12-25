@@ -1,4 +1,6 @@
 /target
+# What each budget check saves for CI's `budget-results` job.
+/budget-reports
 # The Nx orchestrator's own install and computation cache. `scripts/nx.sh`
 # re-creates node_modules from the committed lockfile whenever it is missing.
 /node_modules
