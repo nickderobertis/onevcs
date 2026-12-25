@@ -24,7 +24,6 @@ use crate::world::{local_direct, worktree_of, Fixture, World};
 
 const BRANCH: &str = "feature/leaky";
 
-/// Every ref of a bare origin and where it stands.
 fn refs(world: &World, origin: &Path) -> String {
     world.git(
         origin,
@@ -40,7 +39,6 @@ fn replace(world: &World, repo: &str, branch: &str, expect: &str, with: &str) ->
     replace_scoped(world, repo, branch, expect, with, &[])
 }
 
-/// [`replace`], with the term-scope options `scope`.
 fn replace_scoped(
     world: &World,
     repo: &str,
@@ -121,8 +119,6 @@ impl Rewritten {
         replace(self.world(), "project", BRANCH, &self.old, &self.new)
     }
 
-    /// Assert the verb refused with `code`, saying `said`, and that the origin is as
-    /// `before` listed it.
     fn refused(&self, output: &Output, code: i32, said: &str, before: &str) {
         let wrote = stderr(output);
         assert_eq!(output.status.code(), Some(code), "{wrote}");
@@ -173,7 +169,6 @@ fn a_rewritten_branch_replaces_its_head_on_the_origin_and_one_event_says_so() {
         assert!(said.contains(part), "{said}");
     }
 
-    // The one ref moved, to the rewritten commit, and every other is where it was.
     assert_eq!(
         rewritten.refs(),
         before.replace(&rewritten.old, &rewritten.new)
@@ -214,7 +209,6 @@ fn a_rewritten_branch_replaces_its_head_on_the_origin_and_one_event_says_so() {
             "new_head": rewritten.new,
         })
     );
-    // What the push was made from is gone with it.
     let scratch = world.home().join("workspaces/replacements");
     assert_eq!(std::fs::read_dir(scratch).expect("it is listed").count(), 0);
 }
