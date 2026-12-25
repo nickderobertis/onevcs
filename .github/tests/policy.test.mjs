@@ -670,11 +670,15 @@ test("budget-results collects each pull request after its measuring jobs, and ea
     const [first, second] = [groups("a".repeat(40)), groups("b".repeat(40))];
     assert.equal(new Set([...first, ...second]).size, 4, `${first} ${second}`);
 
-    for (const job of [collected, alone]) {
+    // Only a pull request has the standing comment to write; a push looks its change up.
+    for (const [job, pullRequests] of [
+        [collected, "write"],
+        [alone, "read"],
+    ]) {
         assert.deepEqual(job.permissions, {
             contents: "read",
             actions: "read",
-            "pull-requests": "write",
+            "pull-requests": pullRequests,
         });
         const [checkout, action, ...rest] = job.steps;
         assert.deepEqual(rest, []);
