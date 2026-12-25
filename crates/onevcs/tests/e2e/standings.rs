@@ -1831,7 +1831,7 @@ fn a_reopen_of_a_change_request_that_is_not_closed_or_at_a_commit_nobody_has_wri
 
 /// Make the substituted host misbehave in the way `flag` names (`standings_host.rs`).
 fn host_misbehaves(world: &World, flag: &str) {
-    std::fs::write(world.path(format!("gh-state/{flag}")), "").expect("a host flag");
+    world.host_holds(format!("gh-state/{flag}"), "");
 }
 
 fn host_behaves(world: &World, flag: &str) {
@@ -2028,11 +2028,7 @@ fn a_standings_answer_without_its_data_or_its_charge_is_refused() {
             "without what it charged for it",
         ),
     ] {
-        std::fs::write(
-            world.path("gh-state/standings-answer.json"),
-            answer.to_string(),
-        )
-        .expect("the host's answer");
+        world.host_holds("gh-state/standings-answer.json", answer.to_string());
         refused(&stack.standings_output("main", &[url(draft)], &[]), 2, says);
     }
     assert!(standings_events(world).is_empty());
@@ -2501,11 +2497,10 @@ fn a_reopen_is_refused_before_any_write_where_the_base_or_head_says_it_cannot_be
             &format!("{tip}:refs/heads/feature/x"),
         ],
     );
-    std::fs::write(
-        world.path(format!("gh-state/pull-{present}.json")),
+    world.host_holds(
+        format!("gh-state/pull-{present}.json"),
         json!({"headRefName": "feature/x..y"}).to_string(),
-    )
-    .expect("a malformed head");
+    );
     let refs = stack.origin_refs();
     let before = world.ledger().len();
     refused(
@@ -3265,8 +3260,8 @@ fn a_release_holdup_names_the_open_release_change_requests_into_the_base_with_ev
     // The older one's rollup as GitHub answers it: a required check that failed, one
     // nothing requires that failed and reports no address, and one that was cancelled.
     let address = "https://github.com/acme-corp/stacked/actions/runs/7";
-    std::fs::write(
-        world.path(format!("gh-state/pull-{first}.json")),
+    world.host_holds(
+        format!("gh-state/pull-{first}.json"),
         last_commit(
             json!({"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
                 context("ci", "FAILURE", Some(address)),
@@ -3275,8 +3270,7 @@ fn a_release_holdup_names_the_open_release_change_requests_into_the_base_with_ev
             ]}}),
         )
         .to_string(),
-    )
-    .expect("the older change request's rollup");
+    );
     release_rule(
         world,
         "    release_change:\n      head: \"release-*-2026-10-0?\"\n",
@@ -3466,8 +3460,7 @@ fn a_release_holdup_that_cannot_read_the_whole_answer_refuses_rather_than_answer
     assert_eq!(methods, [json!("graphql open-changes")]);
 
     // A listing with a further page is not the whole of what is open.
-    std::fs::write(world.path("gh-state/open-listing-has-more"), "")
-        .expect("a host with more than one page of open change requests");
+    world.host_holds("gh-state/open-listing-has-more", "");
     refused(
         &holdup_output(world, true),
         2,
@@ -3538,11 +3531,10 @@ fn a_change_request_with_no_last_commit_reads_as_no_checks_rather_than_refused()
     world.host_requires_on("main", &["ci"]);
     world.host_checks_on(&tip, &[check("ci", "success", true)]);
     let number = stack.open("feature/empty", "main", true);
-    std::fs::write(
-        world.path(format!("gh-state/pull-{number}.json")),
+    world.host_holds(
+        format!("gh-state/pull-{number}.json"),
         json!({"commits": {"nodes": []}}).to_string(),
-    )
-    .expect("the host's answer for the change request");
+    );
 
     let change = [format!("{}={tip}", url(number))];
     let read = succeeded(&follow_output(&stack, &change, true));
@@ -3576,8 +3568,8 @@ fn a_follow_read_whose_declarations_cannot_be_read_takes_requiredness_from_the_h
             "isRequired": required,
         })
     };
-    std::fs::write(
-        world.path(format!("gh-state/pull-{number}.json")),
+    world.host_holds(
+        format!("gh-state/pull-{number}.json"),
         last_commit(
             json!({"contexts": {"pageInfo": {"hasNextPage": false}, "nodes": [
                 marked("ci", false),
@@ -3585,8 +3577,7 @@ fn a_follow_read_whose_declarations_cannot_be_read_takes_requiredness_from_the_h
             ]}}),
         )
         .to_string(),
-    )
-    .expect("the change request's rollup");
+    );
     let change = [format!("{}={tip}", url(number))];
     let required = |read: &Value| -> Vec<(String, bool)> {
         read["changes"][0]["checks"]
@@ -3610,11 +3601,10 @@ fn a_follow_read_whose_declarations_cannot_be_read_takes_requiredness_from_the_h
     );
 
     // Rulesets past one page: what a merge into the base requires cannot be read whole.
-    std::fs::write(
-        world.path("gh-state/declarations.json"),
+    world.host_holds(
+        "gh-state/declarations.json",
         json!({"rulesets": {"pageInfo": {"hasNextPage": true}, "nodes": []}}).to_string(),
-    )
-    .expect("a declaration read past one page");
+    );
     let unreadable = succeeded(&follow_output(&stack, &change, true));
     assert_eq!(
         required(&unreadable),
@@ -3643,11 +3633,7 @@ fn a_release_change_request_that_moved_between_the_two_reads_is_not_reported_as_
         json!({"baseRefName": "release"}),
         json!({"headRefName": "feature/renamed"}),
     ]) {
-        std::fs::write(
-            world.path(format!("gh-state/pull-{number}.json")),
-            moved.to_string(),
-        )
-        .expect("what the second read answers");
+        world.host_holds(format!("gh-state/pull-{number}.json"), moved.to_string());
     }
     release_rule(
         world,
@@ -3710,11 +3696,7 @@ fn a_follow_read_refuses_a_change_request_the_host_answers_without_a_usable_url_
             "without saying whether it holds every check",
         ),
     ] {
-        std::fs::write(
-            world.path(format!("gh-state/pull-{number}.json")),
-            answer.to_string(),
-        )
-        .expect("the host's answer for the change request");
+        world.host_holds(format!("gh-state/pull-{number}.json"), answer.to_string());
         refused(&follow_output(&stack, &change, true), 2, says);
     }
 }
@@ -3788,11 +3770,7 @@ fn a_release_holdup_refuses_an_answer_it_cannot_read_rather_than_report_part_of_
         (without("baseRefName"), "without its baseRefName"),
         (without("headRefName"), "without its headRefName"),
     ] {
-        std::fs::write(
-            world.path("gh-state/open-listing-answer.json"),
-            answer.to_string(),
-        )
-        .expect("the listing's answer");
+        world.host_holds("gh-state/open-listing-answer.json", answer.to_string());
         refused(&holdup_output(world, true), 2, says);
     }
     std::fs::remove_file(world.path("gh-state/open-listing-answer.json"))
@@ -3814,11 +3792,7 @@ fn a_release_holdup_refuses_an_answer_it_cannot_read_rather_than_report_part_of_
             "check rollup without its contexts",
         ),
     ] {
-        std::fs::write(
-            world.path(format!("gh-state/pull-{number}.json")),
-            answer.to_string(),
-        )
-        .expect("the rollup read's answer for the change request");
+        world.host_holds(format!("gh-state/pull-{number}.json"), answer.to_string());
         refused(&holdup_output(world, true), 2, says);
     }
 }

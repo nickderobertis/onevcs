@@ -25,6 +25,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use assert_cmd::cargo::CommandCargoExt;
 use fs4::fs_std::FileExt;
@@ -34,6 +35,9 @@ pub struct World {
     /// Held for its lifetime: dropping it removes the scratch host.
     _directory: tempfile::TempDir,
     root: PathBuf,
+    /// How many rules [`host_does_not_answer`](World::host_does_not_answer) has given
+    /// the substituted host, forgotten ones included.
+    rules_given: AtomicUsize,
 }
 
 impl World {
@@ -53,6 +57,7 @@ impl World {
         let world = Self {
             _directory: directory,
             root,
+            rules_given: AtomicUsize::new(0),
         };
         // `maintenance.auto` is off because git 2.47 and later follow every commit
         // with a detached `git maintenance run --auto`, which outlives the commit as an
@@ -498,16 +503,17 @@ impl World {
         );
     }
 
+    /// Have the substituted host hold `contents` at `at`, a path in this world, from one
+    /// moment to the next: see [`replace_whole`].
+    pub fn host_holds(&self, at: impl AsRef<Path>, contents: impl AsRef<[u8]>) {
+        replace_whole(&self.path(at), contents);
+    }
+
     /// Install the program that answers as `gh` for one origin.
     pub fn install_fake_host(&self, origin: &Path) {
         let bin = self.path("bin");
         std::fs::create_dir_all(&bin).expect("a bin directory");
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(
-            self.path("gh-state/origin"),
-            origin.to_string_lossy().as_bytes(),
-        )
-        .expect("the host must know which origin it merges into");
+        self.host_holds("gh-state/origin", origin.to_string_lossy().as_bytes());
         write_script(&bin.join("gh"), FAKE_GH);
         #[cfg(windows)]
         std::fs::copy(gh_launcher(), bin.join("gh.exe"))
@@ -524,9 +530,7 @@ impl World {
             self.install_fake_host(origin);
         }
         let state = self.host_state(Some(slug));
-        std::fs::create_dir_all(&state).expect("a repository's host state");
-        std::fs::write(state.join("origin"), origin.to_string_lossy().as_bytes())
-            .expect("the host must know which origin this repository merges into");
+        replace_whole(&state.join("origin"), origin.to_string_lossy().as_bytes());
     }
 
     /// Where the substituted host keeps one repository's change requests: `slug`'s own,
@@ -560,29 +564,27 @@ impl World {
         for (key, value) in fields {
             lines.push(format!("{key}='{value}'"));
         }
-        std::fs::write(&path, format!("{}\n", lines.join("\n")))
-            .expect("a change request's record");
+        replace_whole(&path, format!("{}\n", lines.join("\n")));
         let title = self
             .host_state(Some(slug))
             .join(format!("pr-{number}.title"));
         if !title.exists() {
-            std::fs::write(title, "a change request\n").expect("its title");
-            std::fs::write(
-                self.host_state(Some(slug))
+            replace_whole(&title, "a change request\n");
+            replace_whole(
+                &self
+                    .host_state(Some(slug))
                     .join(format!("pr-{number}.body")),
                 "\n",
-            )
-            .expect("its body");
+            );
         }
     }
 
     /// Somebody closes change request `number` of `slug` without merging it.
     pub fn close_change_request_in(&self, slug: &str, number: usize) {
-        std::fs::write(
-            self.host_state(Some(slug)).join(format!("closed-{number}")),
+        replace_whole(
+            &self.host_state(Some(slug)).join(format!("closed-{number}")),
             "",
-        )
-        .expect("a change request somebody closed without merging it");
+        );
     }
     // llmlint: ignore-end[tests_mirror_real_usage]
 
@@ -590,10 +592,7 @@ impl World {
     /// `private`, `internal`, or `refuse` for a host that will not say. A repository it
     /// has been told nothing about is one it will not say about either.
     pub fn host_visibility(&self, slug: &str, visibility: &str) {
-        let answer = self.path("gh-state/visibility").join(slug);
-        std::fs::create_dir_all(answer.parent().expect("an owner directory"))
-            .expect("a visibility directory");
-        std::fs::write(answer, visibility).expect("the host's visibility answer");
+        self.host_holds(format!("gh-state/visibility/{slug}"), visibility);
     }
 
     /// What the substituted host's GraphQL API says one repository's visibility is,
@@ -602,10 +601,7 @@ impl World {
     /// or `rate-limited`. A repository it has been told nothing about is rate limited
     /// there too.
     pub fn host_graphql_visibility(&self, slug: &str, visibility: &str) {
-        let answer = self.path("gh-state/graphql-visibility").join(slug);
-        std::fs::create_dir_all(answer.parent().expect("an owner directory"))
-            .expect("a GraphQL visibility directory");
-        std::fs::write(answer, visibility).expect("the GraphQL visibility answer");
+        self.host_holds(format!("gh-state/graphql-visibility/{slug}"), visibility);
     }
 
     /// What the substituted host reports as a change request's checks.
@@ -627,8 +623,7 @@ impl World {
     // Only the Linux-only `gate_runs` journeys read a merge time.
     #[cfg(target_os = "linux")]
     pub fn host_merge_clock(&self, at: &str) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/merge-clock"), at).expect("a merge clock");
+        self.host_holds("gh-state/merge-clock", at);
     }
 
     /// The issues change request `number` closes, as the substituted host's
@@ -636,15 +631,13 @@ impl World {
     /// Unset, it closes none. Written before or after the change request is opened, as
     /// GitHub links an issue from a body or by hand at either moment.
     pub fn host_closes(&self, number: usize, issues: &[&str]) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(
-            self.path(format!("gh-state/closes-{number}")),
+        self.host_holds(
+            format!("gh-state/closes-{number}"),
             issues
                 .iter()
                 .map(|issue| format!("{issue}\n"))
                 .collect::<String>(),
-        )
-        .expect("the issues a change request closes");
+        );
     }
 
     /// Make the substituted host refuse every read that asks which issues a change
@@ -653,9 +646,7 @@ impl World {
     /// predating the field), `unrelated` (a failure naming nothing of the field), or
     /// `fallback-too` (refused naming the field, and the read without it failing too).
     pub fn refuse_closing_references(&self, how: &str) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/refuse-closing-references"), how)
-            .expect("a refused read of the closing issues");
+        self.host_holds("gh-state/refuse-closing-references", how);
     }
 
     /// What the substituted host's **classic** branch protection requires on the
@@ -664,15 +655,13 @@ impl World {
     /// which GitHub answers as `Branch not protected`, a 404 that is an answer — and
     /// set to nothing it is protected and requires no check.
     pub fn host_classic_protection(&self, contexts: &[&str]) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(
-            self.path("gh-state/classic-protection"),
+        self.host_holds(
+            "gh-state/classic-protection",
             contexts
                 .iter()
                 .map(|context| format!("{context}\n"))
                 .collect::<String>(),
-        )
-        .expect("a classic branch protection");
+        );
     }
 
     /// Make one of the substituted host's protection sources — `"rulesets"` or
@@ -684,35 +673,27 @@ impl World {
             matches!(source, "rulesets" | "classic"),
             "a protection source is `rulesets` or `classic`, not {source:?}"
         );
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/up-to-date"), source)
-            .expect("a protection source requiring an up-to-date branch");
+        self.host_holds("gh-state/up-to-date", source);
     }
 
     /// Make the substituted repository disallow auto-merge: GitHub's GraphQL
     /// `repository.autoMergeAllowed` says so, and arming a change to merge itself is
     /// refused, as GitHub refuses it.
     pub fn disallow_auto_merge(&self) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/auto-merge-unavailable"), "")
-            .expect("a repository that does not allow auto-merge");
+        self.host_holds("gh-state/auto-merge-unavailable", "");
     }
 
     /// Make the substituted host refuse the GraphQL read of whether the repository
     /// allows auto-merge, as a credential GitHub will not show the repository to is
     /// refused.
     pub fn refuse_auto_merge_read(&self) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/refuse-auto-merge-read"), "")
-            .expect("a host that will not describe the repository");
+        self.host_holds("gh-state/refuse-auto-merge-read", "");
     }
 
     /// Make the substituted host answer the GraphQL read of whether the repository
     /// allows auto-merge without the field that says.
     pub fn answer_auto_merge_without_the_field(&self) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/auto-merge-read-fieldless"), "")
-            .expect("a host that answers without the auto-merge setting");
+        self.host_holds("gh-state/auto-merge-read-fieldless", "");
     }
 
     /// What the substituted host reports once it has been asked for its check
@@ -724,8 +705,7 @@ impl World {
     /// on", which is the smallest thing a watcher can observe moving.
     pub fn host_checks_after(&self, after: usize, then: &[Check]) {
         self.write_rows("gh-state/checks.rows.next", then);
-        std::fs::write(self.path("gh-state/checks-flip-after"), after.to_string())
-            .expect("a call count the rollup changes after");
+        self.host_holds("gh-state/checks-flip-after", after.to_string());
     }
 
     /// Whether the substituted host can merge a change request into its base, as
@@ -733,29 +713,15 @@ impl World {
     /// "DIRTY")`. Unset, every change merges cleanly. The host lands a held change
     /// only while it reports `MERGEABLE`, as GitHub does.
     pub fn host_mergeability(&self, mergeable: &str, state: &str) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(
-            self.path("gh-state/mergeable"),
-            format!("{mergeable} {state}\n"),
-        )
-        .expect("a mergeability");
+        self.host_holds("gh-state/mergeable", format!("{mergeable} {state}\n"));
     }
 
     /// What the substituted host reports as a change request's mergeability from the
     /// reading of the rollup `after` the way [`host_checks_after`](Self::host_checks_after)
     /// counts it — so a journey can move the checks and the base at one reading.
     pub fn host_mergeability_after(&self, after: usize, mergeable: &str, state: &str) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(
-            self.path("gh-state/mergeable.next"),
-            format!("{mergeable} {state}\n"),
-        )
-        .expect("a mergeability");
-        std::fs::write(
-            self.path("gh-state/mergeable-flip-after"),
-            after.to_string(),
-        )
-        .expect("a call count the mergeability changes after");
+        self.host_holds("gh-state/mergeable.next", format!("{mergeable} {state}\n"));
+        self.host_holds("gh-state/mergeable-flip-after", after.to_string());
     }
 
     /// What the substituted host reports once a change request has been lifted out of
@@ -776,18 +742,14 @@ impl World {
     /// `name|status|conclusion` — for a journey that needs a check's run or its start,
     /// which the typed writers above leave to the host.
     pub fn host_rows(&self, at: &str, rows: &[&str]) {
-        let path = self.path("gh-state").join(at);
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("a host directory");
         let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
-        std::fs::write(path, text).expect("a host's rows");
+        self.host_holds(format!("gh-state/{at}"), text);
     }
 
     /// The workflow file `.github/workflows/<name>.yml` as the substituted host hands
     /// it over at any commit — the file a run named `name` ran from.
     pub fn host_workflow_file(&self, name: &str, text: &str) {
-        let dir = self.path("gh-state/workflows");
-        std::fs::create_dir_all(&dir).expect("a workflows directory");
-        std::fs::write(dir.join(format!("{name}.yml")), text).expect("a workflow file");
+        self.host_holds(format!("gh-state/workflows/{name}.yml"), text);
     }
 
     /// The check suites the substituted host reports on a change request's head, one
@@ -809,15 +771,21 @@ impl World {
         runs: Option<&[WorkflowRun<'_>]>,
         suites: Option<&[CheckSuite<'_>]>,
     ) {
-        let dir = format!("gh-state/timeline/{after}");
-        std::fs::create_dir_all(self.path(&dir)).expect("a phase directory");
-        self.write_rows(&format!("{dir}/checks.rows"), checks);
+        // Written aside and moved in, so a reading finds the whole phase or none of it.
+        let staged = format!("gh-state/.phase-{after}");
+        self.write_rows(&format!("{staged}/checks.rows"), checks);
         if let Some(runs) = runs {
-            self.write_activity(&format!("{dir}/runs.rows"), &workflow_runs(runs));
+            self.write_activity(&format!("{staged}/runs.rows"), &workflow_runs(runs));
         }
         if let Some(suites) = suites {
-            self.write_activity(&format!("{dir}/suites.rows"), &check_suites(suites));
+            self.write_activity(&format!("{staged}/suites.rows"), &check_suites(suites));
         }
+        std::fs::create_dir_all(self.path("gh-state/timeline")).expect("a timeline");
+        std::fs::rename(
+            self.path(staged),
+            self.path(format!("gh-state/timeline/{after}")),
+        )
+        .expect("a phase the timeline does not hold yet");
     }
 
     /// Add commit statuses to the rows at `at` — the repository's, or a phase's — one
@@ -838,12 +806,11 @@ impl World {
         let path = self.path(at);
         let mut existing = std::fs::read_to_string(&path).unwrap_or_default();
         existing.push_str(&rows);
-        std::fs::write(path, existing).expect("a check rollup");
+        replace_whole(&path, existing);
     }
 
     fn write_activity(&self, at: &str, rows: &str) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path(at), rows).expect("a listing of work on a head");
+        self.host_holds(at, rows);
     }
 
     /// Make the substituted host go on reporting the commit it already had for a
@@ -861,9 +828,7 @@ impl World {
     /// that fails on a slow machine. Unset, the host never notices — which is a
     /// change request whose head it recorded once and no push has moved since.
     pub fn host_notices_the_push_after(&self, after: usize) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/head-noticed-after"), after.to_string())
-            .expect("a reading count the host notices the push after");
+        self.host_holds("gh-state/head-noticed-after", after.to_string());
     }
 
     /// Something that happens on the substituted host at the `reading`-th request for
@@ -872,10 +837,7 @@ impl World {
     /// [`World::host_checks_after`] is — a journey states the moment a branch or a base
     /// moves between two reads instead of racing for it.
     pub fn host_acts_at_reading(&self, reading: usize, script: &str) {
-        std::fs::create_dir_all(self.path("gh-state/on-reading"))
-            .expect("a directory of scripted host actions");
-        std::fs::write(self.path(format!("gh-state/on-reading/{reading}")), script)
-            .expect("a scripted host action");
+        self.host_holds(format!("gh-state/on-reading/{reading}"), script);
     }
 
     fn write_rows(&self, at: &str, checks: &[Check]) {
@@ -891,8 +853,7 @@ impl World {
                 )
             })
             .collect();
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path(at), rows).expect("a check rollup");
+        self.host_holds(at, rows);
     }
 
     /// Make the substituted host answer in a shape it has no business answering in.
@@ -943,8 +904,7 @@ impl World {
     /// rulesets still answer, and that one source does not. An empty `shape` clears
     /// every one of these.
     pub fn answer_malformed(&self, shape: &str) {
-        std::fs::write(self.path("gh-state/malformed"), shape)
-            .expect("a host that answers in the wrong shape");
+        self.host_holds("gh-state/malformed", shape);
     }
 
     /// Make the substituted host refuse to say which of its checks block the merge.
@@ -955,8 +915,7 @@ impl World {
     /// requires nothing gives: "none block" is an answer, and this is a refusal to
     /// answer.
     pub fn report_checks_that_do_not_say_if_they_block(&self) {
-        std::fs::write(self.path("gh-state/partial-checks"), "")
-            .expect("a host that answers partially");
+        self.host_holds("gh-state/partial-checks", "");
     }
 
     /// Tell the substituted host that somebody closed a change request without
@@ -975,9 +934,7 @@ impl World {
     // The behaviour under test is what `onevcs status` concludes from a host that reports
     // no open change request, and that conclusion is reached through the real binary.
     pub fn close_change_request(&self, number: usize) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path(format!("gh-state/closed-{number}")), "")
-            .expect("a change request somebody closed without merging it");
+        self.host_holds(format!("gh-state/closed-{number}"), "");
     }
     // llmlint: ignore-end[tests_mirror_real_usage]
 
@@ -988,8 +945,7 @@ impl World {
     /// described, and the command has to say so rather than record a description the
     /// host never took.
     pub fn refuse_to_describe(&self) {
-        std::fs::write(self.path("gh-state/refuse-edit"), "")
-            .expect("a host that will not edit a change request")
+        self.host_holds("gh-state/refuse-edit", "")
     }
 
     /// Make the substituted host refuse to move a change request onto another base.
@@ -998,8 +954,7 @@ impl World {
     /// resolved, declined: nothing is moved, and a publication must neither carry on
     /// as though it had been nor open a second change request in its place.
     pub fn refuse_to_retarget(&self) {
-        std::fs::write(self.path("gh-state/refuse-retarget"), "")
-            .expect("a host that will not move a change request")
+        self.host_holds("gh-state/refuse-retarget", "")
     }
 
     /// Make the substituted host refuse to take a change out of its draft.
@@ -1008,8 +963,7 @@ impl World {
     /// may land, so a host that declines it has not lifted anything — and the
     /// publication must say so rather than carry on as though it had.
     pub fn refuse_to_lift_a_draft(&self) {
-        std::fs::write(self.path("gh-state/refuse-ready"), "")
-            .expect("a host that will not lift a draft")
+        self.host_holds("gh-state/refuse-ready", "")
     }
 
     /// Let the substituted host act on its own clock, the way GitHub does between two
@@ -1051,8 +1005,7 @@ impl World {
 
     /// Make the substituted host accept a merge and then not perform it.
     pub fn accept_merges_without_performing_them(&self) {
-        std::fs::write(self.path("gh-state/refuse-merge"), "")
-            .expect("a host that says yes and does nothing");
+        self.host_holds("gh-state/refuse-merge", "");
     }
 
     /// Make the substituted host record no time for the merges it performs from now
@@ -1060,9 +1013,7 @@ impl World {
     // Only the Linux-only `gate_runs` journeys read a merge time.
     #[cfg(target_os = "linux")]
     pub fn host_keeps_no_merge_time(&self) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/no-merge-time"), "")
-            .expect("a host that records no merge time");
+        self.host_holds("gh-state/no-merge-time", "");
     }
 
     /// Make the substituted host refuse to say when a change request merged, as a
@@ -1072,7 +1023,7 @@ impl World {
     pub fn refuse_merge_times(&self, refuse: bool) {
         let path = self.path("gh-state/refuse-merge-time");
         if refuse {
-            std::fs::write(path, "").expect("a host that will not say when it merged");
+            replace_whole(&path, "");
         } else if path.exists() {
             std::fs::remove_file(path).expect("a host that says when it merged again");
         }
@@ -1080,30 +1031,25 @@ impl World {
 
     /// Make the substituted host unable to hand over a check's log.
     pub fn refuse_check_logs(&self) {
-        std::fs::write(self.path("gh-state/no-logs"), "").expect("a host that keeps its logs");
+        self.host_holds("gh-state/no-logs", "");
     }
 
     /// What the job behind one check printed, which is what its log is.
     pub fn host_log(&self, check: &str, log: &str) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path(format!("gh-state/log-{check}.txt")), log).expect("a check log");
+        self.host_holds(format!("gh-state/log-{check}.txt"), log);
     }
 
     /// Make the substituted host guard its output the way a current `gh` does: a
     /// log carrying terminal escape sequences is refused unless the call asked for
     /// them.
     pub fn guard_terminal_escapes(&self) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/guards-escapes"), "")
-            .expect("a host that guards its output");
+        self.host_holds("gh-state/guards-escapes", "");
     }
 
     /// Make the substituted host a `gh` from before that flag existed, which
     /// rejects it outright — the generation a workstation still has.
     pub fn reject_the_escape_flag(&self) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/no-escape-flag"), "")
-            .expect("a host that has not heard of the flag");
+        self.host_holds("gh-state/no-escape-flag", "");
     }
 
     /// The body one change request was opened with, as the host was given it.
@@ -1130,29 +1076,24 @@ impl World {
     /// repository's: what a host carrying several change requests whose heads stand
     /// differently reports for each. The same rows as [`host_checks`](Self::host_checks).
     pub fn host_checks_on(&self, head: &str, checks: &[Check]) {
-        std::fs::create_dir_all(self.path("gh-state/checks")).expect("a per-head checks directory");
         self.write_rows(&format!("gh-state/checks/{head}.rows"), checks);
     }
 
     /// What the substituted host declares a merge into `base` requires — exactly these
     /// names, which may be none — in place of the rows it marks required.
     pub fn host_requires_on(&self, base: &str, names: &[&str]) {
-        std::fs::create_dir_all(self.path("gh-state/required")).expect("a requirements directory");
         let mut listed = names.join("\n");
         if !listed.is_empty() {
             listed.push('\n');
         }
-        std::fs::write(self.path(format!("gh-state/required/{base}")), listed)
-            .expect("a base's requirement");
+        self.host_holds(format!("gh-state/required/{base}"), listed);
     }
 
     /// Answer the standings read's declarations (`rulesets`, `branchProtectionRules`,
     /// `defaultBranchRef`) with `stated`'s keys in place of the derived ones — how a
     /// journey serves a host answer GitHub's schema would not.
     pub fn host_declarations(&self, stated: &serde_json::Value) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(self.path("gh-state/declarations.json"), stated.to_string())
-            .expect("the host's declarations");
+        self.host_holds("gh-state/declarations.json", stated.to_string());
     }
 
     /// Answer the standings read's alias for change request `number` with `stated`'s
@@ -1160,12 +1101,7 @@ impl World {
     /// host describes in a way GitHub's schema would not, or with checks of a kind the
     /// world's rows do not spell. `null` answers that key as `null`.
     pub fn host_pull_answer(&self, number: usize, stated: &serde_json::Value) {
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::write(
-            self.path(format!("gh-state/pull-{number}.json")),
-            stated.to_string(),
-        )
-        .expect("the host's answer for one change request");
+        self.host_holds(format!("gh-state/pull-{number}.json"), stated.to_string());
     }
 
     /// The substituted host's classic branch-protection rules, oldest first: each a
@@ -1177,8 +1113,7 @@ impl World {
             .iter()
             .map(|(pattern, contexts)| format!("{pattern}|{}\n", contexts.join(",")))
             .collect();
-        std::fs::write(self.path("gh-state/classic-rules"), listed)
-            .expect("the host's classic protection rules");
+        self.host_holds("gh-state/classic-rules", listed);
     }
 
     /// Every call the substituted host answered, in order, as the host's call ledger
@@ -1344,8 +1279,7 @@ impl World {
         for (key, value) in fields {
             lines.push(format!("{key}='{value}'"));
         }
-        std::fs::write(&path, format!("{}\n", lines.join("\n")))
-            .expect("a change request's record");
+        replace_whole(&path, format!("{}\n", lines.join("\n")));
     }
 
     /// Every call the substituted host has been asked to make, in order.
@@ -1395,31 +1329,28 @@ impl World {
     // behaviour under test — what a publication does about it — is driven through the
     // real binary.
     pub fn host_does_not_answer(&self, text: &str, how: &str) {
-        use std::io::Write as _;
-        std::fs::create_dir_all(self.path("gh-state")).expect("a host state directory");
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.path("gh-state/unanswered"))
-            .and_then(|mut file| writeln!(file, "{text}|{how}"))
-            .expect("a host that does not answer");
+        let at = "gh-state/unanswered";
+        let id = self.rules_given.fetch_add(1, Ordering::Relaxed) + 1;
+        let rules = std::fs::read_to_string(self.path(at)).unwrap_or_default();
+        self.host_holds(at, format!("{rules}{id}|{text}|{how}\n"));
     }
 
-    /// Make the substituted host answer everything again: every rule
-    /// [`host_does_not_answer`](World::host_does_not_answer) wrote, and what each one
-    /// counted, is gone.
+    /// Make the substituted host answer everything again, every rule
+    /// [`host_does_not_answer`](World::host_does_not_answer) wrote going at once.
+    ///
+    /// What the host kept about each stays behind, because a call being answered under a
+    /// rule may still be reading it. No later rule is given the same number, so nothing
+    /// takes it up again.
     pub fn host_answers_again(&self) {
-        let state = self.path("gh-state");
-        for entry in std::fs::read_dir(&state).expect("a host state directory") {
-            let path = entry.expect("an entry").path();
-            let named = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name == "unanswered" || name.starts_with("unanswered."));
-            if named {
-                std::fs::remove_file(&path).expect("the host forgets a rule");
-            }
-        }
+        std::fs::remove_file(self.path("gh-state/unanswered")).expect("the host answers again");
+    }
+
+    /// Make the substituted host forget every phase
+    /// [`host_phase`](World::host_phase) gave it, all at once.
+    pub fn host_forgets_phases(&self) {
+        let forgotten = self.path("gh-state/.forgotten-timeline");
+        std::fs::rename(self.path("gh-state/timeline"), &forgotten).expect("phases");
+        std::fs::remove_dir_all(forgotten).expect("forgotten phases");
     }
 
     /// Every event a session's stream carries, read the way a consumer reads it.
@@ -1448,6 +1379,24 @@ impl World {
             .filter(|event| event["kind"] == kind)
             .collect()
     }
+}
+
+/// Put `contents` at `path` so that a call of the substituted host being answered
+/// meanwhile reads what was there before or all of this, never part of it. `fixtures/gh`
+/// holds the reading half: it opens each such file once.
+pub fn replace_whole(path: &Path, contents: impl AsRef<[u8]>) {
+    static STAGED: AtomicUsize = AtomicUsize::new(0);
+    let directory = path.parent().expect("a file in a directory");
+    std::fs::create_dir_all(directory).expect("the substituted host's state directory");
+    // Beside it, because a rename is atomic only within one filesystem, and hidden from
+    // the host's own globs.
+    let staged = directory.join(format!(
+        ".staged-{}-{}",
+        std::process::id(),
+        STAGED.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&staged, contents).expect("the substituted host's next state");
+    std::fs::rename(&staged, path).expect("the substituted host's state moves");
 }
 
 fn write_script(path: &Path, contents: &str) {

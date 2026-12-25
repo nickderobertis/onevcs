@@ -3070,8 +3070,7 @@ fn an_auto_merge_the_host_takes_and_never_performs_is_bounded_and_says_the_check
 fn a_repository_that_disallows_auto_merge_reports_the_hosts_refusal() {
     let hosted = Hosted::new("{publication: change-auto, approvals: required}");
     hosted.world.install_pre_push(&hosted.checkout, "exit 0");
-    std::fs::write(hosted.world.path("gh-state/auto-merge-unavailable"), "")
-        .expect("the host refuses auto-merge");
+    hosted.world.disallow_auto_merge();
     let token = hosted.change("feature/no-auto", "feat: add the thing");
 
     hosted
