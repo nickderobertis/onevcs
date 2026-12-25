@@ -20,11 +20,14 @@
 // answering with GitHub's documented status lines and rate-limit headers; the binary,
 // git, its hooks, the origin and every parse and decision in between are real.
 
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use predicates::prelude::*;
 
 use crate::host::{Hosted, AUTOMATED};
 use crate::publish_branch::stderr_of;
-use crate::world::{token_of, worktree_of, Check};
+use crate::world::{token_of, worktree_of, Check, World};
 
 /// The one required check every journey here passes.
 fn green() -> Check {
@@ -70,6 +73,146 @@ fn calls_to(hosted: &Hosted, text: &str) -> Vec<f64> {
         .filter(|(_, call)| call.contains(text))
         .map(|(at, _)| at)
         .collect()
+}
+
+/// What the substituted host says to one call: its exit status, stdout and stderr.
+type Said = (Option<i32>, String, String);
+
+fn asked_of_the_host(world: &World, path: &str) -> Said {
+    let output = std::process::Command::new(world.path("bin/gh"))
+        .args(["api", path])
+        .env("ONEVCS_FAKE_GH_STATE", world.path("gh-state"))
+        .output()
+        .expect("the substituted host runs");
+    let text = |bytes| String::from_utf8(bytes).expect("text");
+    (
+        output.status.code(),
+        text(output.stdout),
+        text(output.stderr),
+    )
+}
+
+#[test]
+fn a_call_made_while_the_host_changes_state_is_answered_in_one_of_the_two_states() {
+    // Every kind of flip the host reads the contents of: a rule that comes and goes, one
+    // whose reset the host works out itself, a file rewritten longer and shorter, and a
+    // phase that comes and goes as a directory.
+    type Flip = fn(&World);
+    let flips: [(&str, &str, Flip, Flip); 5] = [
+        (
+            "a rate limit until a stated moment",
+            "repos/acme-corp/hosted/actions/runs/1",
+            |world| world.host_does_not_answer("/actions/runs/1 ", "rate-limited:4102444800"),
+            World::host_answers_again,
+        ),
+        (
+            "a rate limit counted from its first refusal",
+            "repos/acme-corp/hosted/actions/runs/1",
+            |world| world.host_does_not_answer("/actions/runs/1 ", "rate-limited-for:3600"),
+            World::host_answers_again,
+        ),
+        (
+            "classic protection",
+            "repos/acme-corp/hosted/branches/main/protection/required_status_checks",
+            |world| world.host_classic_protection(&["build", "lint", "test"]),
+            |world| world.host_classic_protection(&["gate"]),
+        ),
+        (
+            "the checks",
+            "repos/acme-corp/hosted/rules/branches/main",
+            |world| {
+                world.host_checks(&[
+                    green(),
+                    Check {
+                        name: "lint",
+                        ..green()
+                    },
+                ])
+            },
+            |world| world.host_checks(&[green()]),
+        ),
+        (
+            "a phase",
+            "repos/acme-corp/hosted/commits/0a1b2c3d/check-runs?per_page=100",
+            |world| {
+                world.host_phase(
+                    0,
+                    &[Check {
+                        name: "phased",
+                        ..green()
+                    }],
+                    None,
+                    None,
+                )
+            },
+            World::host_forgets_phases,
+        ),
+    ];
+    for (what, path, there, back) in flips {
+        let world = World::new();
+        world.install_fake_host(&world.path("origin.git"));
+        world.host_checks(&[green()]);
+        there(&world);
+        let on = asked_of_the_host(&world, path);
+        back(&world);
+        let off = asked_of_the_host(&world, path);
+        assert_ne!(on, off, "{what}: the two states read differently");
+
+        let heard = Mutex::new(Vec::new());
+        let enough = || {
+            let heard = heard.lock().expect("the answers");
+            heard.len() >= 60 && heard.contains(&on) && heard.contains(&off)
+        };
+        let began = Instant::now();
+        let over = || enough() || began.elapsed() > Duration::from_secs(60);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while !over() {
+                        let said = asked_of_the_host(&world, path);
+                        heard.lock().expect("the answers").push(said);
+                    }
+                });
+            }
+            while !over() {
+                there(&world);
+                std::thread::sleep(Duration::from_millis(3));
+                back(&world);
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+
+        assert!(enough(), "{what}: too few answers, or one state never seen");
+        for said in heard.into_inner().expect("the answers") {
+            assert!(
+                said == on || said == off,
+                "{what}: {said:?} is neither {on:?} nor {off:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_host_that_fails_a_number_of_calls_fails_that_many_of_the_calls_made_at_once() {
+    let world = World::new();
+    world.install_fake_host(&world.path("origin.git"));
+    world.host_does_not_answer("/actions/runs/1 ", "server-error:7");
+
+    let failed = std::thread::scope(|scope| {
+        let askers: Vec<_> = (0..20)
+            .map(|_| {
+                scope.spawn(|| asked_of_the_host(&world, "repos/acme-corp/hosted/actions/runs/1"))
+            })
+            .collect();
+        let said = askers.into_iter().map(|asker| asker.join().expect("asked"));
+        said.filter(|(code, _, stderr)| {
+            assert_eq!(*code == Some(0), stderr.is_empty(), "{code:?}: {stderr}");
+            stderr.contains("HTTP 502")
+        })
+        .count()
+    });
+
+    assert_eq!(failed, 7);
 }
 
 #[test]
@@ -463,8 +606,9 @@ fn a_refusal_naming_when_to_ask_again_is_waited_on_until_then_and_one_naming_not
     for unreadable in [false, true] {
         let hosted = self::hosted();
         if unreadable {
-            std::fs::write(hosted.world.path("gh-state/rate-limit-unreadable"), "")
-                .expect("a host that will not report its allowance");
+            hosted
+                .world
+                .host_holds("gh-state/rate-limit-unreadable", "");
         }
         hosted
             .world

@@ -151,9 +151,7 @@ fn rows(jobs: &[Job]) -> String {
 }
 
 fn state(world: &World, relative: &str, text: &str) {
-    let path = world.path(format!("gh-state/{relative}"));
-    std::fs::create_dir_all(path.parent().expect("a parent")).expect("host state");
-    std::fs::write(path, text).expect("host state");
+    world.host_holds(format!("gh-state/{relative}"), text);
 }
 
 /// Every job of `RUNS` runs of `names` checks, the first run passed throughout and the

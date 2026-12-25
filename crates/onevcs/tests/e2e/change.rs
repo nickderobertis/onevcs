@@ -551,7 +551,9 @@ fn a_change_request_a_call_adopts_or_reads_is_read_once_and_its_visibility_probe
 fn changed_on_the_host(hosted: &Hosted, body: &str) {
     let state = hosted.world.path("gh-state");
     let _ = std::fs::remove_file(state.join("ready-1"));
-    std::fs::write(state.join("pr-1.body"), format!("{body}\n")).expect("the host's record");
+    hosted
+        .world
+        .host_holds("gh-state/pr-1.body", format!("{body}\n"));
 }
 
 #[test]

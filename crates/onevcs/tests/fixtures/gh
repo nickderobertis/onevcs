@@ -4,6 +4,33 @@ set -euo pipefail
 STATE="${ONEVCS_FAKE_GH_STATE:?the substituted host needs a state directory}"
 mkdir -p "$STATE"
 
+# A journey moves this host's state while calls are being answered, so what a file says
+# is read by opening it once: a call finds the file whole or finds none, and one that is
+# gone by the time it is opened was never there. `[ -f ]` followed by a read of the path
+# is two looks at two states, and fails when the file goes between them. The writers do
+# their half by moving a finished file into place (`put` here, `World::host_holds` in
+# `tests/e2e/world.rs`).
+#
+# `held_exactly <path>` leaves the text in `HELD`; `held <path>` does the same less its
+# trailing newlines, as `$(cat <path>)` would. Both fail, holding nothing, where there is
+# no such file.
+HELD=""
+held_exactly() {
+  HELD=""
+  [ -f "$1" ] || return 1
+  # `read` reports the end of the file as a failure, so only the open decides.
+  { IFS= read -r -d '' HELD || true; } 2>/dev/null <"$1"
+}
+held() {
+  held_exactly "$1" || return 1
+  while [ "${HELD%$'\n'}" != "$HELD" ]; do HELD="${HELD%$'\n'}"; done
+}
+# Write stdin to `$1` so that a reader finds the file it replaces or all of this one.
+put() {
+  cat >"$1.$$.staged"
+  mv -f "$1.$$.staged" "$1"
+}
+
 called_repo=""
 repo_given=0
 previous=""
@@ -106,8 +133,10 @@ if [ "${1:-}" = "api" ]; then
 fi
 
 # A request the host does not answer, as `unanswered` says, one rule a line:
-# `<text>|<how>`, where `<text>` is matched against the call's arguments as one line and
-# `<how>` is `rate-limited:<epoch>` — refused for the rate limit until that moment, as
+# `<id>|<text>|<how>`, where `<id>` names what this host keeps about the rule and is
+# never given to a second one, so a call still finishing under a rule the host has since
+# forgotten touches no later rule's count or reset; `<text>` is matched against the
+# call's arguments as one line and `<how>` is `rate-limited:<epoch>` — refused for the rate limit until that moment, as
 # GitHub refuses every request until its allowance resets — `rate-limited-for:<n>`, the
 # same with the reset `n` seconds after the first refusal, or `server-error:<n>` or
 # `unreachable:<n>`: a `502`, or no HTTP response at all, the next `<n>` times (`always`
@@ -118,30 +147,37 @@ fi
 # Each answers the way `gh` reports it: asked `--include`, with the
 # status line and GitHub's rate-limit headers ahead of the body; a `gh pr` call, the way
 # a GraphQL request fails.
-if [ -f "$STATE/unanswered" ] && [ "${2:-}" != "rate_limit" ] \
-  && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ]; then
+if [ "${2:-}" != "rate_limit" ] && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \
+  && held "$STATE/unanswered"; then
+  rules="$HELD"
   called="$(printf '%s ' "$@" | tr '\n' ' ')"
   include=false
   for argument in "$@"; do [ "$argument" = "--include" ] && include=true; done
-  line=0
-  while IFS='|' read -r text how; do
-    line=$((line + 1))
+  while IFS='|' read -r id text how; do
     [ -n "$text" ] || continue
     case "$called" in *"$text"*) ;; *) continue ;; esac
+    first=0
     # `rate-limited-for:<n>` is the same refusal with a reset `n` seconds after the
     # first call it refuses, which is how a journey states a reset a few seconds ahead
     # without racing the clock to the call it means.
     case "$how" in
       rate-limited-for:*)
-        if [ ! -f "$STATE/unanswered.$line.reset" ]; then
-          printf '%s\n' "$(( $(date +%s) + ${how#rate-limited-for:} ))" >"$STATE/unanswered.$line.reset"
+        named="$STATE/unanswered.$id.reset"
+        if ! held "$named"; then
+          first=1
+          # Of two calls refused first at once, the one whose link lands names the reset.
+          printf '%s\n' "$(( $(date +%s) + ${how#rate-limited-for:} ))" >"$named.$$.staged"
+          ln "$named.$$.staged" "$named" 2>/dev/null || true
+          rm -f "$named.$$.staged"
+          held "$named"
         fi
-        how="rate-limited:$(cat "$STATE/unanswered.$line.reset")" ;;
+        how="rate-limited:$HELD" ;;
     esac
     case "$how" in
       rate-limited:*)
         reset="${how#rate-limited:}"
-        [ "$(date +%s)" -lt "$reset" ] || continue
+        # A call that found no reset named is refused however long naming it took.
+        [ "$first" = 1 ] || [ "$(date +%s)" -lt "$reset" ] || continue
         if [ "${1:-}" = "api" ]; then
           message='API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID 0000:0000.'
           if [ "$include" = true ]; then
@@ -155,11 +191,14 @@ if [ -f "$STATE/unanswered" ] && [ "${2:-}" != "rate_limit" ] \
         exit 1 ;;
       retry-after:*|secondary-limited:*|unreported-limit:*|server-error:*|unreachable:*|lost:*)
         left="${how#*:}"
-        counter="$STATE/unanswered.$line.count"
         if [ "$left" != "always" ]; then
-          spent="$(cat "$counter" 2>/dev/null || printf 0)"
-          [ "$spent" -lt "$left" ] || continue
-          printf '%s\n' "$((spent + 1))" >"$counter"
+          # Each of the `n` times is a directory only one call can make, so calls asked
+          # at once are refused `n` times between them.
+          spent=1
+          until [ "$spent" -gt "$left" ] || mkdir "$STATE/unanswered.$id.spent.$spent" 2>/dev/null; do
+            spent=$((spent + 1))
+          done
+          [ "$spent" -le "$left" ] || continue
         fi
         case "$how" in
           retry-after:*)
@@ -204,7 +243,7 @@ if [ -f "$STATE/unanswered" ] && [ "${2:-}" != "rate_limit" ] \
         esac
         exit 1 ;;
     esac
-  done <"$STATE/unanswered"
+  done <<<"$rules"
 fi
 
 # The call ledger: every call this host answers, in order, with the change requests it
@@ -282,9 +321,9 @@ readings_so_far() {
 # n-th call asking for a rollup — this call counted — before that call answers.
 if [ -d "$STATE/on-reading" ] && printf '%s ' "$@" | grep -q '/check-runs?per_page'; then
   at="$STATE/on-reading/$(readings_so_far)"
-  if [ -f "$at" ]; then
-    ORIGIN="$ORIGIN" bash "$at" >/dev/null 2>&1
-    mv "$at" "$at.done"
+  if [ -f "$at" ] && mv "$at" "$at.running" 2>/dev/null; then
+    ORIGIN="$ORIGIN" bash "$at.running" >/dev/null 2>&1
+    mv "$at.running" "$at.done"
   fi
 fi
 # Whether a protection source requires a branch to be up to date with its base before
@@ -307,18 +346,26 @@ strict_in() {
     printf 'false'
   fi
 }
-CHECKS="$STATE/checks.rows"
+# Whether any change request here has been lifted out of its draft, asked once so that
+# everything a lift moves is answered from one side of it.
+lifted=0
+for mark in "$STATE"/ready-*; do
+  if [ -e "$mark" ]; then lifted=1; fi
+done
+# The rows of the checks, held whole, and which of the files below they came from.
+CHECKS=""
+CHECKS_FROM="checks.rows"
+if held "$STATE/checks.rows"; then CHECKS="$HELD"; fi
 # A repository's checks move while something is watching them, which is the whole
 # premise of watching. This world says so by writing a second rollup and the number
 # of *readings of the rollup* after which it takes over — counted off the call log
 # above, which already holds this call, so `1` means "from the second reading on".
 # Counted in readings rather than in wall-clock time so a journey states the moment
 # it means instead of racing for it.
-if [ -f "$STATE/checks-flip-after" ] && [ -f "$STATE/checks.rows.next" ]; then
-  if [ "$(readings_so_far)" \
-       -gt "$(cat "$STATE/checks-flip-after")" ]; then
-    CHECKS="$STATE/checks.rows.next"
-  fi
+if held "$STATE/checks-flip-after" && [ "$(readings_so_far)" -gt "$HELD" ] \
+  && held "$STATE/checks.rows.next"; then
+  CHECKS="$HELD"
+  CHECKS_FROM="checks.rows.next"
 fi
 # A watch reads a repository through phases — the jobs its aggregate needs running,
 # then the gap before the aggregate's own check run appears, then the aggregate — and
@@ -336,41 +383,48 @@ if [ -d "$STATE/timeline" ]; then
       if [ -z "$PHASE" ] || [ "$n" -gt "$(basename "$PHASE")" ]; then PHASE="${dir%/}"; fi
     fi
   done
-  if [ -n "$PHASE" ] && [ -f "$PHASE/checks.rows" ]; then CHECKS="$PHASE/checks.rows"; fi
+  if [ -n "$PHASE" ] && held "$PHASE/checks.rows"; then
+    CHECKS="$HELD"
+    CHECKS_FROM="checks.rows"
+  fi
 fi
 # The workflow runs and the check suites on a head, one row each — a run as
 # `name|status|conclusion`, a suite as `app|status|conclusion|latest_check_runs_count`.
 # A world with no `runs.rows` has the one completed run it always had on a head a
 # change request is at, and one with no `suites.rows` has no suite.
-RUNS="$STATE/runs.rows"
-SUITES="$STATE/suites.rows"
+RUNS="ci|completed|success"
+SUITES=""
+if held "$STATE/runs.rows"; then RUNS="$HELD"; fi
+if held "$STATE/suites.rows"; then SUITES="$HELD"; fi
 if [ -n "$PHASE" ]; then
-  if [ -f "$PHASE/runs.rows" ]; then RUNS="$PHASE/runs.rows"; fi
-  if [ -f "$PHASE/suites.rows" ]; then SUITES="$PHASE/suites.rows"; fi
+  if held "$PHASE/runs.rows"; then RUNS="$HELD"; fi
+  if held "$PHASE/suites.rows"; then SUITES="$HELD"; fi
 fi
 # A repository whose workflow skips drafts registers its real run only once the
 # change is lifted: `checks.rows.after-ready` takes over once any change request here
 # has been made ready for review, which is the moment GitHub fires the workflow.
-if [ -f "$STATE/checks.rows.after-ready" ] && ls "$STATE"/ready-* >/dev/null 2>&1; then
-  CHECKS="$STATE/checks.rows.after-ready"
+if [ "$lifted" = 1 ] && held "$STATE/checks.rows.after-ready"; then
+  CHECKS="$HELD"
+  CHECKS_FROM="checks.rows.after-ready"
 fi
 # …and the workflow runs it reports on the head once any change request here has been
 # lifted, which is a run still going, or one started again, on the same commit.
-if [ -f "$STATE/runs.rows.after-ready" ] && ls "$STATE"/ready-* >/dev/null 2>&1; then
-  RUNS="$STATE/runs.rows.after-ready"
-fi
+if [ "$lifted" = 1 ] && held "$STATE/runs.rows.after-ready"; then RUNS="$HELD"; fi
 # A phase may say what stands once a change is lifted too, so a run a lift started can
 # move on after it: the phase's own `*.after-ready` rows take over from the ones above.
-if [ -n "$PHASE" ] && ls "$STATE"/ready-* >/dev/null 2>&1; then
-  if [ -f "$PHASE/checks.rows.after-ready" ]; then CHECKS="$PHASE/checks.rows.after-ready"; fi
-  if [ -f "$PHASE/runs.rows.after-ready" ]; then RUNS="$PHASE/runs.rows.after-ready"; fi
+if [ -n "$PHASE" ] && [ "$lifted" = 1 ]; then
+  if held "$PHASE/checks.rows.after-ready"; then
+    CHECKS="$HELD"
+    CHECKS_FROM="checks.rows.after-ready"
+  fi
+  if held "$PHASE/runs.rows.after-ready"; then RUNS="$HELD"; fi
 fi
 # When each run started, which is a run's own identity: the rows a lift or a flip
 # brings in are runs of their own, so they report a start the rows before them did
 # not — which is how GitHub tells a re-run from the run it replaced.
-case "$CHECKS" in
-  */checks.rows.after-ready) STARTED="2026-09-30T12:02:00Z" ;;
-  */checks.rows.next) STARTED="2026-09-30T12:01:00Z" ;;
+case "$CHECKS_FROM" in
+  checks.rows.after-ready) STARTED="2026-09-30T12:02:00Z" ;;
+  checks.rows.next) STARTED="2026-09-30T12:01:00Z" ;;
   *) STARTED="2026-09-30T12:00:00Z" ;;
 esac
 malformed="$(cat "$STATE/malformed" 2>/dev/null || printf '')"
@@ -402,9 +456,8 @@ started_of() {
 # reading's own.
 head_seen() {
   local recorded="$1" branch="$2" ahead="${3:-0}"
-  if [ -f "$STATE/head-noticed-after" ] \
-    && [ "$(( $(readings_so_far) + ahead ))" \
-         -gt "$(cat "$STATE/head-noticed-after")" ]; then
+  if held "$STATE/head-noticed-after" \
+    && [ "$(( $(readings_so_far) + ahead ))" -gt "$HELD" ]; then
     git --git-dir "$ORIGIN" rev-parse "refs/heads/$branch" 2>/dev/null || printf '%s' "$recorded"
     return
   fi
@@ -419,17 +472,13 @@ head_seen() {
 # of *readings of the rollup* `mergeable-flip-after` names, so a journey can move the
 # checks and the mergeability at the same reading.
 mergeability_now() {
-  local source="$STATE/mergeable"
-  if [ -f "$STATE/mergeable-flip-after" ] && [ -f "$STATE/mergeable.next" ] \
-    && [ "$(readings_so_far)" \
-         -gt "$(cat "$STATE/mergeable-flip-after")" ]; then
-    source="$STATE/mergeable.next"
+  local stated="MERGEABLE CLEAN"
+  if held "$STATE/mergeable"; then stated="$HELD"; fi
+  if held "$STATE/mergeable-flip-after" && [ "$(readings_so_far)" -gt "$HELD" ] \
+    && held "$STATE/mergeable.next"; then
+    stated="$HELD"
   fi
-  if [ -f "$source" ]; then
-    tr -s '[:space:]' ' ' <"$source" | sed 's/ $//'
-  else
-    printf 'MERGEABLE CLEAN'
-  fi
+  printf '%s' "$stated" | tr -s '[:space:]' ' ' | sed 's/ $//'
 }
 
 # What a credential GitHub will not let read a change request's check runs is told,
@@ -456,8 +505,8 @@ readable_rollup() {
 # change requests whose heads stand differently, and a world that says nothing per head
 # is the one it always was.
 rows_for() {
-  if [ -n "${1:-}" ] && [ -f "$STATE/checks/$1.rows" ]; then
-    printf '%s' "$STATE/checks/$1.rows"
+  if [ -n "${1:-}" ] && held "$STATE/checks/$1.rows"; then
+    printf '%s' "$HELD"
   else
     printf '%s' "$CHECKS"
   fi
@@ -470,12 +519,12 @@ rows_for() {
 # only one the escape guard can fire on. It fires on what the content carries, the
 # way `gh` does, rather than on having been asked.
 job_log() {
-  local want="$1" name source
+  local want="$1" name text
   if [ -f "$STATE/no-logs" ]; then
     printf 'this repository keeps its check logs to itself\n' >&2
     exit 1
   fi
-  name="$(awk -F'|' -v want="$want" 'NF && ++row == want { print $1 }' "$CHECKS" 2>/dev/null || printf '')"
+  name="$(awk -F'|' -v want="$want" 'NF && ++row == want { print $1 }' <<<"$CHECKS")"
   if [ -z "$name" ]; then
     printf 'could not find any jobs with ID %s\n' "$want" >&2
     exit 1
@@ -488,18 +537,16 @@ job_log() {
   fi
   # Each job's own log, where a journey wrote one; otherwise the log of every job of
   # that name, and otherwise one this host renders naming the check.
-  source="$STATE/log-job-$want.txt"
-  [ -f "$source" ] || source="$STATE/log-$name.txt"
-  if [ ! -f "$source" ]; then
-    source="$STATE/rendered-log"
-    printf 'the host log for check %s\n' "$name" >"$source"
+  text="the host log for check $name"$'\n'
+  if held_exactly "$STATE/log-job-$want.txt" || held_exactly "$STATE/log-$name.txt"; then
+    text="$HELD"
   fi
   if [ -f "$STATE/guards-escapes" ] && [ "$allow_escapes" = "0" ] \
-    && LC_ALL=C grep -q "$(printf '\033')" "$source"; then
+    && [[ "$text" == *$'\033'* ]]; then
     printf 'the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway\n' >&2
     exit 1
   fi
-  cat "$source"
+  printf '%s' "$text"
 }
 
 # A change request's review feedback — its review threads, review summaries and
@@ -555,11 +602,11 @@ conditional_json() {
     fi
     previous="$argument"
   done
-  if [ -f "$STATE/etags" ]; then
+  if held "$STATE/etags"; then
     etag="$(printf '%s' "$body" | cksum | cut -d' ' -f1)"
     # A world whose `etags` reads `oversized` sends a tag far longer than any GitHub
     # sends, which a client must not echo back on its argument vector.
-    case "$(cat "$STATE/etags")" in
+    case "$HELD" in
       oversized) etag="$(printf '%0400d' "$etag")" ;;
       # One carrying a control character, which no `ETag` may.
       control) etag="$etag$(printf '\001')x" ;;
@@ -617,19 +664,18 @@ case "$command" in
       # charging it: every allowance a rule in `unanswered` holds spent is spent until
       # that rule's moment, and every other is whole.
       now="$(date +%s)"; spent=0
-      if [ -f "$STATE/unanswered" ]; then
-        line=0
-        while IFS='|' read -r text how; do
-          line=$((line + 1))
+      if held "$STATE/unanswered"; then
+        while IFS='|' read -r id text how; do
           case "$how" in
             rate-limited-for:*)
-              reset="$(cat "$STATE/unanswered.$line.reset" 2>/dev/null || printf 0)" ;;
+              reset=0
+              if held "$STATE/unanswered.$id.reset"; then reset="$HELD"; fi ;;
             rate-limited:*)
               reset="${how#rate-limited:}" ;;
             *) continue ;;
           esac
           if [ "$reset" -gt "$now" ] && [ "$reset" -gt "$spent" ]; then spent="$reset"; fi
-        done <"$STATE/unanswered"
+        done <<<"$HELD"
       fi
       if [ "$spent" -gt 0 ]; then remaining=0; reset="$spent"; else remaining=5000; reset=$((now + 3600)); fi
       printf '{"resources":{"core":{"limit":5000,"used":%s,"remaining":%s,"reset":%s},"graphql":{"limit":5000,"used":%s,"remaining":%s,"reset":%s}}}\n' \
@@ -648,9 +694,8 @@ case "$command" in
     # about it has spent that allowance as well, so a REST read it leaves unanswered is
     # unanswered whichever way it is asked.
     if [ "$visibility_read" = 1 ]; then
-      graphql_answer="$STATE/graphql-visibility/$called_repo"
       graphql_visibility=rate-limited
-      [ ! -f "$graphql_answer" ] || graphql_visibility="$(cat "$graphql_answer")"
+      if held "$STATE/graphql-visibility/$called_repo"; then graphql_visibility="$HELD"; fi
       case "$graphql_visibility" in
         PUBLIC|PRIVATE|INTERNAL)
           printf '{"data":{"repository":{"visibility":"%s"}}}\n' "$graphql_visibility" ;;
@@ -757,9 +802,8 @@ X-Ratelimit-Resource: core'
         not_found() {
           respond '404 Not Found' "$quota" '{"message":"Not Found","status":"404"}' 'Not Found (HTTP 404)'
         }
-        answer="$STATE/visibility/$slug"
-        [ -f "$answer" ] || not_found
-        visibility="$(cat "$answer")"
+        held "$STATE/visibility/$slug" || not_found
+        visibility="$HELD"
         case "$visibility" in
           refuse) not_found ;;
           forbidden)
@@ -843,18 +887,13 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         # `completed` and the rest — with a conclusion once it has one.
         slug="${path#repos/}"; slug="${slug%%/actions/*}"
         rows=""; separator=""; id=0
-        if [ -f "$RUNS" ]; then
-          while IFS='|' read -r name status conclusion; do
-            [ -n "$name" ] || continue
-            id=$((id + 1))
-            if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
-            rows="$rows$separator{\"id\":$id,\"name\":\"$name\",\"head_branch\":\"feature\",\"head_sha\":\"$head_sha\",\"event\":\"pull_request\",\"status\":\"$status\",\"conclusion\":$entry,\"html_url\":\"https://github.com/$slug/actions/runs/$id\"}"
-            separator=","
-          done <"$RUNS"
-        else
-          id=1
-          rows="{\"id\":1,\"name\":\"ci\",\"head_branch\":\"feature\",\"head_sha\":\"$head_sha\",\"event\":\"pull_request\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/$slug/actions/runs/1\"}"
-        fi
+        while IFS='|' read -r name status conclusion; do
+          [ -n "$name" ] || continue
+          id=$((id + 1))
+          if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
+          rows="$rows$separator{\"id\":$id,\"name\":\"$name\",\"head_branch\":\"feature\",\"head_sha\":\"$head_sha\",\"event\":\"pull_request\",\"status\":\"$status\",\"conclusion\":$entry,\"html_url\":\"https://github.com/$slug/actions/runs/$id\"}"
+          separator=","
+        done <<<"$RUNS"
         conditional_json "$(printf '{"total_count":%s,"workflow_runs":[%s]}' "$id" "$rows")" ;;
       */commits/*/check-suites)
         # GitHub's "List check suites for a Git reference": one suite per app that has
@@ -868,14 +907,14 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           if ( . "$record"; [ "$(head_seen "$PR_HEAD_SHA" "$PR_HEAD")" = "$head_sha" ] ); then on_a_head=1; fi
         done
         rows=""; separator=""; id=0
-        if [ "$on_a_head" = "1" ] && [ -f "$SUITES" ]; then
+        if [ "$on_a_head" = "1" ]; then
           while IFS='|' read -r app status conclusion count; do
             [ -n "$app" ] || continue
             id=$((id + 1))
             if [ -n "$conclusion" ]; then entry="\"$conclusion\""; else entry=null; fi
             rows="$rows$separator{\"id\":$id,\"head_branch\":\"feature\",\"head_sha\":\"$head_sha\",\"status\":\"$status\",\"conclusion\":$entry,\"app\":{\"id\":$id,\"slug\":\"$app\",\"name\":\"$app\"},\"pull_requests\":[],\"latest_check_runs_count\":${count:-0}}"
             separator=","
-          done <"$SUITES"
+          done <<<"$SUITES"
         fi
         printf '{"total_count":%s,"check_suites":[%s]}\n' "$id" "$rows"
         exit 0 ;;
@@ -904,7 +943,7 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           if [ "$status" = "completed" ]; then done_at="\"${STARTED%:00Z}:30Z\""; else done_at=null; fi
           rows="$rows$separator{\"id\":$row,\"name\":\"$name\",\"status\":\"$status\",\"conclusion\":$entry,\"html_url\":\"https://github.com/$slug/actions/runs/${run:-1}/job/$row\",\"started_at\":\"$(started_of "${run:-1}")\",\"completed_at\":$done_at}"
           separator=","
-        done <"$CHECKS" 2>/dev/null || true
+        done <<<"$CHECKS" || true
         total="$listed"
         # A page that held entries back. The listing says how many there are, and a
         # build that read the short list as the whole answer would wait for a check
@@ -923,15 +962,11 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           head_sha="$( . "$record"; head_seen "$PR_HEAD_SHA" "$PR_HEAD" )"
         done
         found=""; id=0
-        if [ -f "$RUNS" ]; then
-          while IFS='|' read -r name status conclusion; do
-            [ -n "$name" ] || continue
-            id=$((id + 1))
-            [ "$id" = "$asked_run" ] && found="$name|$status|$conclusion"
-          done <"$RUNS"
-        elif [ "$asked_run" = "1" ]; then
-          found="ci|completed|success"
-        fi
+        while IFS='|' read -r name status conclusion; do
+          [ -n "$name" ] || continue
+          id=$((id + 1))
+          if [ "$id" = "$asked_run" ]; then found="$name|$status|$conclusion"; fi
+        done <<<"$RUNS"
         if [ -z "$found" ]; then
           printf 'gh: Not Found (HTTP 404)\n' >&2
           exit 1
@@ -947,12 +982,11 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         # A workflow file as it stands at a commit, handed over raw: the one a journey
         # wrote as `workflows/<name>`, whatever the commit. A world that wrote none has
         # no such file, which GitHub says as a 404.
-        file="$STATE/workflows/${path##*/}"
-        if [ ! -f "$file" ]; then
+        if ! held_exactly "$STATE/workflows/${path##*/}"; then
           printf 'gh: Not Found (HTTP 404)\n' >&2
           exit 1
         fi
-        cat "$file"
+        printf '%s' "$HELD"
         exit 0 ;;
       */actions/jobs/*/logs)
         job="${path%/logs}"; job="${job##*/}"
@@ -966,7 +1000,7 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           printf 'gh: Resource not accessible by personal access token (HTTP 403)\n' >&2
           exit 1
         fi
-        if [ ! -f "$STATE/classic-protection" ]; then
+        if ! held "$STATE/classic-protection"; then
           printf 'gh: Branch not protected (HTTP 404)\n' >&2
           exit 1
         fi
@@ -975,20 +1009,20 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           [ -n "$context" ] || continue
           contexts="$contexts$separator\"$context\""
           separator=","
-        done <"$STATE/classic-protection"
+        done <<<"$HELD"
         printf '{"strict":%s,"contexts":[%s],"checks":[]}\n' "$(strict_in classic)" "$contexts"
         exit 0 ;;
       */rules/branches/*)
         # A base whose requirement a journey stated names exactly that, which may be
         # nothing at all; every other base requires what the repository's rows mark.
         ruled="${path##*/rules/branches/}"
-        if [ -f "$STATE/required/$ruled" ]; then
+        if held "$STATE/required/$ruled"; then
           contexts=""; separator=""
           while IFS= read -r context; do
             [ -n "$context" ] || continue
             contexts="$contexts$separator{\"context\":\"$context\",\"integration_id\":15368}"
             separator=","
-          done <"$STATE/required/$ruled"
+          done <<<"$HELD"
           if [ -z "$contexts" ]; then
             printf '[]\n'
             exit 0
@@ -1017,7 +1051,7 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
           [ "$required" = "true" ] || continue
           contexts="$contexts$separator{\"context\":\"$name\",\"integration_id\":15368}"
           separator=","
-        done <"$CHECKS" 2>/dev/null || true
+        done <<<"$CHECKS" || true
         if [ -z "$contexts" ] && [ "$(strict_in rulesets)" = "false" ]; then
           # A repository with no ruleset requiring anything, which is what the
           # scratch repository the real tier runs against answers.
@@ -1046,10 +1080,10 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
     # GitHub hands `run view --log` the whole run's log archive, which does not exist
     # while any job of the run is still going — so it refuses the log of a job that
     # has finished, for as long as a sibling of it in the same run has not.
-    run_of_job="$(awk -F'|' -v want="$job" 'NF && ++row == want { print ($6 == "" ? 1 : $6) }' "$CHECKS" 2>/dev/null || printf '')"
+    run_of_job="$(awk -F'|' -v want="$job" 'NF && ++row == want { print ($6 == "" ? 1 : $6) }' <<<"$CHECKS")"
     if [ -n "$run_of_job" ] && awk -F'|' -v run="$run_of_job" \
       'NF && $5 != "status" && ($6 == "" ? 1 : $6) == run && $2 != "completed" { going = 1 } END { exit !going }' \
-      "$CHECKS" 2>/dev/null; then
+      <<<"$CHECKS"; then
       printf 'run %s is still in progress; logs will be available when it is complete\n' "$run_of_job" >&2
       exit 1
     fi
@@ -1130,7 +1164,7 @@ done
 # `pr checks --required`, below.
 rollup() {
   printf '['
-  local separator="" name status conclusion required kind run entry completed state row=0 rows="${1:-$CHECKS}"
+  local separator="" name status conclusion required kind run entry completed state row=0 rows="${1-$CHECKS}"
   while IFS='|' read -r name status conclusion required kind run; do
     [ -n "$name" ] || continue
     row=$((row + 1))
@@ -1155,12 +1189,12 @@ rollup() {
     printf '%s{"__typename":"CheckRun","name":"%s","status":"%s","conclusion":%s,"detailsUrl":"https://github.com/%s/actions/runs/%s/job/%s","startedAt":"%s","completedAt":"%s"}' \
       "$separator" "$name" "$status" "$entry" "$repo" "${run:-1}" "$row" "$STARTED" "$completed"
     separator=","
-  done <"$rows" 2>/dev/null || true
+  done <<<"$rows" || true
   printf ']'
 }
 
 verdict() {
-  local name status conclusion required total settled red context rows="${1:-$CHECKS}"
+  local name status conclusion required total settled red context rows="${1-$CHECKS}"
   total=0; settled=0; red=0
   while IFS='|' read -r name status conclusion required kind run; do
     [ -n "$name" ] || continue
@@ -1172,17 +1206,17 @@ verdict() {
       success|skipped|neutral) ;;
       *) red=1 ;;
     esac
-  done <"$rows" 2>/dev/null || true
+  done <<<"$rows" || true
   if [ "$red" = "1" ]; then printf 'red'; return; fi
   # A context classic branch protection requires holds the merge until a run of it
   # has passed, whether or not anything has reported one — GitHub merges nothing past
   # a required check that never started.
-  if [ -f "$STATE/classic-protection" ]; then
+  if held "$STATE/classic-protection"; then
     while IFS= read -r context; do
       [ -n "$context" ] || continue
-      grep -q "^$context|completed|\(success\|skipped\|neutral\)|" "$rows" 2>/dev/null \
+      grep -q "^$context|completed|\(success\|skipped\|neutral\)|" <<<"$rows" \
         || { printf 'pending'; return; }
-    done <"$STATE/classic-protection"
+    done <<<"$HELD"
   fi
   if [ "$total" -gt 0 ] && [ "$total" = "$settled" ]; then printf 'green'
   else printf 'pending'; fi
@@ -1197,37 +1231,30 @@ json_string() {
   printf '"%s"' "$s"
 }
 
-# What one change request's record holds as its title or its body, as a JSON string,
-# with the one newline `printf '%s\n'` wrote after it taken back off — exactly one,
-# so a body that ends in a blank line still reads as one. Read and encoded in one
-# function, because a command substitution between the two would strip the trailing
-# newlines the body really carries.
-json_recorded() {
-  local text
-  text="$(cat "$1"; printf x)"
-  text="${text%x}"
-  json_string "${text%$'\n'}"
+# The title or the body `held_exactly` just read, as a JSON string, with the one newline
+# `printf '%s\n'` wrote after it taken back off — exactly one, so a body that ends in a
+# blank line still reads as one.
+json_held() {
+  json_string "${HELD%$'\n'}"
 }
 
-# The issues change request `$1` closes, as GitHub's `closingIssuesReferences` answers
-# them: one node per line of `closes-<n>`, each `owner/name#number`, in the order the
+# The issues `$1`, a change request's `closes-<n>`, says it closes, as GitHub's
+# `closingIssuesReferences` answers them: one node per line, each `owner/name#number`, in the order the
 # record lists them, and a line `?` a node naming no repository or number — an answer
 # no issue can be read out of. A change request with no such record closes none.
 closing_references() {
-  local record="$STATE/closes-$1" line owner name number separator=""
+  local line owner name number separator=""
   printf '['
-  if [ -f "$record" ]; then
-    while IFS= read -r line; do
-      [ -n "$line" ] || continue
-      if [ "$line" = "?" ]; then
-        printf '%s{"id":"I_unreadable"}' "$separator"; separator=","; continue
-      fi
-      owner="${line%%/*}"; name="${line#*/}"; name="${name%%#*}"; number="${line##*#}"
-      printf '%s{"id":"I_%s_%s_%s","number":%s,"repository":{"id":"R_%s_%s","name":"%s","owner":{"id":"U_%s","login":"%s"}},"url":"https://github.com/%s/%s/issues/%s"}' \
-        "$separator" "$owner" "$name" "$number" "$number" "$owner" "$name" "$name" "$owner" "$owner" "$owner" "$name" "$number"
-      separator=","
-    done <"$record"
-  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if [ "$line" = "?" ]; then
+      printf '%s{"id":"I_unreadable"}' "$separator"; separator=","; continue
+    fi
+    owner="${line%%/*}"; name="${line#*/}"; name="${name%%#*}"; number="${line##*#}"
+    printf '%s{"id":"I_%s_%s_%s","number":%s,"repository":{"id":"R_%s_%s","name":"%s","owner":{"id":"U_%s","login":"%s"}},"url":"https://github.com/%s/%s/issues/%s"}' \
+      "$separator" "$owner" "$name" "$number" "$number" "$owner" "$name" "$name" "$owner" "$owner" "$owner" "$name" "$number"
+    separator=","
+  done <<<"$1"
   printf ']'
 }
 
@@ -1257,12 +1284,12 @@ land_pr() {
     # or have the host record no time at all, which it then answers as null.
     if [ -f "$STATE/no-merge-time" ]; then
       :
-    elif [ -f "$STATE/merge-clock" ]; then
-      printf 'PR_MERGED_AT=%s\n' "$(cat "$STATE/merge-clock")"
+    elif held "$STATE/merge-clock"; then
+      printf 'PR_MERGED_AT=%s\n' "$HELD"
     else
       printf 'PR_MERGED_AT=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     fi
-  } >"$STATE/pr-$PR_NUMBER.env"
+  } | put "$STATE/pr-$PR_NUMBER.env"
   rm -rf "$work"
 }
 
@@ -1341,7 +1368,7 @@ case "$subcommand" in
           exit 0 ;;
         jobless-link)
           printf '[{"name":"%s","state":"COMPLETED","link":"https://github.com/%s/actions/runs/1"}]\n' \
-            "$(awk -F'|' 'NF { print $1; exit }' "$CHECKS")" "$repo"
+            "$(awk -F'|' 'NF { print $1; exit }' <<<"$CHECKS")" "$repo"
           exit 0 ;;
         non-list)
           # Well-formed JSON that is not a list of checks: an answer nothing can be
@@ -1370,7 +1397,7 @@ case "$subcommand" in
       [ "$kind" != "status" ] || link="https://ci.example.com/$repo/$row"
       rows="$rows$separator{\"name\":\"$name\",\"state\":\"$status\",\"link\":\"$link\"}"
       separator=","
-    done <"$CHECKS" 2>/dev/null || true
+    done <<<"$CHECKS" || true
     if [ "$only_required" = "1" ] && [ -z "$rows" ]; then
       printf "no required checks reported on the '%s' branch\n" "$PR_HEAD" >&2
       exit 1
@@ -1418,11 +1445,11 @@ case "$subcommand" in
         if [ "${PR_DRAFT:-0}" = "1" ] && [ ! -f "$STATE/ready-$PR_NUMBER" ]; then listed_draft=true; fi
         printf ',"isDraft":%s' "$listed_draft"
       fi
-      if listed title && [ -f "$STATE/pr-$PR_NUMBER.title" ]; then
-        printf ',"title":%s' "$(json_recorded "$STATE/pr-$PR_NUMBER.title")"
+      if listed title && held_exactly "$STATE/pr-$PR_NUMBER.title"; then
+        printf ',"title":%s' "$(json_held)"
       fi
-      if listed body && [ -f "$STATE/pr-$PR_NUMBER.body" ] && [ "$malformed" != "no-description" ]; then
-        printf ',"body":%s' "$(json_recorded "$STATE/pr-$PR_NUMBER.body")"
+      if listed body && held_exactly "$STATE/pr-$PR_NUMBER.body" && [ "$malformed" != "no-description" ]; then
+        printf ',"body":%s' "$(json_held)"
       fi
       printf '}'
       separator=","
@@ -1463,7 +1490,7 @@ case "$subcommand" in
     # the head this host has noticed — as the reading about to be made where `$2` says
     # so — and the malformed answers that leave a field out.
     pull_json() {
-      local record="$1" ahead="${2:-0}" head_sha state merged merged_at merge_commit draft mergeable merge_state
+      local record="$1" ahead="${2:-0}" head_sha state merged merged_at merge_commit draft mergeable merge_state standing
       (
         . "$record"
         head_sha="$(head_seen "$PR_HEAD_SHA" "$PR_HEAD" "$ahead")"
@@ -1480,13 +1507,14 @@ case "$subcommand" in
         # GitHub's REST API answers `true`, `false`, or `null` while it has not computed
         # it; a world that states some other word is a host answering in a shape it
         # never answers in, which is passed through as that word.
-        case "$(mergeability_now | cut -d' ' -f1)" in
+        standing="$(mergeability_now)"
+        case "${standing%% *}" in
           MERGEABLE) mergeable=true ;;
           CONFLICTING) mergeable=false ;;
           UNKNOWN) mergeable=null ;;
-          *) mergeable="\"$(mergeability_now | cut -d' ' -f1)\"" ;;
+          *) mergeable="\"${standing%% *}\"" ;;
         esac
-        merge_state="$(mergeability_now | cut -d' ' -f2 | tr '[:upper:]' '[:lower:]')"
+        merge_state="$(printf '%s' "$standing" | cut -d' ' -f2 | tr '[:upper:]' '[:lower:]')"
         printf '{'
         [ "$malformed" = "no-number" ] || printf '"number":%s,' "$PR_NUMBER"
         printf '"html_url":"%s","url":"https://api.github.com/repos/%s/pulls/%s","state":"%s","merged":%s,"merged_at":%s,"merge_commit_sha":%s' \
@@ -1500,12 +1528,12 @@ case "$subcommand" in
           *) printf ',"base":{"ref":%s}' "$(json_string "$PR_BASE")" ;;
         esac
         [ "$malformed" = "no-draft-state" ] || printf ',"draft":%s' "$draft"
-        if [ -f "$STATE/pr-$PR_NUMBER.title" ]; then
-          printf ',"title":%s' "$(json_recorded "$STATE/pr-$PR_NUMBER.title")"
+        if held_exactly "$STATE/pr-$PR_NUMBER.title"; then
+          printf ',"title":%s' "$(json_held)"
         fi
         # GitHub answers a pull request with no body as `null`, never as an empty string.
-        if [ "$malformed" != "no-description" ] && [ -f "$STATE/pr-$PR_NUMBER.body" ]; then
-          recorded_body="$(json_recorded "$STATE/pr-$PR_NUMBER.body")"
+        if [ "$malformed" != "no-description" ] && held_exactly "$STATE/pr-$PR_NUMBER.body"; then
+          recorded_body="$(json_held)"
           [ "$recorded_body" != '""' ] || recorded_body=null
           printf ',"body":%s' "$recorded_body"
         fi
@@ -1616,7 +1644,7 @@ case "$subcommand" in
           runs="$runs$separator{\"id\":$row,\"name\":\"$name\",\"head_sha\":$run_head,\"status\":\"$status\",\"conclusion\":$entry$details$html,\"started_at\":\"$started\",\"completed_at\":$completed}"
           separator=","
           total=$((total + 1))
-        done <"$rows" 2>/dev/null || true
+        done <<<"$rows" || true
         answered "{\"total_count\":$total,\"check_runs\":[$runs]}" ;;
       */status)
         # GitHub's combined status of a commit: one entry per context an integration
@@ -1627,19 +1655,20 @@ case "$subcommand" in
           answered "{\"state\":\"pending\",\"sha\":\"$sha\",\"total_count\":101,\"statuses\":[]}"
         fi
         rows="$(rows_for "$sha")"
+        # An integration that links every context it posts to one dashboard.
+        dashboard=""
+        if [ -f "$STATE/statuses-share-url" ]; then dashboard="https://ci.example.com/$slug/dashboard"; fi
         statuses=""; separator=""; row=0; total=0
         while IFS='|' read -r name status conclusion required kind run; do
           [ -n "$name" ] || continue
           row=$((row + 1))
           [ "$kind" = "status" ] || continue
           if [ "$status" = "completed" ]; then state="$conclusion"; else state=pending; fi
-          target="https://ci.example.com/$slug/$row"
-          # An integration that links every context it posts to one dashboard.
-          [ ! -f "$STATE/statuses-share-url" ] || target="https://ci.example.com/$slug/dashboard"
+          target="${dashboard:-https://ci.example.com/$slug/$row}"
           statuses="$statuses$separator{\"context\":\"$name\",\"state\":\"$state\",\"target_url\":\"$target\",\"created_at\":\"$STARTED\",\"updated_at\":\"$STARTED\"}"
           separator=","
           total=$((total + 1))
-        done <"$rows" 2>/dev/null || true
+        done <<<"$rows" || true
         answered "{\"state\":\"pending\",\"sha\":\"$sha\",\"total_count\":$total,\"statuses\":[$statuses]}" ;;
     esac
     printf 'fake gh: unsupported REST read %s\n' "$rest_call" >&2
@@ -1657,6 +1686,9 @@ case "$subcommand" in
     next=1
     while [ -f "$STATE/pr-$next.env" ]; do next=$((next + 1)); done
     head_sha="$(git --git-dir "$ORIGIN" rev-parse "refs/heads/$head" 2>/dev/null || printf 'unknown')"
+    # The record last: a change request is listed once it has one, its description with it.
+    printf '%s\n' "$title" | put "$STATE/pr-$next.title"
+    printf '%s\n' "$body" | put "$STATE/pr-$next.body"
     {
       printf 'PR_NUMBER=%s\n' "$next"
       printf 'PR_URL=https://github.com/%s/pull/%s\n' "$repo" "$next"
@@ -1667,9 +1699,7 @@ case "$subcommand" in
       printf 'PR_HEAD_SHA=%s\n' "$head_sha"
       printf 'PR_MERGE_COMMIT=\n'
       printf 'PR_DRAFT=%s\n' "$draft"
-    } >"$STATE/pr-$next.env"
-    printf '%s\n' "$title" >"$STATE/pr-$next.title"
-    printf '%s\n' "$body" >"$STATE/pr-$next.body"
+    } | put "$STATE/pr-$next.env"
     printf 'https://github.com/%s/pull/%s\n' "$repo" "$next"
     ;;
   view)
@@ -1729,8 +1759,8 @@ case "$subcommand" in
     # — a `gh` that predates the field rejects it while parsing its arguments;
     # `unrelated` — the call fails for a reason naming nothing of the field; and
     # `fallback-too` — refused naming the field, and the same read without it fails too.
-    if [ -f "$STATE/refuse-closing-references" ]; then
-      refusal="$(cat "$STATE/refuse-closing-references")"
+    if held "$STATE/refuse-closing-references"; then
+      refusal="$HELD"
       if wanted closingIssuesReferences; then
         case "$refusal" in
           unknown-field)
@@ -1748,15 +1778,16 @@ case "$subcommand" in
       fi
     fi
     separator=""
+    standing="$(mergeability_now)"
     printf '{'
     if wanted number; then printf '%s"number":%s' "$separator" "$PR_NUMBER"; separator=","; fi
     if wanted state; then printf '%s"state":"%s"' "$separator" "$PR_STATE"; separator=","; fi
     # A host that will not say whether the change can merge, which is neither answer.
     if wanted mergeable && [ "$malformed" != "no-mergeable" ]; then
-      printf '%s"mergeable":"%s"' "$separator" "$(mergeability_now | cut -d' ' -f1)"; separator=","
+      printf '%s"mergeable":"%s"' "$separator" "${standing%% *}"; separator=","
     fi
     if wanted mergeStateStatus; then
-      printf '%s"mergeStateStatus":"%s"' "$separator" "$(mergeability_now | cut -d' ' -f2)"; separator=","
+      printf '%s"mergeStateStatus":"%s"' "$separator" "$(printf '%s' "$standing" | cut -d' ' -f2)"; separator=","
     fi
     if wanted headRefOid; then printf '%s"headRefOid":"%s"' "$separator" "$PR_HEAD_SHA"; separator=","; fi
     # A host that answers the call and says nothing about the draft state, which is
@@ -1781,16 +1812,23 @@ case "$subcommand" in
       separator=","
     fi
     # The description, as `gh pr edit` last left it or `gh pr create` opened it.
-    if wanted title; then printf '%s"title":%s' "$separator" "$(json_recorded "$STATE/pr-$number.title")"; separator=","; fi
-    if wanted body && [ "$malformed" != "no-description" ]; then printf '%s"body":%s' "$separator" "$(json_recorded "$STATE/pr-$number.body")"; separator=","; fi
+    if wanted title; then
+      held_exactly "$STATE/pr-$number.title" || true
+      printf '%s"title":%s' "$separator" "$(json_held)"; separator=","
+    fi
+    if wanted body && [ "$malformed" != "no-description" ]; then
+      held_exactly "$STATE/pr-$number.body" || true
+      printf '%s"body":%s' "$separator" "$(json_held)"; separator=","
+    fi
     # The record's first line may instead say how the answer is malformed: `!missing`
     # leaves the field out though it was asked for, and `!not-a-list` answers it as a
     # string.
     if wanted closingIssuesReferences; then
-      case "$(head -n 1 "$STATE/closes-$number" 2>/dev/null || true)" in
+      held "$STATE/closes-$number" || true
+      case "${HELD%%$'\n'*}" in
         '!missing') ;;
         '!not-a-list') printf '%s"closingIssuesReferences":"soon"' "$separator"; separator="," ;;
-        *) printf '%s"closingIssuesReferences":%s' "$separator" "$(closing_references "$number")"; separator="," ;;
+        *) printf '%s"closingIssuesReferences":%s' "$separator" "$(closing_references "$HELD")"; separator="," ;;
       esac
     fi
     if wanted statusCheckRollup; then printf '%s"statusCheckRollup":%s' "$separator" "$(rollup)"; fi
@@ -1811,9 +1849,9 @@ case "$subcommand" in
         printf 'could not read body file %s\n' "$body_file" >&2
         exit 1
       fi
-      { cat "$body_file"; printf '\n'; } >"$STATE/pr-$number.body"
+      { cat "$body_file"; printf '\n'; } | put "$STATE/pr-$number.body"
     fi
-    if [ "$titled" = "1" ]; then printf '%s\n' "$title" >"$STATE/pr-$number.title"; fi
+    if [ "$titled" = "1" ]; then printf '%s\n' "$title" | put "$STATE/pr-$number.title"; fi
     # `--base` retargets the change request, as `gh pr edit --base` does: the record
     # is rewritten whole with the new base, and everything else it held kept.
     if [ -n "$base" ]; then
@@ -1822,9 +1860,8 @@ case "$subcommand" in
         printf 'could not change the base of %s: %s is not a branch of this repository\n' "$PR_URL" "$base" >&2
         exit 1
       fi
-      grep -v '^PR_BASE=' "$STATE/pr-$number.env" >"$STATE/pr-$number.env.next"
-      printf 'PR_BASE=%q\n' "$base" >>"$STATE/pr-$number.env.next"
-      mv "$STATE/pr-$number.env.next" "$STATE/pr-$number.env"
+      { grep -v '^PR_BASE=' "$STATE/pr-$number.env"; printf 'PR_BASE=%q\n' "$base"; } \
+        | put "$STATE/pr-$number.env"
     fi
     printf '%s\n' "$PR_URL"
     ;;
@@ -1844,18 +1881,19 @@ case "$subcommand" in
     # Somebody pushes to the change request's branch between the publication's last
     # read of it and its merge: `race-before-merge` names a file whose contents are
     # committed onto the branch on the origin, once, before anything below decides.
-    if [ -f "$STATE/race-before-merge" ]; then
+    raced="$STATE/race-$PR_NUMBER.contents"
+    if [ -f "$STATE/race-before-merge" ] && mv "$STATE/race-before-merge" "$raced" 2>/dev/null; then
       race="$STATE/race-$PR_NUMBER"
       rm -rf "$race"
       git clone -q "$ORIGIN" "$race"
       git -C "$race" checkout -q "$PR_HEAD"
-      cp "$STATE/race-before-merge" "$race/raced.txt"
+      mv "$raced" "$race/raced.txt"
       git -C "$race" add raced.txt
       git -C "$race" -c user.name=racer -c user.email=racer@example.com \
         commit -q -m "docs: pushed while the merge was being asked for"
       git -C "$race" push -q origin "$PR_HEAD"
       git -C "$race" rev-parse HEAD >"$STATE/raced-head"
-      rm -rf "$race" "$STATE/race-before-merge"
+      rm -rf "$race"
     fi
     # GitHub's `--match-head-commit`: the merge is of that head or of nothing, and a
     # branch that moved since is refused in GitHub's own words.

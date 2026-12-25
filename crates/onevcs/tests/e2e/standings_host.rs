@@ -27,6 +27,8 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::world::replace_whole;
+
 use super::{connection, refused, thread_comment, window, Call, Comment, Model};
 
 /// What GitHub charges a query, by its published rule over the query's own text.
@@ -144,9 +146,11 @@ struct Row {
 }
 
 fn rows_in(path: &Path) -> Vec<Row> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
+    rows_of(&std::fs::read_to_string(path).unwrap_or_default())
+}
+
+fn rows_of(text: &str) -> Vec<Row> {
+    text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let mut fields = line.split('|');
@@ -189,8 +193,7 @@ impl Model {
             .map(str::to_owned)
             .collect();
         lines.push(format!("{key}={}", quoted(value)));
-        std::fs::write(&path, format!("{}\n", lines.join("\n")))
-            .expect("a change request's record");
+        replace_whole(&path, format!("{}\n", lines.join("\n")));
     }
 
     fn flag(&self, name: &str) -> bool {
@@ -224,8 +227,8 @@ impl Model {
     /// `fixtures/gh`'s `rows_for` makes.
     fn rows_for(&self, head: &str) -> Vec<Row> {
         let own = self.state.join(format!("checks/{head}.rows"));
-        if own.is_file() {
-            return rows_in(&own);
+        if let Ok(rows) = std::fs::read_to_string(own) {
+            return rows_of(&rows);
         }
         rows_in(&self.state.join("checks.rows"))
     }
@@ -235,9 +238,8 @@ impl Model {
     /// `fixtures/gh`'s rulesets route answers.
     fn required_on(&self, base: &str) -> Vec<String> {
         let stated = self.state.join(format!("required/{base}"));
-        if stated.is_file() {
-            return std::fs::read_to_string(stated)
-                .unwrap_or_default()
+        if let Ok(names) = std::fs::read_to_string(stated) {
+            return names
                 .lines()
                 .map(str::trim)
                 .filter(|line| !line.is_empty())
@@ -531,12 +533,11 @@ impl Model {
                     })
                 })
                 .collect()
-        } else if classic.is_file() {
+        } else if let Ok(contexts) = std::fs::read_to_string(classic) {
             vec![json!({
                 "databaseId": 1000,
                 "pattern": "**",
-                "requiredStatusCheckContexts": std::fs::read_to_string(classic)
-                    .unwrap_or_default()
+                "requiredStatusCheckContexts": contexts
                     .lines()
                     .map(str::trim)
                     .filter(|line| !line.is_empty())
@@ -791,8 +792,7 @@ impl Model {
             // A host that accepts a close and leaves the change request open, answering
             // that it did (`close-ignored`) or that it closed it (`close-misreported`).
             if !self.flag("close-ignored") && !self.flag("close-misreported") {
-                std::fs::write(self.state.join(format!("closed-{number}")), "")
-                    .expect("a change request closed without merging");
+                replace_whole(&self.state.join(format!("closed-{number}")), "");
             }
         }
         if let Some(base) = call.fields.get("base") {
@@ -824,16 +824,14 @@ impl Model {
             self.set(number, "PR_BASE", base);
         }
         if let Some(body) = call.fields.get("body") {
-            std::fs::write(
-                self.state.join(format!("pr-{number}.body")),
+            replace_whole(
+                &self.state.join(format!("pr-{number}.body")),
                 format!("{body}\n"),
-            )
-            .expect("a change request's body");
+            );
         }
         // A host that marks what it moves or reopens ready for review.
         if self.flag("patch-readies") {
-            std::fs::write(self.state.join(format!("ready-{number}")), "")
-                .expect("a change request's ready mark");
+            replace_whole(&self.state.join(format!("ready-{number}")), "");
         }
         let record = self.record(number).expect("a change request's record");
         let field = |key: &str| record.get(key).cloned().unwrap_or_default();

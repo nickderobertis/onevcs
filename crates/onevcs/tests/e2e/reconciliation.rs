@@ -334,11 +334,7 @@ fn a_head_moved_on_the_host_after_its_last_read_is_never_merged() {
     world.host_checks(&[green()]);
     let token = hosted.change("feature/moved-before-merge", "feat: the screened work");
     let base_before = hosted.branch_on_origin("main");
-    std::fs::write(
-        world.path("gh-state/race-before-merge"),
-        "pushed by somebody else\n",
-    )
-    .expect("the race is armed");
+    world.host_holds("gh-state/race-before-merge", "pushed by somebody else\n");
 
     let output = world
         .onevcs()
@@ -382,7 +378,7 @@ fn a_continued_session_reuses_the_change_request_its_branch_already_has_open() {
     let first_head = hosted.branch_on_origin(branch).expect("pushed");
     // The host reports the change request's head as wherever its branch now stands, so
     // the second push's checks are read on the commit it pushed.
-    std::fs::write(world.path("gh-state/head-noticed-after"), "0").expect("a host setting");
+    world.host_notices_the_push_after(0);
 
     let assert = world
         .onevcs()
@@ -454,7 +450,7 @@ fn delivered_unheard(hosted: &Hosted, branch: &str) -> (String, std::path::PathB
         "the merge's answer was lost: {stderr}"
     );
     assert_eq!(recorded(world, 1, "PR_STATE"), "MERGED", "{stderr}");
-    std::fs::remove_file(world.path("gh-state/unanswered")).expect("the host answers again");
+    world.host_answers_again();
     world.git(
         &hosted.origin,
         &["update-ref", "-d", &format!("refs/heads/{branch}")],
@@ -646,7 +642,7 @@ fn a_stacked_merge_into_the_branch_below_is_not_a_delivery_onto_the_root() {
     );
     assert_eq!(recorded(world, 1, "PR_BASE"), "feature/engine", "{stderr}");
     assert_eq!(recorded(world, 1, "PR_STATE"), "MERGED", "{stderr}");
-    std::fs::remove_file(world.path("gh-state/unanswered")).expect("the host answers again");
+    world.host_answers_again();
     crate::host::squash_the_change_below(&hosted, true);
     world.commit_file(
         &worktree,
@@ -1179,7 +1175,7 @@ fn seed(world: &World, number: u32, head: &str, state: &str) {
     } else {
         record.push_str("PR_MERGE_COMMIT=\n");
     }
-    std::fs::write(world.path(format!("gh-state/pr-{number}.env")), record).expect("a record");
+    world.host_holds(format!("gh-state/pr-{number}.env"), record);
 }
 
 #[test]
@@ -1244,9 +1240,9 @@ fn the_merged_lookup_answers_every_page_and_the_open_lookup_stays_open_only() {
     let record = |number: u32| world.path(format!("gh-state/pr-{number}.env"));
     let amended = |number: u32, line: &str, check: &dyn Fn()| {
         let kept = std::fs::read_to_string(record(number)).expect("a record");
-        std::fs::write(record(number), format!("{kept}{line}\n")).expect("amended");
+        world.host_holds(record(number), format!("{kept}{line}\n"));
         check();
-        std::fs::write(record(number), kept).expect("restored");
+        world.host_holds(record(number), kept);
     };
     let refused = |what: &str| {
         let answer = host.find_merged_changes("feature/landed", "main");
@@ -1272,9 +1268,9 @@ fn the_merged_lookup_answers_every_page_and_the_open_lookup_stays_open_only() {
     amended(8, "PR_MERGED_AT_RAW='\"not-a-time\"'", &|| {
         refused("a merged_at string that is no RFC 3339 time")
     });
-    std::fs::write(world.path("gh-state/malformed"), "no-number").expect("malformed");
+    world.answer_malformed("no-number");
     refused("an entry with no number");
-    std::fs::write(world.path("gh-state/malformed"), "listing-not-a-list").expect("malformed");
+    world.answer_malformed("listing-not-a-list");
     refused("a listing that is not a list");
     std::fs::remove_file(world.path("gh-state/malformed")).expect("well-formed again");
     assert_eq!(
