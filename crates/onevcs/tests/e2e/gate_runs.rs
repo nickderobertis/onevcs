@@ -564,10 +564,15 @@ fn publish(host: &FileHost, session: &Session) -> Publication {
     .expect("the publication runs")
 }
 
-/// Hold the checks on the change request at `path` pending until the publication of
-/// `session` has opened or adopted it for the `nth` time — the moment its watch
-/// begins — and for `held` after that, then report `then`: what a host does while
-/// its CI runs. Answers when it last reported `then`, in epoch milliseconds.
+/// Hold the checks on the change request at `path` pending until the `nth` watch of
+/// `session` has read them from the host, and for `held` after that, then report
+/// `then`: what a host does while its CI runs. Answers when it last reported `then`,
+/// in epoch milliseconds. Called before that watch's publication starts.
+///
+/// The read is what is waited for, because only a watch makes one: `change-opened` is
+/// recorded before the watch begins, so a hold counted from it can run out first on a
+/// loaded host. Counted from the read, the watch began before the settlement however
+/// slowly either thread runs.
 ///
 /// The state is replaced whole and atomically, by a rename, because the publication
 /// is reading the same document the whole time: a file-backed host writes in place,
@@ -588,6 +593,15 @@ fn settle_after(
         .home()
         .join("streams")
         .join(format!("{}.ndjson", session.token.0));
+    let host = FileHost::create(&path).expect("the seeded host");
+    let readings = |host: &FileHost| {
+        host.ledger()
+            .expect("the host's ledger is readable")
+            .iter()
+            .filter(|call| call.method == "change_checks")
+            .count()
+    };
+    let earlier = readings(&host);
     std::thread::spawn(move || {
         let recorded = |kind: &str| {
             let kind = format!(r#""kind":"{kind}""#);
@@ -598,16 +612,14 @@ fn settle_after(
                 .count()
         };
         let waiting = std::time::Instant::now();
-        while recorded("change-opened") < nth {
+        while readings(&host) == earlier {
             assert!(
                 waiting.elapsed() < Duration::from_secs(60),
-                "the publication opened its change request"
+                "the publication's watch read its checks"
             );
             std::thread::sleep(Duration::from_millis(10));
         }
         std::thread::sleep(held);
-        let host =
-            FileHost::create(&path).expect("the host is readable while its checks are pending");
         let mut at = None;
         // Bounded, so a watch that never ends answers through the journey's own
         // assertions rather than a flipper that never returns.
@@ -699,7 +711,7 @@ fn a_watched_change_records_its_required_checks_as_one_gate_run_timed_to_the_wat
         "the run is inside the publication"
     );
     assert!(
-        started <= settled_at - 1000,
+        started < settled_at,
         "the watch began on the head while the host still held the checks pending"
     );
     assert!(
@@ -933,7 +945,10 @@ fn a_session_that_publishes_twice_numbers_each_watch_as_its_own_attempt() {
         first_ended <= second_started,
         "{first_run} then {second_run}"
     );
-    assert!(second_started <= settled_at - 1000 && second_ended >= settled_at);
+    assert!(
+        second_started < settled_at && settled_at <= second_ended,
+        "the second watch spans the settlement at {settled_at}: {second_run}"
+    );
 }
 
 /// What the host answers when asked when a change request merged.
