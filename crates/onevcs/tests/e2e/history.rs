@@ -656,11 +656,37 @@ fn a_patch_is_the_same_bytes_whatever_git_configuration_attributes_or_environmen
         "the person's configuration"
     );
 
+    // Git reads this one whatever its configuration is, as it does the system's, whose
+    // path is compiled into git and so out of a test's reach.
+    std::env::set_var("GIT_CONFIG_GLOBAL", &plain);
+    let person = scratch.path("xdg");
+    write(&person, "git/attributes", "* -diff\n");
+    std::env::set_var("XDG_CONFIG_HOME", &person);
+    let raw = scratch.git(&repo, &["diff-tree", "-p", &base.0, &tip.0]);
+    assert!(raw.contains("Binary files"), "git obeys it: {raw}");
+    assert_eq!(
+        history::patch(&repo, Some(&base), &tip).unwrap(),
+        expected,
+        "the person's attributes"
+    );
+
+    std::env::remove_var("GIT_CONFIG_NOSYSTEM");
+    std::env::set_var("GIT_CONFIG_SYSTEM", &hostile);
+    let refused = scratch.git_output(&repo, &["diff", &base.0, &tip.0]);
+    assert!(!refused.status.success(), "git obeys the system's");
+    assert_eq!(
+        history::patch(&repo, Some(&base), &tip).unwrap(),
+        expected,
+        "the system's configuration"
+    );
+    std::env::set_var("GIT_CONFIG_SYSTEM", &plain);
+
+    write(&repo, ".gitattributes", "*.txt -diff\n");
+    let attributed = scratch.commit(&repo, "attributes, committed");
     let config = repo.join(".git/config");
     let own = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, format!("{own}{HOSTILE_DIFF}")).unwrap();
     write(&repo, ".git/info/attributes", "*.txt diff=hostile\n");
-    write(&repo, ".gitattributes", "*.txt -diff\n");
     assert_eq!(
         history::patch(&repo, Some(&base), &tip).unwrap(),
         expected,
@@ -669,16 +695,19 @@ fn a_patch_is_the_same_bytes_whatever_git_configuration_attributes_or_environmen
 
     std::env::set_var("GIT_EXTERNAL_DIFF", "no-such-external-diff");
     std::env::set_var("GIT_DIFF_OPTS", "--unified=0");
-    std::env::set_var("GIT_ATTR_SOURCE", "HEAD");
     std::env::set_var("GIT_CONFIG_COUNT", "1");
     std::env::set_var("GIT_CONFIG_KEY_0", "diff.suppressBlankEmpty");
     std::env::set_var("GIT_CONFIG_VALUE_0", "true");
-    std::env::set_var("GIT_CONFIG_PARAMETERS", "'core.attributesfile'='missing'");
-    assert_eq!(
-        history::patch(&repo, Some(&base), &tip).unwrap(),
-        expected,
-        "the environment"
-    );
+    std::env::set_var("GIT_CONFIG_PARAMETERS", "'diff.suppressblankempty'='true'");
+    // The commit holds hostile attributes; the borrowing repository has no `HEAD` commit.
+    for source in [attributed.0.as_str(), "HEAD"] {
+        std::env::set_var("GIT_ATTR_SOURCE", source);
+        assert_eq!(
+            history::patch(&repo, Some(&base), &tip).unwrap(),
+            expected,
+            "the environment, reading attributes from {source}"
+        );
+    }
     scratch.assert_home_untouched();
 }
 

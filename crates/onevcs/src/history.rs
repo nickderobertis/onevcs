@@ -536,16 +536,17 @@ impl BorrowedObjects<'_> {
             .tempdir()
             .map_err(|error| invalid(format!("cannot create a patch directory: {error}")))?;
         let at = dir.path();
-        let refs = at.join("refs");
-        std::fs::create_dir(&refs).map_err(crate::error::at("create", &refs))?;
+        for name in ["refs", "info"] {
+            let made = at.join(name);
+            std::fs::create_dir(&made).map_err(crate::error::at("create", &made))?;
+        }
         borrow_objects(&objects, &at.join("objects"))?;
         for (name, content) in [
             ("HEAD", "ref: refs/heads/none\n".to_owned()),
-            // The path is one that does not exist: unset, git reads the person's own.
-            (
-                "config",
-                format!("[core]\n\tbare = true\n\tattributesFile = no-attributes\n{format}"),
-            ),
+            ("config", format!("[core]\n\tbare = true\n{format}")),
+            // This file outranks every other git reads attributes from, the person's and
+            // the system's included, and `diff` is the one attribute a patch answers to.
+            ("info/attributes", "* !diff\n".to_owned()),
             ("no-config", String::new()),
         ] {
             let file = at.join(name);
@@ -561,15 +562,14 @@ impl BorrowedObjects<'_> {
             ("GIT_CONFIG_NOSYSTEM", "1"),
             ("GIT_CONFIG_COUNT", "0"),
             ("GIT_CONFIG_PARAMETERS", ""),
-            ("GIT_ATTR_NOSYSTEM", "1"),
             ("GIT_DIFF_OPTS", ""),
         ] {
             env.push((name.to_owned(), value.to_owned()));
         }
         let args = ["--git-dir=.", "hash-object", "-t", "tree", "--stdin"];
         let empty = trimmed(&self.git(&args, &env, Some(b""))?);
-        // An inherited value would name a tree to read attributes from, and an empty one
-        // is refused.
+        // Git refuses an inherited value naming a tree this repository lacks, and an empty
+        // one.
         env.push(("GIT_ATTR_SOURCE".to_owned(), empty.clone()));
         let args = [
             "--git-dir=.",
