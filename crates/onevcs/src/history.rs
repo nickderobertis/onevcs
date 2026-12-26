@@ -463,6 +463,10 @@ const RENAME_LIMIT: &str = "-l1000";
 ///
 /// Paths are repository-relative, with `/` separators on every platform. Renames are
 /// found under git's default limit, whatever `diff.renameLimit` is configured.
+///
+/// It names the paths [`patch`] does, with one exception: a file renamed, converted
+/// between CRLF and LF, and marked `-diff` by an attribute git reads in `repo` can be a
+/// delete and an add here and a rename there, because only this read applies attributes.
 pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>> {
     require_repository(repo)?;
     let from = match from {
@@ -489,7 +493,8 @@ pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>
 /// The unified diff from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
 ///
 /// It compares the trees [`changes`] does, with the same rename detection, and refuses a
-/// missing revision as it does. The bytes are git's own, with `a/` and `b/` prefixes, no
+/// missing revision as it does; the one case where the two name different paths is stated
+/// there. The bytes are git's own, with `a/` and `b/` prefixes, no
 /// colour and full object ids, whatever git configuration or attributes this host, the
 /// person or the repository has. A binary file is named as differing, without its
 /// content, and equal trees give no bytes. No host is asked: an object a partial clone

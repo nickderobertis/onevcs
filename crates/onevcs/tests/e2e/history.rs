@@ -538,6 +538,43 @@ fn a_patch_and_changes_name_the_same_renames_whatever_rename_limit_is_configured
     scratch.assert_home_untouched();
 }
 
+/// The one exception the contract states, held so that it stays exactly that: without the
+/// attribute, or without the line endings changing, the two agree.
+#[test]
+fn changes_and_a_patch_differ_only_on_a_renamed_file_marked_no_diff_whose_line_endings_changed() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("line-endings");
+    let text = lines(40, "kept");
+    write(&repo, "crlf.txt", &text.replace('\n', "\r\n"));
+    let crlf = scratch.commit(&repo, "CRLF");
+    std::fs::remove_file(repo.join("crlf.txt")).unwrap();
+    write(&repo, "lf.txt", &text);
+    let lf = scratch.commit(&repo, "renamed and converted to LF");
+    std::fs::remove_file(repo.join("lf.txt")).unwrap();
+    write(&repo, "edited.txt", &format!("{text}and more\n"));
+    let edited = scratch.commit(&repo, "renamed and edited");
+    assert_patch_carries(&scratch, &repo, Some(&crlf), &lf);
+
+    write(&repo, ".git/info/attributes", "*.txt -diff\n");
+    assert_patch_carries(&scratch, &repo, Some(&lf), &edited);
+    assert_eq!(
+        sorted(history::changes(&repo, Some(&crlf), &lf).unwrap()),
+        vec![
+            Change::Added {
+                path: path("lf.txt")
+            },
+            Change::Deleted {
+                path: path("crlf.txt")
+            },
+        ]
+    );
+    assert_eq!(
+        named_by(&history::patch(&repo, Some(&crlf), &lf).unwrap()),
+        BTreeSet::from([(path("crlf.txt"), path("lf.txt"))])
+    );
+    scratch.assert_home_untouched();
+}
+
 /// Settings that each move what `git diff` or `git diff-tree` prints, or stop it: the
 /// programs they name do not exist.
 const HOSTILE_DIFF: &str = "[core]
