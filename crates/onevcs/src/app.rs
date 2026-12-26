@@ -83,8 +83,9 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
     // A misconfigured bound is refused here rather than wherever it first happens
     // to be read: silently reverting to unbounded is the failure both of them exist
     // to prevent, and a command that got halfway first has already done work.
-    // `onevcs gh` reads neither, and what it stands in for must not start to fail over them.
-    if !matches!(command, Command::Gh(_)) {
+    // `onevcs gh` and `onevcs link` read neither, and must not start to fail over them: what
+    // the one stands in for would not, and the other answers whatever input it could read.
+    if !matches!(command, Command::Gh(_) | Command::Link) {
         git::check_bounds()?;
         lock::timeout_seconds()?;
     }
@@ -164,6 +165,7 @@ fn dispatch(command: &Command, providers: &Providers<'_>) -> Result<u8> {
             BoundaryCommand::Schema(args) => boundary_schema(args),
         },
         Command::Export(args) => export(args, providers),
+        Command::Link => link(),
         Command::Host { command } => match command {
             HostCommand::ReleaseChanges(args) => host_release_changes(args),
             HostCommand::ChangeChecks(args) => host_change_checks(args),
@@ -306,6 +308,16 @@ fn boundary_schema(_args: &BoundarySchemaArgs) -> Result<u8> {
         serde_json::to_string_pretty(&crate::boundary::boundary_schema()).map_err(serialization)?
     );
     Ok(0)
+}
+
+/// Render `onevcs link`: one answer per request on standard output, in order.
+fn link() -> Result<u8> {
+    let mut document = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::stdin(), &mut document)
+        .map_err(|e| error::invalid(format!("cannot read standard input: {e}")))?;
+    let requests = crate::link::requests(&document)?;
+    let answers = requests.iter().map(crate::web_link).collect();
+    print_json(&crate::link::Answers::new(answers))
 }
 
 /// Print a host query's answer; or its one-line reason on stderr, its reason and

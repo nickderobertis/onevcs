@@ -21,12 +21,19 @@
 //! **Nothing here can fail its caller.** Every way an answer is not reached is an
 //! [`UnlinkedReason`], because the caller is a dispatch that must neither fail nor wait
 //! on a link. And nothing here asks a host: no `gh`, no fetch.
+//!
+//! [`web_link`] is the other half, for a caller that recorded a repository, a commit, a
+//! path or a change number and no longer has the checkout. It proves nothing about what
+//! the host carries, so it reads nothing either: the recorded words decide the answer.
 
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{self, Result as Answered};
+use crate::gh;
 use crate::git::{self, Plain};
+use crate::history::ChangeNumber;
 use crate::store;
 
 /// What [`file_link`] answers: a web page showing exactly the file's bytes, or why
@@ -60,21 +67,91 @@ pub enum FileLink {
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
-/// Why [`file_link`] answered no link.
+/// Why [`file_link`] or [`web_link`] answered no link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum UnlinkedReason {
     /// The file, symlinks resolved, is not inside the worktree's repository.
     OutsideRepository,
-    /// The worktree's identity is a local path, or a host this build builds no web link
-    /// for.
+    /// The repository is a local path, or on a host this build builds no web link for.
     NoWebHost,
     /// No commit the GitHub origin carries holds these bytes at this path.
     NotOnHost,
     /// The file, or git, could not be read.
     Unreadable,
+    /// A value of the request cannot be a repository, a revision, a path or a line range.
+    /// Only [`web_link`] answers it.
+    Invalid,
 }
+
+/// What [`web_link`] is asked for: recorded facts about a repository, one page each.
+///
+/// `repository` is a normalized identity (`host/owner/name`) or any remote address git
+/// accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+// llmlint: ignore-block[invalid_states_unrepresentable] the shape is the plan's, shared
+// with the programs that send it. Its strings are whatever a caller recorded, and one that
+// is malformed has to reach `web_link` to be answered `invalid` beside the others.
+pub enum LinkRequest {
+    /// A file as it stood at a revision.
+    File {
+        /// Whose file it is.
+        repository: String,
+        /// A commit id, or a branch or tag name.
+        revision: String,
+        /// Repository-relative and `/`-separated.
+        path: String,
+        /// The first and last line to point at: 1-based, inclusive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<(u32, u32)>,
+    },
+    /// One commit.
+    Commit {
+        /// Whose commit it is.
+        repository: String,
+        /// The commit's id.
+        commit: String,
+    },
+    /// What `head` holds that `base` does not.
+    Compare {
+        /// Whose revisions they are.
+        repository: String,
+        /// The revision compared against.
+        base: String,
+        /// The revision compared.
+        head: String,
+    },
+    /// A change request.
+    Change {
+        /// The repository it was opened on.
+        repository: String,
+        /// Its number there.
+        number: ChangeNumber,
+    },
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// What [`web_link`] answers: the page's address, or why there is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+// llmlint: ignore-block[invalid_states_unrepresentable] the shape is the plan's, shared
+// with the programs that read it: a plain address, and the reason vocabulary `file_link`
+// answers in too. Only `web_link` makes one, and it keeps both to what is said below.
+pub enum LinkAnswer {
+    /// The page's address.
+    Linked {
+        /// Holds nothing of a credential the repository's address carried.
+        url: String,
+    },
+    /// No address was built, and why.
+    Unlinked {
+        /// [`UnlinkedReason::NoWebHost`] or [`UnlinkedReason::Invalid`].
+        reason: UnlinkedReason,
+    },
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// How many `origin` remotes are followed from the worktree to the repository whose
 /// own origin is the identity's: a session clone's origin is its execution checkout,
@@ -102,11 +179,244 @@ impl Unlinked {
     }
 }
 
+/// The address of the page `request` names, or the reason there is none.
+///
+/// Decided from the request alone: no host is asked whether the page is there, no git is
+/// started, and nothing on this machine is read or written.
+pub fn web_link(request: &LinkRequest) -> LinkAnswer {
+    match page(request) {
+        Ok(url) => LinkAnswer::Linked { url },
+        Err(reason) => LinkAnswer::Unlinked { reason },
+    }
+}
+
+fn page(request: &LinkRequest) -> Result<String, UnlinkedReason> {
+    match request {
+        LinkRequest::File {
+            repository,
+            revision,
+            path,
+            lines,
+        } => {
+            let on = WebRepository::named(repository)?;
+            require(is_revision(revision) && is_tree_path(path))?;
+            let page = on.file(revision, path);
+            let Some((first, last)) = *lines else {
+                return Ok(page);
+            };
+            require(first >= 1 && first <= last)?;
+            // GitHub renders some files, Markdown among them, as documents with no lines
+            // to point at. `plain=1` shows any file's source, and changes no other page.
+            Ok(if first == last {
+                format!("{page}?plain=1#L{first}")
+            } else {
+                format!("{page}?plain=1#L{first}-L{last}")
+            })
+        }
+        LinkRequest::Commit { repository, commit } => {
+            let on = WebRepository::named(repository)?;
+            require(is_revision(commit))?;
+            Ok(on.at(&format!("commit/{}", encode_segments(commit))))
+        }
+        LinkRequest::Compare {
+            repository,
+            base,
+            head,
+        } => {
+            let on = WebRepository::named(repository)?;
+            require(is_revision(base) && is_revision(head))?;
+            let (base, head) = (encode_segments(base), encode_segments(head));
+            Ok(on.at(&format!("compare/{base}...{head}")))
+        }
+        LinkRequest::Change { repository, number } => {
+            let on = WebRepository::named(repository)?;
+            Ok(on.at(&format!("pull/{}", number.0)))
+        }
+    }
+}
+
+fn require(well_formed: bool) -> Result<(), UnlinkedReason> {
+    well_formed.then_some(()).ok_or(UnlinkedReason::Invalid)
+}
+
+/// A repository on the one host this build builds web pages for, and the one place that
+/// host's page addresses are spelled.
+struct WebRepository {
+    owner: String,
+    name: String,
+}
+
+impl WebRepository {
+    /// The repository `address` names, read without touching the filesystem — which is
+    /// why this is not `store::normalize`, whose answer for a local path is its real one.
+    fn named(address: &str) -> Result<Self, UnlinkedReason> {
+        let address = address.trim();
+        require(!address.is_empty() && !address.chars().any(char::is_control))?;
+        let (host, path) = remote_parts(address)?;
+        if !host.eq_ignore_ascii_case(gh::HOST) {
+            return Err(UnlinkedReason::NoWebHost);
+        }
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let path = path.strip_suffix(".git").unwrap_or(path);
+        let (owner, name) = path.split_once('/').ok_or(UnlinkedReason::Invalid)?;
+        let spelled = |text: &str| {
+            !matches!(text, "" | "." | "..")
+                && text
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        require(spelled(owner) && spelled(name))?;
+        Ok(Self {
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
+    }
+
+    fn at(&self, page: &str) -> String {
+        format!(
+            "https://{}/{}/{}/{page}",
+            gh::HOST,
+            encode(&self.owner),
+            encode(&self.name)
+        )
+    }
+
+    fn file(&self, revision: &str, path: &str) -> String {
+        self.at(&format!(
+            "blob/{}/{}",
+            encode_segments(revision),
+            encode_segments(path)
+        ))
+    }
+}
+
+/// The host a repository's address names and the path after it, any user name, password
+/// and port left out. A local path, however git lets one be spelled, has no web host.
+fn remote_parts(address: &str) -> Result<(&str, &str), UnlinkedReason> {
+    if let Some((scheme, rest)) = address.split_once("://") {
+        let served = ["https", "http", "ssh", "git", "git+ssh", "ssh+git"];
+        if !served.iter().any(|one| scheme.eq_ignore_ascii_case(one)) {
+            return Err(UnlinkedReason::NoWebHost);
+        }
+        let (authority, path) = rest.split_once('/').ok_or(UnlinkedReason::Invalid)?;
+        // `?` and `#` end an authority, so what follows an `@` after one is no host.
+        require(!authority.contains(['?', '#']))?;
+        let host = without_user(authority);
+        let host = match host.rsplit_once(':') {
+            Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+            _ => host,
+        };
+        let bracketed = host.starts_with('[') && host.ends_with(']');
+        require(!host.is_empty() && (bracketed || !host.contains(':')))?;
+        return Ok((host, path));
+    }
+    // git reads a colon before any slash as `[user@]host:path`, and anything else as a
+    // path on this machine.
+    let colon = address.find(':').unwrap_or(address.len());
+    let slash = address.find('/').unwrap_or(address.len());
+    if colon < slash {
+        let host = without_user(&address[..colon]);
+        let path = &address[colon + 1..];
+        require(!host.is_empty())?;
+        return Ok((host, path.strip_prefix('/').unwrap_or(path)));
+    }
+    // An identity is spelled like a relative path, and told from one by its host.
+    match address.split_once('/') {
+        Some((host, path)) => Ok((host, path)),
+        None => Err(UnlinkedReason::NoWebHost),
+    }
+}
+
+/// `authority` after its user information, which ends at the last `@`: a password may
+/// hold one of its own.
+fn without_user(authority: &str) -> &str {
+    authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host)
+}
+
+/// Whether `revision` could be a commit id or the name of a branch or tag, by git's
+/// `check-ref-format` rules, asked without starting git.
+fn is_revision(revision: &str) -> bool {
+    let refused = |c: char| c.is_control() || " ~^:?*[\\".contains(c);
+    revision != "@"
+        && !revision.starts_with('-')
+        && !revision.ends_with('.')
+        && !revision.contains("..")
+        && !revision.contains("@{")
+        && !revision.contains(refused)
+        && revision
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+/// Whether a git tree could hold a file at `path`.
+fn is_tree_path(path: &str) -> bool {
+    !path.contains('\0') && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// The version of the document `onevcs link` reads and of the one it prints.
+const DOCUMENT_VERSION: u32 = 1;
+
+/// What `onevcs link` prints: one answer per request, in order.
+#[derive(Serialize)]
+pub(crate) struct Answers {
+    schema_version: u32,
+    answers: Vec<LinkAnswer>,
+}
+
+impl Answers {
+    pub(crate) fn new(answers: Vec<LinkAnswer>) -> Self {
+        Self {
+            schema_version: DOCUMENT_VERSION,
+            answers,
+        }
+    }
+}
+
+/// The requests of the document `onevcs link` read.
+///
+/// A refusal says where the document is wrong and never quotes it: serde's own message
+/// repeats the value it refused, and a repository's address can hold a credential.
+pub(crate) fn requests(document: &[u8]) -> Answered<Vec<LinkRequest>> {
+    let document: serde_json::Value = serde_json::from_slice(document).map_err(|e| {
+        error::invalid(format!(
+            "standard input is not JSON: line {}, column {}",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    let version = document.get("schema_version").and_then(|v| v.as_u64());
+    if version != Some(DOCUMENT_VERSION.into()) {
+        return Err(error::invalid(format!(
+            "standard input must be an object whose `schema_version` is {DOCUMENT_VERSION}, \
+             the one version this build reads"
+        )));
+    }
+    let requests = document
+        .get("requests")
+        .and_then(|requests| requests.as_array())
+        .ok_or_else(|| error::invalid("standard input has no `requests` list"))?;
+    requests
+        .iter()
+        .enumerate()
+        .map(|(index, request)| {
+            LinkRequest::deserialize(request).map_err(|_| {
+                error::invalid(format!(
+                    "requests[{index}] is not a link request: it needs a `repository` and a \
+                     `kind`, which is `file` (with `revision`, `path` and optionally `lines`, \
+                     a pair of line numbers), `commit` (with `commit`), `compare` (with `base` \
+                     and `head`) or `change` (with `number`, 1 or more)"
+                ))
+            })
+        })
+        .collect()
+}
+
 /// The repository on GitHub a worktree's identity names, and the repository whose
 /// `refs/remotes/origin/*` were fetched from it.
 struct WebOrigin {
-    owner: String,
-    name: String,
+    repository: WebRepository,
     fetched_into: PathBuf,
 }
 
@@ -129,12 +439,7 @@ fn link(worktree: &Path, file: &Path) -> Result<FileLink, Unlinked> {
     if held.as_deref() != Some(blob.as_str()) {
         return Err(known(UnlinkedReason::NotOnHost));
     }
-    let url = format!(
-        "https://github.com/{}/{}/blob/{commit}/{}",
-        encode(&origin.owner),
-        encode(&origin.name),
-        path.split('/').map(encode).collect::<Vec<_>>().join("/"),
-    );
+    let url = origin.repository.file(&commit, &path);
     Ok(FileLink::Linked { url, commit, path })
 }
 
@@ -264,9 +569,11 @@ fn origin_url(repo: &Path) -> Result<Option<String>, ()> {
 /// `identity`'s owner and name, where it is a GitHub repository.
 fn on_github(identity: &str, fetched_into: PathBuf) -> Option<WebOrigin> {
     let hosted = store::normalize(identity).hosted?;
-    (hosted.host == "github.com").then_some(WebOrigin {
-        owner: hosted.owner,
-        name: hosted.name,
+    (hosted.host == gh::HOST).then_some(WebOrigin {
+        repository: WebRepository {
+            owner: hosted.owner,
+            name: hosted.name,
+        },
         fetched_into,
     })
 }
@@ -376,6 +683,10 @@ fn regular_blob_at(repo: &Path, commit: &str, path: &str) -> Result<Option<Strin
         });
     }
     Ok(None)
+}
+
+fn encode_segments(path: &str) -> String {
+    path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
 
 /// Percent-encode one URL path segment: everything but RFC 3986's unreserved

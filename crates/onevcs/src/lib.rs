@@ -42,8 +42,8 @@
 //! [`publish_branch`], [`recover`], [`work_status`], [`import_branch`],
 //! [`integrate`], [`sync`], [`sweep`], [`rules_check`], [`read_artifact`],
 //! [`review_comments`], [`reply_to_comment`], [`change_standings`],
-//! [`review_standings`], [`retarget_change`], [`reopen_change`], [`close_change`] and
-//! [`EventLines`] are
+//! [`review_standings`], [`retarget_change`], [`reopen_change`], [`close_change`],
+//! [`web_link`] and [`EventLines`] are
 //! the rest, and a command with no such operation fails this crate's own contract
 //! suite.
 
@@ -174,7 +174,7 @@ pub use integrate::{
     BranchOutcome, Ending as IntegrationEnding, Outcome as Integration, Status as IntegrationStatus,
 };
 pub use landed::{Landed, LandingEvidence};
-pub use link::{file_link, FileLink, UnlinkedReason};
+pub use link::{file_link, web_link, FileLink, LinkAnswer, LinkRequest, UnlinkedReason};
 pub use ops::{
     import_branch, integrate, integrate_in_operation, publish_branch, publish_branch_in_operation,
     read_artifact, recover, recover_in_operation, register_checkout, registered_identities,

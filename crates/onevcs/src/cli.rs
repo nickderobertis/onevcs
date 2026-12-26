@@ -148,6 +148,25 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// Answer the web address of files, commits, comparisons and change requests
+    ///
+    /// Reads a document of requests on standard input:
+    ///
+    /// {"schema_version": 1, "requests": [
+    ///   {"kind": "file", "repository": "github.com/owner/repo", "revision": "v1.2.0", "path": "src/lib.rs", "lines": [3, 9]},
+    ///   {"kind": "commit", "repository": "github.com/owner/repo", "commit": "0123abc"},
+    ///   {"kind": "compare", "repository": "github.com/owner/repo", "base": "v1.1.0", "head": "v1.2.0"},
+    ///   {"kind": "change", "repository": "git@github.com:owner/repo.git", "number": 42}
+    /// ]}
+    ///
+    /// and prints {"schema_version": 1, "answers": [...]}, one answer per request in
+    /// order: {"url": "..."}, or {"reason": "no-web-host"} or {"reason": "invalid"}.
+    /// A repository is host/owner/name or a git remote address, and "lines" is optional.
+    ///
+    /// Exits 0 whenever the input could be read and 2 when it could not. No host is
+    /// contacted, no git is started, and nothing under the state root is read or written.
+    #[command(verbatim_doc_comment)]
+    Link,
     /// Run the real `gh` with these arguments, recording each GitHub request it makes.
     ///
     /// What `gh` reads, writes and exits with is untouched. `onevcs usage shim install` puts
@@ -241,6 +260,7 @@ impl Command {
                 BoundaryCommand::Schema(_) => "boundary schema",
             },
             Command::Export(_) => "export",
+            Command::Link => "link",
             Command::Host { command } => match command {
                 HostCommand::ReleaseChanges(_) => "host release-changes",
                 HostCommand::ChangeChecks(_) => "host change-checks",

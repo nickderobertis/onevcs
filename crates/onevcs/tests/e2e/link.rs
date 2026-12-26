@@ -1,7 +1,8 @@
 //! `onevcs::file_link`, driven over real git, a real bare origin standing for the
-//! GitHub origin, and real onevcs sessions.
+//! GitHub origin, and real onevcs sessions; then `onevcs link` and `onevcs::web_link`,
+//! which answer from recorded facts with none of those there.
 //!
-//! In process, like `history` and `library`, because the surface under test is a
+//! `file_link`'s journeys are in process, like `history` and `library`, because the surface under test is a
 //! library one: there is no command for it, since nothing but a linking consumer (the
 //! engine, at dispatch) asks it. The GitHub origin is stood in for the way every other
 //! journey stands one in — a real bare repository the checkout is cloned from and
@@ -11,7 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use onevcs::{file_link, FileLink, Git, UnlinkedReason};
+use onevcs::{file_link, web_link, FileLink, Git, LinkAnswer, LinkRequest, UnlinkedReason};
+use serde_json::{json, Value};
 
 use crate::library::{hosted, open};
 use crate::world::{inhabit, World};
@@ -588,4 +590,452 @@ fn a_repository_reached_through_its_origins_links_and_one_whose_refs_prove_nothi
         unlinked(UnlinkedReason::Unreadable, Some(SKILL))
     );
     asked_no_host(&world, calls);
+}
+
+/// The commit every recorded fact below names, in a repository nothing here ever cloned.
+const RECORDED: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// Every request beside its answer, a refusal among the links on purpose: a repository in
+/// each spelling, each kind of page, and each value that is none.
+fn recorded_facts() -> Vec<(Value, Value)> {
+    let identity = "github.com/acme-corp/recorded";
+    let page =
+        |rest: &str| json!({ "url": format!("https://github.com/acme-corp/recorded/{rest}") });
+    let no_web_host = json!({ "reason": "no-web-host" });
+    let invalid = json!({ "reason": "invalid" });
+    let commit = |repository: &str| json!({ "kind": "commit", "repository": repository, "commit": RECORDED });
+    let file = |revision: &str, path: &str| json!({ "kind": "file", "repository": identity, "revision": revision, "path": path });
+    let lines = |first: u32, last: u32| {
+        json!({
+            "kind": "file", "repository": identity, "revision": RECORDED,
+            "path": "docs/rules.md", "lines": [first, last],
+        })
+    };
+    let compare = |base: &str, head: &str| json!({ "kind": "compare", "repository": identity, "base": base, "head": head });
+
+    let mut facts = vec![
+        (
+            file(RECORDED, "docs/with space/ü#?.md"),
+            page(&format!(
+                "blob/{RECORDED}/docs/with%20space/%C3%BC%23%3F.md"
+            )),
+        ),
+        (
+            lines(3, 9),
+            page(&format!("blob/{RECORDED}/docs/rules.md?plain=1#L3-L9")),
+        ),
+        (
+            lines(4, 4),
+            page(&format!("blob/{RECORDED}/docs/rules.md?plain=1#L4")),
+        ),
+        (file("feat/a#b", "a.rs"), page("blob/feat/a%23b/a.rs")),
+        (compare("v1.0.0", "feat/x"), page("compare/v1.0.0...feat/x")),
+        (
+            json!({ "kind": "change", "repository": identity, "number": 42 }),
+            page("pull/42"),
+        ),
+        (
+            json!({ "kind": "commit", "repository": identity, "commit": "feat/a#b" }),
+            page("commit/feat/a%23b"),
+        ),
+    ];
+    for spelling in [
+        identity,
+        "https://github.com/acme-corp/recorded.git",
+        "https://GitHub.com/acme-corp/recorded/",
+        "http://github.com:80/acme-corp/recorded",
+        "ssh://git@github.com:22/acme-corp/recorded.git",
+        "git://github.com/acme-corp/recorded.git",
+        "git+ssh://git@github.com/acme-corp/recorded.git",
+        "ssh+git://git@github.com/acme-corp/recorded.git",
+        "git@github.com:acme-corp/recorded.git",
+        "git@github.com:/acme-corp/recorded.git",
+        "github.com:acme-corp/recorded",
+        " https://github.com/acme-corp/recorded.git\n",
+    ] {
+        facts.push((commit(spelling), page(&format!("commit/{RECORDED}"))));
+    }
+    for elsewhere in [
+        "gitlab.com/acme-corp/recorded",
+        "https://gitlab.com/acme-corp/group/recorded.git",
+        "git@gitlab.com:acme-corp/recorded.git",
+        "https://[::1]:8443/acme-corp/recorded.git",
+        "s3://bucket/recorded",
+        "/srv/git/recorded.git",
+        "../recorded",
+        "recorded",
+        "file:///srv/git/recorded.git",
+    ] {
+        facts.push((commit(elsewhere), no_web_host.clone()));
+    }
+    for malformed in [
+        "",
+        "https://github.com",
+        "https:///acme-corp/recorded",
+        "https://github.com:port/acme-corp/recorded",
+        "https://elsewhere.example?@github.com/acme-corp/recorded",
+        "https://github.com/acme-corp",
+        "https://github.com/acme-corp/recorded/tree/main",
+        "https://github.com/acme-corp/..",
+        "github.com/acme corp/recorded",
+        "@:acme-corp/recorded",
+        "github.com/acme-corp/rec\norded",
+    ] {
+        facts.push((commit(malformed), invalid.clone()));
+    }
+    for revision in [
+        "", "@", "-f", "a..b", "a b", "HEAD~1", "main@{1}", "a//b", ".a", "a.lock", "a.",
+    ] {
+        facts.push((file(revision, "a.rs"), invalid.clone()));
+        facts.push((compare("main", revision), invalid.clone()));
+        facts.push((compare(revision, "main"), invalid.clone()));
+        facts.push((
+            json!({ "kind": "commit", "repository": identity, "commit": revision }),
+            invalid.clone(),
+        ));
+    }
+    for path in ["", "/etc/passwd", "docs/", "a//b", "../a", "a/./b", "a\0b"] {
+        facts.push((file(RECORDED, path), invalid.clone()));
+    }
+    for (first, last) in [(0, 3), (9, 3)] {
+        facts.push((lines(first, last), invalid.clone()));
+    }
+    // A link last, so an answer left out or moved anywhere above shows here too.
+    facts.push((commit(identity), page(&format!("commit/{RECORDED}"))));
+    facts
+}
+
+fn document(requests: &[Value]) -> String {
+    json!({ "schema_version": 1, "requests": requests }).to_string()
+}
+
+/// What `onevcs link` answered `requests`, held to exit 0 and an empty standard error.
+fn link_answers(command: &mut assert_cmd::Command, requests: &[Value]) -> Vec<Value> {
+    let output = command
+        .arg("link")
+        .write_stdin(document(requests))
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), &*said), (Some(0), ""));
+    let printed: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(printed["schema_version"], 1);
+    printed["answers"].as_array().expect("a list").clone()
+}
+
+/// What `web_link` answers `requests`, each read and written as the wire spells it.
+fn library_answers(requests: &[Value]) -> Vec<Value> {
+    requests
+        .iter()
+        .map(|request| {
+            let read: LinkRequest =
+                serde_json::from_value(request.clone()).expect("a link request");
+            assert_eq!(
+                serde_json::to_value(&read).expect("serializable"),
+                *request,
+                "a request round-trips, and one with no lines names none"
+            );
+            let answer = web_link(&read);
+            let written = serde_json::to_value(&answer).expect("serializable");
+            let back: LinkAnswer = serde_json::from_value(written.clone()).expect("an answer");
+            assert_eq!(back, answer);
+            written
+        })
+        .collect()
+}
+
+/// Every path under `root`, with its mode, modification time and bytes.
+fn everything_in(root: &Path) -> Vec<(PathBuf, u32, std::time::SystemTime, Option<Vec<u8>>)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut found = Vec::new();
+    let mut unread = vec![root.to_path_buf()];
+    while let Some(path) = unread.pop() {
+        let held = std::fs::symlink_metadata(&path).expect("a path just listed");
+        let bytes = held
+            .is_file()
+            .then(|| std::fs::read(&path).expect("readable"));
+        if held.is_dir() {
+            let listed = std::fs::read_dir(&path).expect("a listable directory");
+            unread.extend(listed.map(|entry| entry.expect("an entry").path()));
+        }
+        found.push((
+            path,
+            held.permissions().mode(),
+            held.modified().expect("a modification time"),
+            bytes,
+        ));
+    }
+    found.sort();
+    found
+}
+
+fn asked_and_answered() -> (Vec<Value>, Vec<Value>) {
+    recorded_facts().into_iter().unzip()
+}
+
+#[test]
+fn the_library_links_every_recorded_fact() {
+    let (requests, expected) = asked_and_answered();
+    assert_eq!(library_answers(&requests), expected);
+}
+
+#[test]
+fn the_command_links_every_recorded_fact_as_the_library_does_in_request_order() {
+    let world = World::new();
+    let (requests, expected) = asked_and_answered();
+    assert_eq!(link_answers(&mut world.onevcs(), &requests), expected);
+    assert!(link_answers(&mut world.onevcs(), &[]).is_empty());
+}
+
+/// What a traced process did, counted from outside it.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct Did {
+    programs_started: usize,
+    connections_attempted: usize,
+    state_root_named: usize,
+}
+
+/// Neither surface asks any host anything, on a machine holding no checkout of the
+/// repository the facts name. Linux only, as `strace` is.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_valid_link_is_given_with_no_checkout_and_no_request_attempted_to_any_host() {
+    let world = World::new();
+    let traced = |name: &str, program: &std::ffi::OsStr, arguments: &[&str], input: &str| {
+        let log = world.path(format!("{name}.trace"));
+        let base = world.onevcs_std();
+        let mut command = assert_cmd::Command::new("strace");
+        command
+            .args(["-f", "-qq", "-s", "4096"])
+            .args(["-e", "trace=%file,%network", "-o"])
+            .arg(&log)
+            .arg(program)
+            .args(arguments)
+            .env_clear()
+            .envs(
+                base.get_envs()
+                    .filter_map(|(key, value)| Some((key, value?))),
+            )
+            .write_stdin(input);
+        let output = command
+            .output()
+            .expect("strace runs: `just bootstrap` installs it");
+        let trace = std::fs::read_to_string(&log).expect("the trace");
+        let count = |call: &str| trace.lines().filter(|line| line.contains(call)).count();
+        let did = Did {
+            programs_started: count("execve("),
+            connections_attempted: count("connect(") + count("sendto("),
+            state_root_named: count(&world.home().to_string_lossy()),
+        };
+        (output, did)
+    };
+    let itself_alone = Did {
+        programs_started: 1,
+        connections_attempted: 0,
+        state_root_named: 0,
+    };
+
+    // The premise: a connection a process attempts is counted. Nothing listens on port 1.
+    let dial = "exec 3<>/dev/tcp/127.0.0.1/1";
+    let (_, dialled) = traced("dialled", "bash".as_ref(), &["-c", dial], "");
+    assert!(dialled.connections_attempted > 0, "{dialled:?}");
+
+    let (requests, expected) = asked_and_answered();
+    let binary = world.onevcs_std().get_program().to_owned();
+    let (output, did) = traced("command", &binary, &["link"], &document(&requests));
+    let printed: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(printed["answers"], json!(expected));
+    assert_eq!(did, itself_alone, "the command");
+
+    // The library in a process of its own: the journey above, run by this same binary.
+    let suite = std::env::current_exe().expect("this test binary");
+    let alone = ["--exact", "link::the_library_links_every_recorded_fact"];
+    let (output, did) = traced("library", suite.as_os_str(), &alone, "");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("1 passed"), "the library was asked: {said}");
+    assert_eq!(did, itself_alone, "the library");
+}
+
+#[test]
+fn a_credential_in_a_remote_address_reaches_no_output() {
+    let world = World::new();
+    let (user, token) = ("deploy-bot", "s3cr3t-t0ken");
+    let requests: Vec<Value> = [
+        format!("https://{user}:{token}@github.com/acme-corp/recorded.git"),
+        format!("https://{token}@github.com/acme-corp/recorded"),
+        format!("https://{user}:{token}@at@github.com/acme-corp/recorded.git"),
+        format!("ssh://{user}:{token}@github.com/acme-corp/recorded.git"),
+        format!("{user}@github.com:acme-corp/recorded.git"),
+        format!("https://{user}:{token}@gitlab.com/acme-corp/recorded.git"),
+        format!("https://{user}:{token}@github.com/acme-corp"),
+        format!("https://{user}:{token}/x@github.com/acme-corp/recorded.git"),
+    ]
+    .iter()
+    .map(|repository| json!({ "kind": "change", "repository": repository, "number": 7 }))
+    .collect();
+    let linked = json!({ "url": "https://github.com/acme-corp/recorded/pull/7" });
+    let mut expected = vec![linked; 5];
+    expected.push(json!({ "reason": "no-web-host" }));
+    expected.push(json!({ "reason": "invalid" }));
+    expected.push(json!({ "reason": "invalid" }));
+    assert_eq!(link_answers(&mut world.onevcs(), &requests), expected);
+    assert_eq!(library_answers(&requests), expected);
+
+    // Input refused outright, the address standing where each part of it is refused.
+    let address = format!("https://{user}:{token}@github.com/acme-corp/recorded.git");
+    for refused in [
+        json!({ "schema_version": address, "requests": [] }).to_string(),
+        json!({ "schema_version": 1, "requests": address }).to_string(),
+        document(&[json!(address)]),
+        document(&[json!({ "kind": address, "repository": address })]),
+        document(&[json!({ "kind": "change", "repository": address, "number": address })]),
+        format!("{{\"schema_version\": 1, \"requests\": [\"{address}\""),
+        address.clone(),
+    ] {
+        let output = world
+            .onevcs()
+            .arg("link")
+            .write_stdin(refused)
+            .output()
+            .expect("the binary runs");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{said}");
+        assert!(output.stdout.is_empty() && !said.is_empty());
+        assert!(!said.contains(user) && !said.contains(token), "{said}");
+    }
+}
+
+#[test]
+fn links_are_answered_with_no_git_or_gh_and_a_state_directory_nobody_may_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let nothing = world.path("no-programs");
+    std::fs::create_dir_all(&nothing).expect("an empty directory");
+    std::fs::create_dir_all(world.sessions_dir()).expect("a state directory");
+    // A document any reader of the state root would refuse or migrate.
+    std::fs::write(world.home().join("registry.json"), "{\"version\": 2}").expect("a registry");
+    let close = |mode| {
+        for directory in [world.sessions_dir(), world.home()] {
+            std::fs::set_permissions(directory, std::fs::Permissions::from_mode(mode))
+                .expect("this host sets its own modes");
+        }
+    };
+    close(0o555);
+    let premise = std::fs::write(world.home().join("probe"), "");
+    let before = everything_in(&world.home());
+
+    let (requests, expected) = asked_and_answered();
+    let mut command = world.onevcs();
+    command
+        .env("PATH", &nothing)
+        .env_remove("ONEVCS_GH")
+        // Bounds every command that runs git or takes a lock refuses to start over.
+        .env("ONEVCS_GIT_TIMEOUT", "never")
+        .env("ONEVCS_LOCK_TIMEOUT_SECONDS", "never");
+    let output = command
+        .arg("link")
+        .write_stdin(document(&requests))
+        .output()
+        .expect("the binary runs");
+    let after = everything_in(&world.home());
+    close(0o755);
+
+    assert!(
+        premise.is_err(),
+        "this process can write a mode-555 directory, so the premise is not built"
+    );
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), &*said), (Some(0), ""));
+    let printed: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(printed["answers"], json!(expected));
+    assert!(before == after, "the state directory is as it was");
+}
+
+#[test]
+fn input_that_is_not_a_link_document_is_refused_saying_where() {
+    let world = World::new();
+    let link =
+        json!({ "kind": "change", "repository": "github.com/acme-corp/recorded", "number": 1 });
+    let with = |field: &str, value: Value| {
+        let mut request = link.clone();
+        request[field] = value;
+        document(&[link.clone(), request])
+    };
+    for (input, named) in [
+        (String::new(), "not JSON: line 1, column 0"),
+        ("{\n  nope".to_owned(), "not JSON: line 2, column 3"),
+        ("[]".to_owned(), "`schema_version` is 1"),
+        (
+            json!({ "requests": [] }).to_string(),
+            "`schema_version` is 1",
+        ),
+        (
+            json!({ "schema_version": 2, "requests": [] }).to_string(),
+            "`schema_version` is 1",
+        ),
+        (
+            json!({ "schema_version": 1 }).to_string(),
+            "no `requests` list",
+        ),
+        (with("kind", json!("blame")), "requests[1]"),
+        (with("number", json!(0)), "requests[1]"),
+        (with("repository", Value::Null), "requests[1]"),
+    ] {
+        let output = world
+            .onevcs()
+            .arg("link")
+            .write_stdin(input.clone())
+            .output()
+            .expect("the binary runs");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{input}: {said}");
+        assert!(
+            output.stdout.is_empty(),
+            "nothing is half answered: {input}"
+        );
+        assert!(said.contains(named), "{input}: {said}");
+    }
+}
+
+#[test]
+fn a_key_this_build_does_not_know_changes_no_answer() {
+    let world = World::new();
+    let (requests, expected) = asked_and_answered();
+    let newer: Vec<Value> = requests
+        .into_iter()
+        .map(|mut request| {
+            request["added_later"] = json!({ "nested": [1] });
+            request
+        })
+        .collect();
+    let output = world
+        .onevcs()
+        .arg("link")
+        .write_stdin(
+            json!({ "schema_version": 1, "requests": newer, "added_later": true }).to_string(),
+        )
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), &*said), (Some(0), ""));
+    let printed: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(printed, json!({ "schema_version": 1, "answers": expected }));
+}
+
+#[test]
+fn a_standard_input_that_cannot_be_read_is_refused() {
+    let world = World::new();
+    // Reading a directory is an error of the read itself.
+    let directory = std::fs::File::open(world.path("")).expect("a directory opens");
+    let output = world
+        .onevcs_std()
+        .arg("link")
+        .stdin(directory)
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(output.stdout.is_empty());
+    assert!(said.contains("cannot read standard input"), "{said}");
 }
