@@ -148,7 +148,7 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
-    /// Answer the web address of files, commits, comparisons and change requests.
+    /// Answer the web address of files, commits, comparisons and change requests
     ///
     /// Reads a document of requests on standard input:
     ///
