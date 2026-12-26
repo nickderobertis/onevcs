@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "onevcs"
-version = "0.79.1"
+version = "0.80.0"
 dependencies = [
  "clap",
  "dunce",
@@ -1216,9 +1216,9 @@ dependencies = [
  "onevcs 0.32.2",
  "onevcs 0.40.1",
  "onevcs 0.77.1",
- "onevcs 0.79.1",
+ "onevcs 0.80.0",
  "onevcs-testing 0.23.17",
- "onevcs-testing 0.23.21",
+ "onevcs-testing 0.23.22",
  "serde_json",
  "serde_yaml_ng",
 ]
@@ -1241,10 +1241,10 @@ dependencies = [
 
 [[package]]
 name = "onevcs-testing"
-version = "0.23.21"
+version = "0.23.22"
 dependencies = [
  "flate2",
- "onevcs 0.79.1",
+ "onevcs 0.80.0",
  "serde",
  "serde_json",
  "sha2",
