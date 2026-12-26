@@ -11,7 +11,7 @@
 //! index (`update-index --cacheinfo 120000`), which needs no privilege, and a
 //! working-tree symlink is expected only where this process could make one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -435,6 +435,456 @@ fn changes_name_each_kind_with_renames_and_forward_slashes() {
 fn sorted_strings(mut values: Vec<String>) -> Vec<String> {
     values.sort();
     values
+}
+
+/// What a patch names: each section's path before and after, from git's own header.
+fn named_by(patch: &[u8]) -> BTreeSet<(PathBuf, PathBuf)> {
+    String::from_utf8_lossy(patch)
+        .lines()
+        .filter_map(|line| line.strip_prefix("diff --git a/"))
+        .map(|names| names.split_once(" b/").expect("both prefixes"))
+        .map(|(from, to)| (path(from), path(to)))
+        .collect()
+}
+
+/// The same pairs as [`history::changes`] lists them.
+fn listed_by(changes: Vec<Change>) -> BTreeSet<(PathBuf, PathBuf)> {
+    changes
+        .into_iter()
+        .map(|change| match change {
+            Change::Added { path }
+            | Change::Deleted { path }
+            | Change::Modified { path }
+            | Change::TypeChanged { path } => (path.clone(), path),
+            Change::Renamed { from, to } => (from, to),
+        })
+        .collect()
+}
+
+/// Apply the patch between two commits to the first's tree, and hold the outcome to the
+/// second's and the paths it names to those `changes` lists.
+fn assert_patch_carries(scratch: &Scratch, repo: &Path, from: Option<&Sha>, to: &Sha) {
+    let patch = history::patch(repo, from, to).expect("the patch");
+    assert_eq!(
+        named_by(&patch),
+        listed_by(history::changes(repo, from, to).expect("the changes"))
+    );
+    let file = scratch.path("a.patch");
+    std::fs::write(&file, &patch).expect("the patch, written");
+    let snapshot = Snapshot::open(repo, from).expect("the first tree");
+    let at = snapshot.path();
+    scratch.git(at, &["apply", "--cached", file.to_str().unwrap()]);
+    assert_eq!(
+        scratch.git(at, &["write-tree"]),
+        scratch.git(repo, &["rev-parse", &format!("{}^{{tree}}", to.0)]),
+        "applied, the patch gives the second tree"
+    );
+    snapshot.close().unwrap();
+}
+
+#[test]
+fn a_patch_applied_to_the_first_tree_gives_the_second_and_names_what_changes_lists() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    assert_patch_carries(&scratch, &repo, Some(&past), &change);
+    assert_patch_carries(&scratch, &repo, Some(&change), &past);
+    assert_patch_carries(&scratch, &repo, None, &past);
+
+    scratch.git(&repo, &["update-index", "--chmod=+x", "keep.txt"]);
+    scratch.git(&repo, &["commit", "--quiet", "-m", "mode alone"]);
+    let mode = id_of(&repo, "HEAD");
+    assert_patch_carries(&scratch, &repo, Some(&change), &mode);
+
+    write(&repo, "a spaced name.txt", "no newline at the end");
+    write(&repo, "crlf.txt", "one\r\ntwo\r\n");
+    write(&repo, "empty.txt", "");
+    let bytes = scratch.commit(&repo, "bytes a line reader would lose");
+    assert_patch_carries(&scratch, &repo, Some(&mode), &bytes);
+
+    let sha256 = scratch.path("sha256");
+    std::fs::create_dir(&sha256).unwrap();
+    scratch.git(&sha256, &["init", "--quiet", "--object-format=sha256"]);
+    write(&sha256, "a.txt", "one\n");
+    let first = scratch.commit(&sha256, "first");
+    write(&sha256, "a.txt", "two\n");
+    let second = scratch.commit(&sha256, "second");
+    assert_patch_carries(&scratch, &sha256, None, &first);
+    assert_patch_carries(&scratch, &sha256, Some(&first), &second);
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_patch_and_changes_name_the_same_renames_whatever_rename_limit_is_configured() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("renames");
+    let names = [("a.txt", "x.txt"), ("b.txt", "y.txt"), ("c.txt", "z.txt")];
+    for (from, _) in names {
+        write(&repo, from, &lines(20, from));
+    }
+    let past = scratch.commit(&repo, "three files");
+    for (from, to) in names {
+        std::fs::remove_file(repo.join(from)).unwrap();
+        write(&repo, to, &format!("{}and more\n", lines(20, from)));
+    }
+    let moved = scratch.commit(&repo, "each moved and edited");
+    scratch.git(&repo, &["config", "diff.renameLimit", "1"]);
+    let raw = scratch.git(&repo, &["diff-tree", "-r", "-M", &past.0, &moved.0]);
+    assert!(!raw.contains(" R"), "the limit is one git obeys: {raw}");
+
+    let renames = names.map(|(from, to)| (path(from), path(to)));
+    let changes = history::changes(&repo, Some(&past), &moved).unwrap();
+    assert_eq!(listed_by(changes), BTreeSet::from(renames));
+    assert_patch_carries(&scratch, &repo, Some(&past), &moved);
+    scratch.assert_home_untouched();
+}
+
+/// The rename limit `docs/contract.md` states.
+fn documented_rename_limit() -> usize {
+    let contract = crate::support::workspace_root().join("docs/contract.md");
+    let text = std::fs::read_to_string(contract).expect("the contract");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, stated) = words
+        .split_once("find renames under git's default limit of ")
+        .expect("the contract states the limit");
+    let (limit, _) = stated.split_once(" files").expect("a count of files");
+    limit.parse().expect("a number")
+}
+
+#[test]
+fn an_edited_rename_is_found_at_the_documented_limit_and_not_one_file_past_it() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("limit");
+    let limit = documented_rename_limit();
+    write(&repo, "old.txt", &lines(20, "moved"));
+    // Too short to resemble what is added, so git compares sizes and reads no content.
+    for n in 1..limit {
+        write(&repo, &format!("gone/{n}"), "short\n");
+    }
+    let past = scratch.commit(&repo, "as many files as the limit");
+
+    std::fs::remove_file(repo.join("old.txt")).unwrap();
+    std::fs::remove_dir_all(repo.join("gone")).unwrap();
+    write(
+        &repo,
+        "new.txt",
+        &format!("{}and more\n", lines(20, "moved")),
+    );
+    let unrelated = lines(40, "unrelated");
+    for n in 1..limit {
+        write(&repo, &format!("made/{n}"), &unrelated);
+    }
+    let at_limit = scratch.commit(&repo, "all replaced by as many");
+    write(&repo, &format!("made/{limit}"), &unrelated);
+    let past_limit = scratch.commit(&repo, "and one more");
+
+    let renamed = (path("old.txt"), path("new.txt"));
+    for (to, found) in [(&at_limit, true), (&past_limit, false)] {
+        let listed = listed_by(history::changes(&repo, Some(&past), to).unwrap());
+        assert_eq!(listed.contains(&renamed), found, "changes, limit {limit}");
+        let named = named_by(&history::patch(&repo, Some(&past), to).unwrap());
+        assert_eq!(named, listed);
+    }
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn changes_and_a_patch_name_the_same_paths_whatever_attributes_and_ignored_submodules_say() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("line-endings");
+    let text = lines(40, "kept");
+    write(&repo, "crlf.txt", &text.replace('\n', "\r\n"));
+    let crlf = scratch.commit(&repo, "CRLF");
+    std::fs::remove_file(repo.join("crlf.txt")).unwrap();
+    write(&repo, "lf.txt", &text);
+    let lf = scratch.commit(&repo, "renamed and converted to LF");
+
+    let attributes = "*.txt -diff\n";
+    write(&repo, ".git/info/attributes", attributes);
+    let compared = ["diff-tree", "-r", "-M", "--name-status", &crlf.0, &lf.0];
+    let raw = scratch.git(&repo, &compared);
+    assert_eq!(
+        raw, "D\tcrlf.txt\nA\tlf.txt",
+        "the attribute is one git obeys"
+    );
+    let renamed = vec![Change::Renamed {
+        from: path("crlf.txt"),
+        to: path("lf.txt"),
+    }];
+    assert_eq!(
+        history::changes(&repo, Some(&crlf), &lf).unwrap(),
+        renamed.clone()
+    );
+    assert_patch_carries(&scratch, &repo, Some(&crlf), &lf);
+
+    // `changes` still answers for a clone made without file contents, and alike.
+    scratch.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let partial = partial_clone(&scratch, &repo);
+    write(&partial, ".git/info/attributes", attributes);
+    history::patch(&partial, Some(&crlf), &lf).expect_err("the files are not here");
+    assert_eq!(
+        history::changes(&partial, Some(&crlf), &lf).unwrap(),
+        renamed
+    );
+    assert_patch_carries(&scratch, &partial, Some(&crlf), &lf);
+
+    let mut pinned = Vec::new();
+    for commit in [&crlf, &lf] {
+        let entry = format!("160000,{},vendored", commit.0);
+        scratch.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        scratch.git(&repo, &["commit", "--quiet", "-m", "a submodule's commit"]);
+        pinned.push(id_of(&repo, "HEAD"));
+    }
+    write(
+        &repo,
+        ".gitmodules",
+        "[submodule \"vendored\"]\n\tpath = vendored\n\turl = ./vendored\n\tignore = all\n",
+    );
+    let compared = ["diff-tree", "-r", &pinned[0].0, &pinned[1].0];
+    assert_eq!(
+        scratch.git(&repo, &compared),
+        "",
+        "the setting is one git obeys"
+    );
+    assert_eq!(
+        history::changes(&repo, Some(&pinned[0]), &pinned[1]).unwrap(),
+        vec![Change::Modified {
+            path: path("vendored")
+        }]
+    );
+    assert_patch_carries(&scratch, &repo, Some(&pinned[0]), &pinned[1]);
+    scratch.assert_home_untouched();
+}
+
+/// Settings that each move what `git diff` or `git diff-tree` prints, or stop it: the
+/// programs they name do not exist.
+const HOSTILE_DIFF: &str = "[core]
+	quotePath = false
+	abbrev = 5
+[color]
+	ui = always
+	diff = always
+[diff]
+	external = no-such-external-diff
+	noprefix = true
+	mnemonicPrefix = true
+	renames = false
+	renameLimit = 1
+	context = 0
+	interHunkContext = 9
+	algorithm = patience
+	indentHeuristic = false
+	suppressBlankEmpty = true
+	wsErrorHighlight = all
+[diff \"hostile\"]
+	textconv = no-such-textconv
+	xfuncname = \"^(moved line 1)$\"
+	binary = true
+";
+
+#[test]
+fn a_patch_is_the_same_bytes_whatever_git_configuration_attributes_or_environment() {
+    let scratch = Scratch::new();
+    std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    let plain = scratch.path("plain.gitconfig");
+    std::fs::write(&plain, "").unwrap();
+    std::env::set_var("GIT_CONFIG_GLOBAL", &plain);
+    let Changed { repo, .. } = changed_history(&scratch);
+    write(&repo, "été.txt", "one\n\ntwo\n");
+    let base = scratch.commit(&repo, "a name git quotes");
+    write(&repo, "edit.txt", "later\n");
+    write(&repo, "été.txt", "one\n\nthree\n");
+    for (from, to) in [("dir/new.txt", "one.txt"), ("dir/added.txt", "two.txt")] {
+        let text = std::fs::read_to_string(repo.join(from)).unwrap();
+        std::fs::remove_file(repo.join(from)).unwrap();
+        write(&repo, to, &format!("{text}and more\n"));
+    }
+    let tip = scratch.commit(&repo, "two renames and two edits");
+
+    let expected = history::patch(&repo, Some(&base), &tip).unwrap();
+    let text = String::from_utf8(expected.clone()).unwrap();
+    for spelled in [
+        "diff --git a/edit.txt b/edit.txt\n\
+         index 294186e497a23bf3fbfde12aacc7f720f668fe9a..",
+        "--- a/edit.txt\n+++ b/edit.txt\n@@ -1 +1 @@\n-after\n+later\n",
+        "rename from dir/new.txt\nrename to one.txt\n",
+        "rename from dir/added.txt\nrename to two.txt\n",
+        "@@ -1,3 +1,3 @@\n one\n \n-two\n+three\n",
+    ] {
+        assert!(text.contains(spelled), "{spelled:?} is not in:\n{text}");
+    }
+
+    let attributes = scratch.path("attributes");
+    std::fs::write(&attributes, "* diff=hostile\n").unwrap();
+    let hostile = scratch.path("hostile.gitconfig");
+    std::fs::write(
+        &hostile,
+        format!(
+            "{HOSTILE_DIFF}[core]\n\tattributesFile = {}\n",
+            attributes.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+    std::env::set_var("GIT_CONFIG_GLOBAL", &hostile);
+    let refused = scratch.git_output(&repo, &["diff", &base.0, &tip.0]);
+    assert!(
+        !refused.status.success(),
+        "the configuration is one git itself obeys"
+    );
+    assert_eq!(
+        history::patch(&repo, Some(&base), &tip).unwrap(),
+        expected,
+        "the person's configuration"
+    );
+
+    // Git reads this one whatever its configuration is, as it does the system's, whose
+    // path is compiled into git and so out of a test's reach.
+    std::env::set_var("GIT_CONFIG_GLOBAL", &plain);
+    let person = scratch.path("xdg");
+    write(&person, "git/attributes", "* -diff\n");
+    std::env::set_var("XDG_CONFIG_HOME", &person);
+    let raw = scratch.git(&repo, &["diff-tree", "-p", &base.0, &tip.0]);
+    assert!(raw.contains("Binary files"), "git obeys it: {raw}");
+    assert_eq!(
+        history::patch(&repo, Some(&base), &tip).unwrap(),
+        expected,
+        "the person's attributes"
+    );
+
+    std::env::remove_var("GIT_CONFIG_NOSYSTEM");
+    std::env::set_var("GIT_CONFIG_SYSTEM", &hostile);
+    let refused = scratch.git_output(&repo, &["diff", &base.0, &tip.0]);
+    assert!(!refused.status.success(), "git obeys the system's");
+    assert_eq!(
+        history::patch(&repo, Some(&base), &tip).unwrap(),
+        expected,
+        "the system's configuration"
+    );
+    std::env::set_var("GIT_CONFIG_SYSTEM", &plain);
+
+    write(&repo, ".gitattributes", "*.txt -diff\n");
+    let attributed = scratch.commit(&repo, "attributes, committed");
+    let config = repo.join(".git/config");
+    let own = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{own}{HOSTILE_DIFF}")).unwrap();
+    write(&repo, ".git/info/attributes", "*.txt diff=hostile\n");
+    assert_eq!(
+        history::patch(&repo, Some(&base), &tip).unwrap(),
+        expected,
+        "the repository's configuration and attributes"
+    );
+
+    std::env::set_var("GIT_EXTERNAL_DIFF", "no-such-external-diff");
+    std::env::set_var("GIT_DIFF_OPTS", "--unified=0");
+    std::env::set_var("GIT_CONFIG_COUNT", "1");
+    std::env::set_var("GIT_CONFIG_KEY_0", "diff.suppressBlankEmpty");
+    std::env::set_var("GIT_CONFIG_VALUE_0", "true");
+    std::env::set_var("GIT_CONFIG_PARAMETERS", "'diff.suppressblankempty'='true'");
+    // The commit holds hostile attributes; the borrowing repository has no `HEAD` commit.
+    for source in [attributed.0.as_str(), "HEAD"] {
+        std::env::set_var("GIT_ATTR_SOURCE", source);
+        assert_eq!(
+            history::patch(&repo, Some(&base), &tip).unwrap(),
+            expected,
+            "the environment, reading attributes from {source}"
+        );
+    }
+    scratch.assert_home_untouched();
+}
+
+#[test]
+fn a_patch_names_a_binary_file_refuses_what_is_missing_and_leaves_the_repository_alone() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    std::fs::write(repo.join("image.bin"), b"\0secret pixels\n").unwrap();
+    let binary = scratch.commit(&repo, "a binary file");
+    write(&repo, "edit.txt", "uncommitted\n");
+    let before = fingerprint(&repo);
+
+    let patch = String::from_utf8(history::patch(&repo, Some(&change), &binary).unwrap()).unwrap();
+    assert!(
+        patch.ends_with("Binary files /dev/null and b/image.bin differ\n"),
+        "{patch}"
+    );
+    assert!(!patch.contains("pixels"), "{patch}");
+
+    assert_eq!(
+        history::patch(&repo, Some(&change), &change).unwrap(),
+        b"",
+        "equal trees"
+    );
+
+    let absent = Sha("0123456789abcdef0123456789abcdef01234567".to_owned());
+    let expression = Sha("HEAD".to_owned());
+    let nowhere = scratch.path("plain-directory");
+    std::fs::create_dir(&nowhere).unwrap();
+    for (at, from, to) in [
+        (&repo, &absent, &change),
+        (&repo, &past, &absent),
+        (&repo, &expression, &change),
+        (&nowhere, &past, &change),
+    ] {
+        assert_eq!(
+            history::patch(at, Some(from), to).unwrap_err().to_string(),
+            history::changes(at, Some(from), to)
+                .unwrap_err()
+                .to_string(),
+            "refused as `changes` refuses it"
+        );
+    }
+    assert_unchanged("the repository", &before, &fingerprint(&repo));
+    scratch.assert_home_untouched();
+}
+
+/// A clone of `repo`, which must allow filters, holding commits and trees and no file.
+fn partial_clone(scratch: &Scratch, repo: &Path) -> PathBuf {
+    let url = format!(
+        "file:///{}",
+        repo.to_str()
+            .unwrap()
+            .replace('\\', "/")
+            .trim_start_matches('/')
+    );
+    let partial = scratch.path("partial");
+    let to = partial.to_str().unwrap();
+    let clone = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
+    scratch.git(scratch.dir.path(), &[&clone[..], &[&url, to]].concat());
+    partial
+}
+
+/// A clone made without file contents would have git fetch each one a diff reads.
+#[test]
+fn a_patch_never_fetches_what_a_partial_clone_lacks() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    scratch.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let partial = partial_clone(&scratch, &repo);
+    let to = partial.to_str().unwrap();
+    // A commit the host has and the clone does not is what git would fetch by its id.
+    write(&repo, "edit.txt", "since the clone\n");
+    let since = scratch.commit(&repo, "since the clone");
+    scratch.git(&repo, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let before = fingerprint(&partial);
+
+    let refused = history::patch(&partial, Some(&past), &change).unwrap_err();
+    assert!(
+        refused.to_string().contains(to),
+        "the refusal names the repository asked: {refused}"
+    );
+    let refused = history::patch(&partial, Some(&past), &since).unwrap_err();
+    assert!(
+        refused.to_string().contains("names no commit present"),
+        "{refused}"
+    );
+    assert_unchanged("the partial clone", &before, &fingerprint(&partial));
+
+    scratch.git(&partial, &["checkout", "--quiet", &past.0]);
+    scratch.git(&partial, &["checkout", "--quiet", &change.0]);
+    assert_eq!(
+        history::patch(&partial, Some(&past), &change).unwrap(),
+        history::patch(&repo, Some(&past), &change).unwrap(),
+        "answered once the files are here"
+    );
+    scratch.assert_home_untouched();
 }
 
 #[test]
@@ -1162,6 +1612,14 @@ fn a_snapshot_that_fails_to_open_leaves_no_directory_behind() {
         write(&awkward, "a.txt", "one\n");
         let only = scratch.commit(&awkward, "only");
         assert_eq!(id_of(&awkward, "HEAD"), only, "it is readable");
+        assert_eq!(
+            history::changes(&awkward, None, &only).unwrap(),
+            vec![Change::Added {
+                path: path("a.txt")
+            }]
+        );
+        let refused = history::patch(&awkward, None, &only).unwrap_err();
+        assert!(refused.to_string().contains("alternates"), "{refused}");
         let refused = Snapshot::open(&awkward, Some(&only));
         assert!(
             matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("alternates")),

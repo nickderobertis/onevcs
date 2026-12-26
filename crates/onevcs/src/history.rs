@@ -32,6 +32,7 @@
 //!     pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool>;
 //!     pub fn is_shallow(repo: &Path) -> Result<bool>;
 //!     pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;
+//!     pub fn patch(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<u8>>;
 //!     pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;
 //!     pub fn commit_facts(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<CommitFacts>>;
 //!
@@ -239,11 +240,16 @@ fn object_name(sha: &Sha) -> Result<&str> {
 
 /// The full id of the commit `rev` names, or `None` where it names none present.
 fn resolve(repo: &Path, rev: &str) -> Result<Option<String>> {
+    resolve_under(repo, rev, &read_env())
+}
+
+fn resolve_under(repo: &Path, rev: &str, env: &[(String, String)]) -> Result<Option<String>> {
     if rev.is_empty() || rev.starts_with('-') {
         return Ok(None);
     }
     let peeled = format!("{rev}^{{commit}}");
-    let output = run(repo, &["rev-parse", "--verify", "--quiet", &peeled])?;
+    let args = ["rev-parse", "--verify", "--quiet", &peeled];
+    let output = git::plain(&args, repo, env, None)?;
     Ok((output.status == 0)
         .then(|| trimmed(&output))
         .filter(|id| !id.is_empty()))
@@ -251,8 +257,12 @@ fn resolve(repo: &Path, rev: &str) -> Result<Option<String>> {
 
 /// The full id of a commit the caller named by id, which must be present.
 fn present(repo: &Path, sha: &Sha) -> Result<String> {
+    present_under(repo, sha, &read_env())
+}
+
+fn present_under(repo: &Path, sha: &Sha, env: &[(String, String)]) -> Result<String> {
     let name = object_name(sha)?;
-    resolve(repo, name)?.ok_or_else(|| {
+    resolve_under(repo, name, env)?.ok_or_else(|| {
         invalid(format!(
             "{name} names no commit present in {}",
             repo.display()
@@ -446,29 +456,129 @@ fn path_of(bytes: &[u8]) -> PathBuf {
     }
 }
 
+/// The comparison [`changes`] and [`patch`] share. The limit is git's own default for how
+/// many files it compares to find edited renames.
+const DIFF_TREE: [&str; 5] = ["diff-tree", "-r", "-M", "-l1000", "--no-ext-diff"];
+
 /// Changes from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
 ///
-/// Paths are repository-relative, with `/` separators on every platform.
+/// Paths are repository-relative, with `/` separators on every platform. They are the
+/// paths [`patch`] names: no attribute, and no configuration of a rename limit or of
+/// submodules to ignore, moves either.
 pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>> {
     require_repository(repo)?;
-    let from = match from {
-        Some(from) => present(repo, from)?,
-        None => empty_tree(repo)?,
-    };
+    let from = from.map(|from| present(repo, from)).transpose()?;
     let to = present(repo, to)?;
-    let args = [
-        "diff-tree",
-        "-r",
-        "-z",
-        "-M",
-        "--name-status",
-        "--no-ext-diff",
-        "--no-textconv",
-        &from,
-        &to,
-    ];
-    let output = checked(repo, &args)?;
-    parse_changes(&output.stdout)
+    let listing = ["-z", "--name-status"];
+    let borrowed = || BorrowedObjects::of(repo)?.diff_tree(&listing, from.as_deref(), &to);
+    let output = match borrowed() {
+        Ok(output) => output,
+        // Read in `repo` itself, git fetches what a partial clone lacks, and answers for a
+        // store that cannot be borrowed, which `patch` refuses.
+        Err(_) => {
+            let empty = empty_tree(repo)?;
+            let from = from.as_deref().unwrap_or(&empty);
+            let args = [&DIFF_TREE[..], &listing, &[from, &to]].concat();
+            let read = checked(repo, &args)?;
+            borrowed().unwrap_or(read.stdout)
+        }
+    };
+    parse_changes(&output)
+}
+
+/// The unified diff from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
+///
+/// It compares the trees [`changes`] does, with the same rename detection, and refuses a
+/// missing revision as it does. The bytes are git's own, with `a/` and `b/` prefixes, no
+/// colour and full object ids, whatever git configuration or attributes this host, the
+/// person or the repository has. A binary file is named as differing, without its
+/// content, and equal trees give no bytes. No host is asked: an object a partial clone
+/// lacks is an `Err`.
+pub fn patch(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<u8>> {
+    require_repository(repo)?;
+    // A partial clone fetches a commit it lacks from its host on the first look, unless
+    // every protocol is refused.
+    let mut offline = read_env();
+    offline.push(("GIT_ALLOW_PROTOCOL".to_owned(), String::new()));
+    let from = from
+        .map(|from| present_under(repo, from, &offline))
+        .transpose()?;
+    let to = present_under(repo, to, &offline)?;
+    BorrowedObjects::of(repo)?.diff_tree(&["-p", "--full-index"], from.as_deref(), &to)
+}
+
+/// A temporary bare repository holding nothing but a loan of `repo`'s objects.
+///
+/// A diff run in `repo` itself answers to its configuration, `info/attributes` and
+/// whichever `.gitattributes` is checked out, some of which no option overrides
+/// (`diff.<driver>.xfuncname`), and fetches what a partial clone lacks.
+struct BorrowedObjects<'a> {
+    repo: &'a Path,
+    dir: tempfile::TempDir,
+}
+
+impl BorrowedObjects<'_> {
+    fn of(repo: &Path) -> Result<BorrowedObjects<'_>> {
+        let objects = git_owned(repo, "objects")?;
+        let format = match ObjectFormat::of(repo)? {
+            ObjectFormat::Sha1 => "\trepositoryformatversion = 0\n",
+            ObjectFormat::Sha256 => {
+                "\trepositoryformatversion = 1\n[extensions]\n\tobjectFormat = sha256\n"
+            }
+        };
+        let dir = tempfile::Builder::new()
+            .prefix("onevcs-diff-")
+            .tempdir()
+            .map_err(|error| invalid(format!("cannot create a diff directory: {error}")))?;
+        let at = dir.path();
+        for name in ["refs", "info"] {
+            let made = at.join(name);
+            std::fs::create_dir(&made).map_err(crate::error::at("create", &made))?;
+        }
+        borrow_objects(&objects, &at.join("objects"))?;
+        for (name, content) in [
+            ("HEAD", "ref: refs/heads/none\n".to_owned()),
+            ("config", format!("[core]\n\tbare = true\n{format}")),
+            // This file outranks every other git reads attributes from, the person's and
+            // the system's included, and `diff` is the one attribute a diff answers to.
+            ("info/attributes", "* !diff\n".to_owned()),
+            ("no-config", String::new()),
+        ] {
+            let file = at.join(name);
+            std::fs::write(&file, content).map_err(crate::error::at("write", &file))?;
+        }
+        Ok(BorrowedObjects { repo, dir })
+    }
+
+    fn diff_tree(&self, options: &[&str], from: Option<&str>, to: &str) -> Result<Vec<u8>> {
+        let mut env = read_env();
+        for (name, value) in [
+            ("GIT_CONFIG_GLOBAL", "no-config"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_COUNT", "0"),
+            ("GIT_CONFIG_PARAMETERS", ""),
+            ("GIT_DIFF_OPTS", ""),
+        ] {
+            env.push((name.to_owned(), value.to_owned()));
+        }
+        let args = ["--git-dir=.", "hash-object", "-t", "tree", "--stdin"];
+        let empty = trimmed(&self.git(&args, &env, Some(b""))?);
+        // Git refuses an inherited value naming a tree this repository lacks, and an empty
+        // one.
+        env.push(("GIT_ATTR_SOURCE".to_owned(), empty.clone()));
+        let trees = [from.unwrap_or(&empty), to];
+        let args = [&["--git-dir=."], &DIFF_TREE[..], options, &trees].concat();
+        Ok(self.git(&args, &env, None)?.stdout)
+    }
+
+    fn git(&self, args: &[&str], env: &[(String, String)], input: Option<&[u8]>) -> Result<Plain> {
+        let output = git::plain(args, self.dir.path(), env, input)?;
+        if output.status == 0 {
+            Ok(output)
+        } else {
+            Err(failed(self.repo, args, &output))
+        }
+    }
 }
 
 /// Read `diff-tree -z --name-status`: a status, then one path, or two for a rename.
@@ -771,13 +881,7 @@ impl Snapshot {
         let _ = std::fs::remove_dir_all(&templates);
 
         let dot_git = self.tree.join(".git");
-        let info = dot_git.join("objects").join("info");
-        std::fs::create_dir_all(&info).map_err(crate::error::at("create", &info))?;
-        let alternates = info.join("alternates");
-        let borrowed =
-            std::path::absolute(objects).map_err(crate::error::at("resolve", objects))?;
-        let line = alternates_line(git::git_path(&borrowed))?;
-        std::fs::write(&alternates, line).map_err(crate::error::at("write", &alternates))?;
+        borrow_objects(objects, &dot_git.join("objects"))?;
         if shallow.is_file() {
             let copied = dot_git.join("shallow");
             std::fs::copy(shallow, &copied).map_err(crate::error::at("copy", shallow))?;
@@ -954,8 +1058,8 @@ fn git_owned(repo: &Path, name: &str) -> Result<PathBuf> {
     })
 }
 
-/// The hash a repository names its objects with, which a snapshot borrowing its store
-/// must name them with too.
+/// The hash a repository names its objects with, which a repository
+/// borrowing its store must name them with too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ObjectFormat {
     Sha1,
@@ -969,7 +1073,7 @@ impl ObjectFormat {
             "sha1" => Ok(ObjectFormat::Sha1),
             "sha256" => Ok(ObjectFormat::Sha256),
             other => Err(invalid(format!(
-                "{} names its objects with {other:?}, which a snapshot cannot borrow",
+                "{} names its objects with {other:?}, which this build cannot borrow",
                 repo.display()
             ))),
         }
@@ -981,6 +1085,16 @@ impl ObjectFormat {
             ObjectFormat::Sha256 => "sha256",
         }
     }
+}
+
+/// Have the object store at `borrower` read `objects` as well, through git's alternates.
+fn borrow_objects(objects: &Path, borrower: &Path) -> Result<()> {
+    let info = borrower.join("info");
+    std::fs::create_dir_all(&info).map_err(crate::error::at("create", &info))?;
+    let alternates = info.join("alternates");
+    let borrowed = std::path::absolute(objects).map_err(crate::error::at("resolve", objects))?;
+    let line = alternates_line(git::git_path(&borrowed))?;
+    std::fs::write(&alternates, line).map_err(crate::error::at("write", &alternates))
 }
 
 /// The one line of an alternates file naming `store`.
@@ -995,7 +1109,7 @@ fn alternates_line(store: &Path) -> Result<String> {
         .filter(|spelled| !spelled.contains(['\n', '\r']) && !spelled.starts_with('"'));
     let Some(spelled) = spelled else {
         return Err(invalid(format!(
-            "{} cannot be named in an alternates file, so no snapshot can borrow it",
+            "{} cannot be named in an alternates file, so its objects cannot be borrowed",
             store.display()
         )));
     };

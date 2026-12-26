@@ -1248,3 +1248,15 @@ exit codes. These were inferred, and the contract's amendment states each as bui
 - **An unknown key of a request is ignored**, as the serde attributes the plan fixed read it.
 - **A path of three segments whose first holds no `github.com` is `no-web-host`**, whether
   it was an identity on another host or a relative path: both have the same answer.
+
+## A commit's patch, and what its statement left to inference
+
+The plan fixed `history::patch`'s signature, prefixes, lack of colour and independence
+from a person's configuration. Three things were inferred, and the contract states each as
+built:
+
+- **Attributes do not apply, a committed `.gitattributes` included.** Git reads that file
+  from whatever is checked out, not from the trees compared, so honouring it would give one
+  commit different bytes on two checkouts, and a text file marked `-diff` no patch at all.
+- **Object ids are written in full**, because git's abbreviation grows with the repository.
+- **An object a partial clone lacks is an `Err`**, since fetching it would contact a host.

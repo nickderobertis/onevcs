@@ -4735,6 +4735,7 @@ fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
     let _: fn(&Path, &Sha, &Sha) -> Result<bool> = history::is_ancestor;
     let _: fn(&Path) -> Result<bool> = history::is_shallow;
     let _: fn(&Path, Option<&Sha>, &Sha) -> Result<Vec<Change>> = history::changes;
+    let _: fn(&Path, Option<&Sha>, &Sha) -> Result<Vec<u8>> = history::patch;
     type Log = fn(&Path, Option<&Sha>, &Sha, bool) -> Result<Vec<Commit>>;
     let _: Log = history::log;
     let _: fn(&Path, Option<&Sha>) -> Result<Snapshot> = Snapshot::open;
@@ -4766,6 +4767,7 @@ fn the_amendment_declares_the_history_module_a_consumer_is_written_against() {
         "pub fn is_ancestor(repo: &Path, ancestor: &Sha, descendant: &Sha) -> Result<bool>;",
         "pub fn is_shallow(repo: &Path) -> Result<bool>;",
         "pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;",
+        "pub fn patch(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<u8>>;",
         "pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;",
         "pub fn open(repo: &Path, at: Option<&Sha>) -> Result<Snapshot>;",
         "pub fn path(&self) -> &Path;",
