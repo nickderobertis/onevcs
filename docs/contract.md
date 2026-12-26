@@ -8294,11 +8294,11 @@ pub mod history {
 
     /// Changes from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
     /// Paths are repository-relative, with `/` separators on every platform.
-    /// Names the paths `patch` does, with the one exception stated below.
+    /// Names the paths `patch` does.
     pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;
 
     /// The unified diff from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
-    /// Names the paths `changes` does, with the one exception stated below.
+    /// Names the paths `changes` does.
     pub fn patch(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<u8>>;
 
     /// The commits reachable from `to` and not from `from` (`from..to`; `None` means all
@@ -8411,12 +8411,10 @@ pub mod history {
   to remove what it points at.
 
 `patch` is additive beside `changes`. It compares the same trees with the same rename
-detection and refuses a missing revision the same way. Both find renames under git's
-default limit of 1000 files, whatever `diff.renameLimit` is configured, so the two name the
-same paths, with one exception: a file that is renamed, *and* converted between CRLF and
-LF line endings in the same comparison, *and* marked `-diff` by an attribute git reads in
-`repo`. Git scores such a file as binary for `changes`, which can list a delete and an add
-where `patch`, applying no attribute, shows a rename. Three things about how it holds:
+detection and refuses a missing revision the same way, and the two name the same paths.
+Neither answers to an attribute, to `diff.renameLimit` (both find renames under git's
+default limit of 1000 files) or to a submodule configured to be ignored. Three things about
+how it holds:
 
 - **The bytes are git's own and nothing on the host moves them.** They carry `a/` and `b/`
   prefixes, no colour and full object ids. No git configuration (the system's, the

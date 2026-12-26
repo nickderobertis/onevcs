@@ -454,47 +454,40 @@ fn path_of(bytes: &[u8]) -> PathBuf {
     }
 }
 
-/// Git's own default for how many files it compares to find edited renames, given to
-/// [`changes`] and [`patch`] alike so that a person's `diff.renameLimit` cannot make the
-/// two name different paths.
-const RENAME_LIMIT: &str = "-l1000";
+/// The comparison [`changes`] and [`patch`] share. The limit is git's own default for how
+/// many files it compares to find edited renames.
+const DIFF_TREE: [&str; 5] = ["diff-tree", "-r", "-M", "-l1000", "--no-ext-diff"];
 
 /// Changes from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
 ///
-/// Paths are repository-relative, with `/` separators on every platform. Renames are
-/// found under git's default limit, whatever `diff.renameLimit` is configured.
-///
-/// It names the paths [`patch`] does, with one exception: a file renamed, converted
-/// between CRLF and LF, and marked `-diff` by an attribute git reads in `repo` can be a
-/// delete and an add here and a rename there, because only this read applies attributes.
+/// Paths are repository-relative, with `/` separators on every platform. They are the
+/// paths [`patch`] names: no attribute, and no configuration of a rename limit or of
+/// submodules to ignore, moves either.
 pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>> {
     require_repository(repo)?;
-    let from = match from {
-        Some(from) => present(repo, from)?,
-        None => empty_tree(repo)?,
-    };
+    let from = from.map(|from| present(repo, from)).transpose()?;
     let to = present(repo, to)?;
-    let args = [
-        "diff-tree",
-        "-r",
-        "-z",
-        "-M",
-        RENAME_LIMIT,
-        "--name-status",
-        "--no-ext-diff",
-        "--no-textconv",
-        &from,
-        &to,
-    ];
-    let output = checked(repo, &args)?;
-    parse_changes(&output.stdout)
+    let listing = ["-z", "--name-status"];
+    let borrowed = || BorrowedObjects::of(repo)?.diff_tree(&listing, from.as_deref(), &to);
+    let output = match borrowed() {
+        Ok(output) => output,
+        // Read in `repo` itself, git fetches what a partial clone lacks, and answers for a
+        // store that cannot be borrowed, which `patch` refuses.
+        Err(_) => {
+            let empty = empty_tree(repo)?;
+            let from = from.as_deref().unwrap_or(&empty);
+            let args = [&DIFF_TREE[..], &listing, &[from, &to]].concat();
+            let read = checked(repo, &args)?;
+            borrowed().unwrap_or(read.stdout)
+        }
+    };
+    parse_changes(&output)
 }
 
 /// The unified diff from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
 ///
 /// It compares the trees [`changes`] does, with the same rename detection, and refuses a
-/// missing revision as it does; the one case where the two name different paths is stated
-/// there. The bytes are git's own, with `a/` and `b/` prefixes, no
+/// missing revision as it does. The bytes are git's own, with `a/` and `b/` prefixes, no
 /// colour and full object ids, whatever git configuration or attributes this host, the
 /// person or the repository has. A binary file is named as differing, without its
 /// content, and equal trees give no bytes. No host is asked: an object a partial clone
@@ -509,7 +502,7 @@ pub fn patch(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<u8>> {
         .map(|from| present_under(repo, from, &offline))
         .transpose()?;
     let to = present_under(repo, to, &offline)?;
-    BorrowedObjects::of(repo)?.patch(from.as_deref(), &to)
+    BorrowedObjects::of(repo)?.diff_tree(&["-p", "--full-index"], from.as_deref(), &to)
 }
 
 /// A temporary bare repository holding nothing but a loan of `repo`'s objects.
@@ -532,9 +525,9 @@ impl BorrowedObjects<'_> {
             }
         };
         let dir = tempfile::Builder::new()
-            .prefix("onevcs-patch-")
+            .prefix("onevcs-diff-")
             .tempdir()
-            .map_err(|error| invalid(format!("cannot create a patch directory: {error}")))?;
+            .map_err(|error| invalid(format!("cannot create a diff directory: {error}")))?;
         let at = dir.path();
         for name in ["refs", "info"] {
             let made = at.join(name);
@@ -545,7 +538,7 @@ impl BorrowedObjects<'_> {
             ("HEAD", "ref: refs/heads/none\n".to_owned()),
             ("config", format!("[core]\n\tbare = true\n{format}")),
             // This file outranks every other git reads attributes from, the person's and
-            // the system's included, and `diff` is the one attribute a patch answers to.
+            // the system's included, and `diff` is the one attribute a diff answers to.
             ("info/attributes", "* !diff\n".to_owned()),
             ("no-config", String::new()),
         ] {
@@ -555,7 +548,7 @@ impl BorrowedObjects<'_> {
         Ok(BorrowedObjects { repo, dir })
     }
 
-    fn patch(&self, from: Option<&str>, to: &str) -> Result<Vec<u8>> {
+    fn diff_tree(&self, options: &[&str], from: Option<&str>, to: &str) -> Result<Vec<u8>> {
         let mut env = read_env();
         for (name, value) in [
             ("GIT_CONFIG_GLOBAL", "no-config"),
@@ -571,18 +564,8 @@ impl BorrowedObjects<'_> {
         // Git refuses an inherited value naming a tree this repository lacks, and an empty
         // one.
         env.push(("GIT_ATTR_SOURCE".to_owned(), empty.clone()));
-        let args = [
-            "--git-dir=.",
-            "diff-tree",
-            "-r",
-            "-M",
-            RENAME_LIMIT,
-            "-p",
-            "--full-index",
-            "--no-ext-diff",
-            from.unwrap_or(&empty),
-            to,
-        ];
+        let trees = [from.unwrap_or(&empty), to];
+        let args = [&["--git-dir=."], &DIFF_TREE[..], options, &trees].concat();
         Ok(self.git(&args, &env, None)?.stdout)
     }
 

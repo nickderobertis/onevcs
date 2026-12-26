@@ -538,10 +538,8 @@ fn a_patch_and_changes_name_the_same_renames_whatever_rename_limit_is_configured
     scratch.assert_home_untouched();
 }
 
-/// The one exception the contract states, held so that it stays exactly that: without the
-/// attribute, or without the line endings changing, the two agree.
 #[test]
-fn changes_and_a_patch_differ_only_on_a_renamed_file_marked_no_diff_whose_line_endings_changed() {
+fn changes_and_a_patch_name_the_same_paths_whatever_attributes_and_ignored_submodules_say() {
     let scratch = Scratch::new();
     let repo = scratch.init("line-endings");
     let text = lines(40, "kept");
@@ -550,28 +548,61 @@ fn changes_and_a_patch_differ_only_on_a_renamed_file_marked_no_diff_whose_line_e
     std::fs::remove_file(repo.join("crlf.txt")).unwrap();
     write(&repo, "lf.txt", &text);
     let lf = scratch.commit(&repo, "renamed and converted to LF");
-    std::fs::remove_file(repo.join("lf.txt")).unwrap();
-    write(&repo, "edited.txt", &format!("{text}and more\n"));
-    let edited = scratch.commit(&repo, "renamed and edited");
+
+    let attributes = "*.txt -diff\n";
+    write(&repo, ".git/info/attributes", attributes);
+    let compared = ["diff-tree", "-r", "-M", "--name-status", &crlf.0, &lf.0];
+    let raw = scratch.git(&repo, &compared);
+    assert_eq!(
+        raw, "D\tcrlf.txt\nA\tlf.txt",
+        "the attribute is one git obeys"
+    );
+    let renamed = vec![Change::Renamed {
+        from: path("crlf.txt"),
+        to: path("lf.txt"),
+    }];
+    assert_eq!(
+        history::changes(&repo, Some(&crlf), &lf).unwrap(),
+        renamed.clone()
+    );
     assert_patch_carries(&scratch, &repo, Some(&crlf), &lf);
 
-    write(&repo, ".git/info/attributes", "*.txt -diff\n");
-    assert_patch_carries(&scratch, &repo, Some(&lf), &edited);
+    // `changes` still answers for a clone made without file contents, and alike.
+    scratch.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let partial = partial_clone(&scratch, &repo);
+    write(&partial, ".git/info/attributes", attributes);
+    history::patch(&partial, Some(&crlf), &lf).expect_err("the files are not here");
     assert_eq!(
-        sorted(history::changes(&repo, Some(&crlf), &lf).unwrap()),
-        vec![
-            Change::Added {
-                path: path("lf.txt")
-            },
-            Change::Deleted {
-                path: path("crlf.txt")
-            },
-        ]
+        history::changes(&partial, Some(&crlf), &lf).unwrap(),
+        renamed
+    );
+    assert_patch_carries(&scratch, &partial, Some(&crlf), &lf);
+
+    let mut pinned = Vec::new();
+    for commit in [&crlf, &lf] {
+        let entry = format!("160000,{},vendored", commit.0);
+        scratch.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+        scratch.git(&repo, &["commit", "--quiet", "-m", "a submodule's commit"]);
+        pinned.push(id_of(&repo, "HEAD"));
+    }
+    write(
+        &repo,
+        ".gitmodules",
+        "[submodule \"vendored\"]\n\tpath = vendored\n\turl = ./vendored\n\tignore = all\n",
+    );
+    let compared = ["diff-tree", "-r", &pinned[0].0, &pinned[1].0];
+    assert_eq!(
+        scratch.git(&repo, &compared),
+        "",
+        "the setting is one git obeys"
     );
     assert_eq!(
-        named_by(&history::patch(&repo, Some(&crlf), &lf).unwrap()),
-        BTreeSet::from([(path("crlf.txt"), path("lf.txt"))])
+        history::changes(&repo, Some(&pinned[0]), &pinned[1]).unwrap(),
+        vec![Change::Modified {
+            path: path("vendored")
+        }]
     );
+    assert_patch_carries(&scratch, &repo, Some(&pinned[0]), &pinned[1]);
     scratch.assert_home_untouched();
 }
 
@@ -755,12 +786,8 @@ fn a_patch_names_a_binary_file_refuses_what_is_missing_and_leaves_the_repository
     scratch.assert_home_untouched();
 }
 
-/// A clone made without file contents would have git fetch each one a diff reads.
-#[test]
-fn a_patch_never_fetches_what_a_partial_clone_lacks() {
-    let scratch = Scratch::new();
-    let Changed { repo, past, change } = changed_history(&scratch);
-    scratch.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+/// A clone of `repo`, which must allow filters, holding commits and trees and no file.
+fn partial_clone(scratch: &Scratch, repo: &Path) -> PathBuf {
     let url = format!(
         "file:///{}",
         repo.to_str()
@@ -772,6 +799,17 @@ fn a_patch_never_fetches_what_a_partial_clone_lacks() {
     let to = partial.to_str().unwrap();
     let clone = ["clone", "--quiet", "--no-checkout", "--filter=blob:none"];
     scratch.git(scratch.dir.path(), &[&clone[..], &[&url, to]].concat());
+    partial
+}
+
+/// A clone made without file contents would have git fetch each one a diff reads.
+#[test]
+fn a_patch_never_fetches_what_a_partial_clone_lacks() {
+    let scratch = Scratch::new();
+    let Changed { repo, past, change } = changed_history(&scratch);
+    scratch.git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let partial = partial_clone(&scratch, &repo);
+    let to = partial.to_str().unwrap();
     // A commit the host has and the clone does not is what git would fetch by its id.
     write(&repo, "edit.txt", "since the clone\n");
     let since = scratch.commit(&repo, "since the clone");
@@ -1525,6 +1563,14 @@ fn a_snapshot_that_fails_to_open_leaves_no_directory_behind() {
         write(&awkward, "a.txt", "one\n");
         let only = scratch.commit(&awkward, "only");
         assert_eq!(id_of(&awkward, "HEAD"), only, "it is readable");
+        assert_eq!(
+            history::changes(&awkward, None, &only).unwrap(),
+            vec![Change::Added {
+                path: path("a.txt")
+            }]
+        );
+        let refused = history::patch(&awkward, None, &only).unwrap_err();
+        assert!(refused.to_string().contains("alternates"), "{refused}");
         let refused = Snapshot::open(&awkward, Some(&only));
         assert!(
             matches!(&refused, Err(onevcs::Error::Invalid { reason }) if reason.contains("alternates")),
