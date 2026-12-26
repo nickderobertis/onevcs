@@ -513,6 +513,31 @@ fn a_patch_applied_to_the_first_tree_gives_the_second_and_names_what_changes_lis
     scratch.assert_home_untouched();
 }
 
+#[test]
+fn a_patch_and_changes_name_the_same_renames_whatever_rename_limit_is_configured() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("renames");
+    let names = [("a.txt", "x.txt"), ("b.txt", "y.txt"), ("c.txt", "z.txt")];
+    for (from, _) in names {
+        write(&repo, from, &lines(20, from));
+    }
+    let past = scratch.commit(&repo, "three files");
+    for (from, to) in names {
+        std::fs::remove_file(repo.join(from)).unwrap();
+        write(&repo, to, &format!("{}and more\n", lines(20, from)));
+    }
+    let moved = scratch.commit(&repo, "each moved and edited");
+    scratch.git(&repo, &["config", "diff.renameLimit", "1"]);
+    let raw = scratch.git(&repo, &["diff-tree", "-r", "-M", &past.0, &moved.0]);
+    assert!(!raw.contains(" R"), "the limit is one git obeys: {raw}");
+
+    let renames = names.map(|(from, to)| (path(from), path(to)));
+    let changes = history::changes(&repo, Some(&past), &moved).unwrap();
+    assert_eq!(listed_by(changes), BTreeSet::from(renames));
+    assert_patch_carries(&scratch, &repo, Some(&past), &moved);
+    scratch.assert_home_untouched();
+}
+
 /// Settings that each move what `git diff` or `git diff-tree` prints, or stop it: the
 /// programs they name do not exist.
 const HOSTILE_DIFF: &str = "[core]

@@ -454,9 +454,15 @@ fn path_of(bytes: &[u8]) -> PathBuf {
     }
 }
 
+/// Git's own default for how many files it compares to find edited renames, given to
+/// [`changes`] and [`patch`] alike so that a person's `diff.renameLimit` cannot make the
+/// two name different paths.
+const RENAME_LIMIT: &str = "-l1000";
+
 /// Changes from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
 ///
-/// Paths are repository-relative, with `/` separators on every platform.
+/// Paths are repository-relative, with `/` separators on every platform. Renames are
+/// found under git's default limit, whatever `diff.renameLimit` is configured.
 pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>> {
     require_repository(repo)?;
     let from = match from {
@@ -469,6 +475,7 @@ pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>
         "-r",
         "-z",
         "-M",
+        RENAME_LIMIT,
         "--name-status",
         "--no-ext-diff",
         "--no-textconv",
@@ -564,6 +571,7 @@ impl BorrowedObjects<'_> {
             "diff-tree",
             "-r",
             "-M",
+            RENAME_LIMIT,
             "-p",
             "--full-index",
             "--no-ext-diff",

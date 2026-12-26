@@ -8409,7 +8409,9 @@ pub mod history {
   to remove what it points at.
 
 `patch` is additive beside `changes`. It compares the same trees with the same rename
-detection and refuses a missing revision the same way. Three things about how it holds:
+detection and refuses a missing revision the same way. Both find renames under git's
+default limit of 1000 files, whatever `diff.renameLimit` is configured, so the two name the
+same paths. Three things about how it holds:
 
 - **The bytes are git's own and nothing on the host moves them.** They carry `a/` and `b/`
   prefixes, no colour and full object ids. No git configuration (the system's, the
