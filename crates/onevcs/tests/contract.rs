@@ -860,6 +860,87 @@ fn the_batched_landing_read_is_declared_as_the_crate_exports_it() {
     }
 }
 
+/// Every enum and function `source` declares, by name, in the tokens a consumer is
+/// written against: signatures, wire attributes, variants, and their fields' types.
+///
+/// A field's own attributes are left out, because the web-link amendment states them in
+/// prose; the documents beside each declaration are what holds those to the types.
+fn enums_and_functions(source: &str) -> BTreeMap<String, String> {
+    use quote::ToTokens;
+    let fields = |fields: &syn::Fields| -> Vec<String> {
+        fields
+            .iter()
+            .map(|field| {
+                let name = field.ident.as_ref().map(ToString::to_string);
+                format!("{name:?}: {}", field.ty.to_token_stream())
+            })
+            .collect()
+    };
+    syn::parse_file(source)
+        .expect("the declarations are Rust")
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            syn::Item::Enum(item) => {
+                let attributes: Vec<String> = item
+                    .attrs
+                    .iter()
+                    .filter(|held| {
+                        held.path().is_ident("serde") || held.path().is_ident("non_exhaustive")
+                    })
+                    .map(|held| held.to_token_stream().to_string())
+                    .collect();
+                let variants: Vec<String> = item
+                    .variants
+                    .iter()
+                    .map(|variant| format!("{} {:?}", variant.ident, fields(&variant.fields)))
+                    .collect();
+                Some((
+                    item.ident.to_string(),
+                    format!(
+                        "{} {attributes:?} {variants:#?}",
+                        item.vis.to_token_stream()
+                    ),
+                ))
+            }
+            syn::Item::Fn(item) => Some((
+                item.sig.ident.to_string(),
+                format!(
+                    "{} {}",
+                    item.vis.to_token_stream(),
+                    item.sig.to_token_stream()
+                ),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_link_amendments_declare_each_enum_and_function_exactly_as_the_crate_does() {
+    let implemented = enums_and_functions(&repo_file("crates/onevcs/src/link.rs"));
+    for (function, names) in [
+        ("file_link", ["FileLink", "UnlinkedReason", "file_link"]),
+        ("web_link", ["LinkAnswer", "LinkRequest", "web_link"]),
+    ] {
+        let block = amendment_block_declaring("rust", &format!("pub fn {function}("));
+        // The contract declares a function without a body, which is no Rust item.
+        let documented = enums_and_functions(&format!("{block}\n").replace(";\n", " {}\n"));
+        assert_eq!(
+            documented.keys().map(String::as_str).collect::<Vec<_>>(),
+            names,
+            "what the amendment declaring `{function}` declares"
+        );
+        for (name, declaration) in documented {
+            assert_eq!(
+                implemented.get(&name),
+                Some(&declaration),
+                "docs/contract.md and src/link.rs declare `{name}` differently"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_file_link_amendment_declares_the_function_and_spells_the_wire_the_types_write() {
     // The engine journals the serialized answer, so the amendment's JSON lines are the
@@ -893,29 +974,41 @@ fn the_file_link_amendment_declares_the_function_and_spells_the_wire_the_types_w
     );
 }
 
-#[test]
-fn the_web_link_amendment_declares_the_surface_and_its_documents_are_what_it_answers() {
-    let declared = amendment_block_declaring("rust", "pub fn web_link(");
+/// Everything `onevcs link` prints for `document`, envelope included.
+fn link_command(document: &Value) -> Value {
+    let home = tempfile::tempdir().expect("a scratch state root");
+    let output = assert_cmd::Command::cargo_bin("onevcs")
+        .expect("the binary is built")
+        .env("ONEVCS_HOME", home.path())
+        .arg("link")
+        .write_stdin(document.to_string())
+        .output()
+        .expect("the binary runs");
     assert!(
-        declared.contains("pub fn web_link(request: &LinkRequest) -> LinkAnswer;"),
-        "the web-link amendment no longer declares the function: {declared}"
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    let _: fn(&onevcs::LinkRequest) -> onevcs::LinkAnswer = onevcs::web_link;
+    serde_json::from_slice(&output.stdout).expect("one JSON document")
+}
+
+#[test]
+fn the_web_link_amendment_s_documents_are_what_the_command_reads_and_prints() {
     let document = |marker: &str| -> Value {
         serde_json::from_str(&amendment_block_declaring("json", marker)).expect("a JSON document")
     };
-    let asked = document("{\"schema_version\": 1, \"requests\": [\n  {\"kind\": \"file\"");
+    let asked = document("\"requests\": [\n  {\"kind\": \"file\"");
     let requests: Vec<onevcs::LinkRequest> =
         serde_json::from_value(asked["requests"].clone()).expect("each is a LinkRequest");
     assert_eq!(
         serde_json::to_value(&requests).expect("serializable"),
-        asked["requests"]
+        asked["requests"],
+        "every key is one a request has"
     );
-    let answers: Vec<onevcs::LinkAnswer> = requests.iter().map(onevcs::web_link).collect();
     assert_eq!(
-        serde_json::to_value(answers).expect("serializable"),
-        document("\"answers\": [\n  {\"url\"")["answers"],
-        "the documented answers are what the documented requests are answered"
+        link_command(&asked),
+        document("\"answers\": [\n  {\"url\""),
+        "the documented response, its version included, is what the command prints"
     );
 }
 
@@ -936,7 +1029,7 @@ fn document_within(text: &str, opening: &str, closing: &str) -> Value {
 }
 
 #[test]
-fn the_help_and_the_readme_spell_link_documents_this_build_reads() {
+fn the_help_and_the_readme_spell_link_documents_this_build_reads_and_prints() {
     let mut cli = Cli::command();
     let help = cli
         .find_subcommand_mut("link")
@@ -952,10 +1045,13 @@ fn the_help_and_the_readme_spell_link_documents_this_build_reads() {
             document["requests"],
             "every key is one a request has"
         );
-        let answers = requests.iter().map(onevcs::web_link);
-        answers
-            .map(|answer| serde_json::to_value(answer).expect("serializable"))
-            .collect()
+        let printed = link_command(&document);
+        let envelope = format!(
+            "{{\"schema_version\": {}, \"answers\": [...]}}",
+            printed["schema_version"]
+        );
+        assert!(text.contains(&envelope), "{envelope} is not in: {text}");
+        printed["answers"].as_array().expect("a list").clone()
     };
     assert!(answered(&repo_file("README.md"))
         .iter()
