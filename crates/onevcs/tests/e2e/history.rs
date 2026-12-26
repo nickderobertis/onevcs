@@ -538,6 +538,55 @@ fn a_patch_and_changes_name_the_same_renames_whatever_rename_limit_is_configured
     scratch.assert_home_untouched();
 }
 
+/// The rename limit `docs/contract.md` states.
+fn documented_rename_limit() -> usize {
+    let contract = crate::support::workspace_root().join("docs/contract.md");
+    let text = std::fs::read_to_string(contract).expect("the contract");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (_, stated) = words
+        .split_once("find renames under git's default limit of ")
+        .expect("the contract states the limit");
+    let (limit, _) = stated.split_once(" files").expect("a count of files");
+    limit.parse().expect("a number")
+}
+
+#[test]
+fn an_edited_rename_is_found_at_the_documented_limit_and_not_one_file_past_it() {
+    let scratch = Scratch::new();
+    let repo = scratch.init("limit");
+    let limit = documented_rename_limit();
+    write(&repo, "old.txt", &lines(20, "moved"));
+    // Too short to resemble what is added, so git compares sizes and reads no content.
+    for n in 1..limit {
+        write(&repo, &format!("gone/{n}"), "short\n");
+    }
+    let past = scratch.commit(&repo, "as many files as the limit");
+
+    std::fs::remove_file(repo.join("old.txt")).unwrap();
+    std::fs::remove_dir_all(repo.join("gone")).unwrap();
+    write(
+        &repo,
+        "new.txt",
+        &format!("{}and more\n", lines(20, "moved")),
+    );
+    let unrelated = lines(40, "unrelated");
+    for n in 1..limit {
+        write(&repo, &format!("made/{n}"), &unrelated);
+    }
+    let at_limit = scratch.commit(&repo, "all replaced by as many");
+    write(&repo, &format!("made/{limit}"), &unrelated);
+    let past_limit = scratch.commit(&repo, "and one more");
+
+    let renamed = (path("old.txt"), path("new.txt"));
+    for (to, found) in [(&at_limit, true), (&past_limit, false)] {
+        let listed = listed_by(history::changes(&repo, Some(&past), to).unwrap());
+        assert_eq!(listed.contains(&renamed), found, "changes, limit {limit}");
+        let named = named_by(&history::patch(&repo, Some(&past), to).unwrap());
+        assert_eq!(named, listed);
+    }
+    scratch.assert_home_untouched();
+}
+
 #[test]
 fn changes_and_a_patch_name_the_same_paths_whatever_attributes_and_ignored_submodules_say() {
     let scratch = Scratch::new();
