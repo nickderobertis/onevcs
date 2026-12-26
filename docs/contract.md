@@ -8296,6 +8296,9 @@ pub mod history {
     /// Paths are repository-relative, with `/` separators on every platform.
     pub fn changes(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<Change>>;
 
+    /// The unified diff from `from`'s tree to `to`'s tree; `from: None` means the empty tree.
+    pub fn patch(repo: &Path, from: Option<&Sha>, to: &Sha) -> Result<Vec<u8>>;
+
     /// The commits reachable from `to` and not from `from` (`from..to`; `None` means all
     /// of `to`'s history), newest first, following only first parents when `first_parent`.
     pub fn log(repo: &Path, from: Option<&Sha>, to: &Sha, first_parent: bool) -> Result<Vec<Commit>>;
@@ -8404,6 +8407,20 @@ pub mod history {
   left holding exactly what the source's holds and a path the source lacks is gone
   from both. A path below a symlink is inside nothing, so the link is never followed
   to remove what it points at.
+
+`patch` is additive beside `changes`. It compares the same trees with the same rename
+detection and refuses a missing revision the same way. Three things about how it holds:
+
+- **The bytes are git's own and nothing on the host moves them.** They carry `a/` and `b/`
+  prefixes, no colour and full object ids. No git configuration (the system's, the
+  person's or the repository's), external diff, text conversion or attribute applies, a
+  committed `.gitattributes` included.
+- **A binary file is named as differing, without its content**, so a patch holding one
+  does not apply. What is binary is git's reading of the content. Two equal trees give no
+  bytes.
+- **It writes nothing in `repo` and contacts no host.** The diff runs in a temporary bare
+  repository borrowing `repo`'s objects, so an object a partial clone lacks is an `Err`
+  rather than a fetch.
 
 The working-tree reads and the change-request history beside them are additive: no
 existing item or answer changes. Seven things about how they hold:

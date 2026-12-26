@@ -1233,3 +1233,15 @@ contract's history section:
 - **An `origin` whose URL is blank is an `Err`**, as for `checkout_state`, not `NoOrigin`.
 - **`detail` is git's message with URL user information and credential-shaped values
   removed**: git prints the URL it was configured with, and a token can be spelled into it.
+
+## A commit's patch, and what its statement left to inference
+
+The plan fixed `history::patch`'s signature, prefixes, lack of colour and independence
+from a person's configuration. Three things were inferred, and the contract states each as
+built:
+
+- **Attributes do not apply, a committed `.gitattributes` included.** Git reads that file
+  from whatever is checked out, not from the trees compared, so honouring it would give one
+  commit different bytes on two checkouts, and a text file marked `-diff` no patch at all.
+- **Object ids are written in full**, because git's abbreviation grows with the repository.
+- **An object a partial clone lacks is an `Err`**, since fetching it would contact a host.
