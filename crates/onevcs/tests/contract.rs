@@ -919,6 +919,62 @@ fn the_web_link_amendment_declares_the_surface_and_its_documents_are_what_it_ans
     );
 }
 
+/// The one document in `text` that opens with `opening` and closes with `closing`.
+fn document_within(text: &str, opening: &str, closing: &str) -> Value {
+    let found: Vec<&str> = text
+        .match_indices(opening)
+        .map(|(at, _)| &text[at..])
+        .collect();
+    let [from] = found[..] else {
+        panic!(
+            "one document opens with {opening:?}, and {} do",
+            found.len()
+        );
+    };
+    let end = from.find(closing).expect("the document closes") + closing.len();
+    serde_json::from_str(&from[..end]).expect("the document is JSON")
+}
+
+#[test]
+fn the_help_and_the_readme_spell_link_documents_this_build_reads() {
+    let mut cli = Cli::command();
+    let help = cli
+        .find_subcommand_mut("link")
+        .expect("the parser takes `link`")
+        .render_long_help()
+        .to_string();
+    let answered = |text: &str| -> Vec<Value> {
+        let document = document_within(text, "{\"schema_version\": 1, \"requests\": [\n", "\n]}");
+        let requests: Vec<onevcs::LinkRequest> =
+            serde_json::from_value(document["requests"].clone()).expect("LinkRequests");
+        assert_eq!(
+            serde_json::to_value(&requests).expect("serializable"),
+            document["requests"],
+            "every key is one a request has"
+        );
+        let answers = requests.iter().map(onevcs::web_link);
+        answers
+            .map(|answer| serde_json::to_value(answer).expect("serializable"))
+            .collect()
+    };
+    assert!(answered(&repo_file("README.md"))
+        .iter()
+        .all(|answer| answer["url"].is_string()));
+    let from_help = answered(&help);
+    assert!(from_help.iter().all(|answer| answer["url"].is_string()));
+    assert_eq!(from_help.len(), 4, "one example of each kind");
+    for reason in [
+        onevcs::UnlinkedReason::NoWebHost,
+        onevcs::UnlinkedReason::Invalid,
+    ] {
+        let spelled = serde_json::to_string(&reason).expect("serializable");
+        assert!(
+            help.contains(&format!("{{\"reason\": {spelled}}}")),
+            "{help}"
+        );
+    }
+}
+
 #[test]
 fn the_worktree_provision_table_is_the_payload_type() {
     let contract = std::fs::read_to_string(

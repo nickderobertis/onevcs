@@ -68,7 +68,7 @@ fn asked_no_host(world: &World, before: usize) {
     assert_eq!(
         world.host_calls().len(),
         before,
-        "a link asked a host: {:?}",
+        "file_link made a host call: {:?}",
         world.host_calls()
     );
 }
@@ -634,6 +634,10 @@ fn recorded_facts() -> Vec<(Value, Value)> {
             json!({ "kind": "change", "repository": identity, "number": 42 }),
             page("pull/42"),
         ),
+        (
+            json!({ "kind": "commit", "repository": identity, "commit": "feat/a#b" }),
+            page("commit/feat/a%23b"),
+        ),
     ];
     for spelling in [
         identity,
@@ -642,6 +646,8 @@ fn recorded_facts() -> Vec<(Value, Value)> {
         "http://github.com:80/acme-corp/recorded",
         "ssh://git@github.com:22/acme-corp/recorded.git",
         "git://github.com/acme-corp/recorded.git",
+        "git+ssh://git@github.com/acme-corp/recorded.git",
+        "ssh+git://git@github.com/acme-corp/recorded.git",
         "git@github.com:acme-corp/recorded.git",
         "git@github.com:/acme-corp/recorded.git",
         "github.com:acme-corp/recorded",
@@ -738,30 +744,6 @@ fn library_answers(requests: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// A directory of stand-ins for every program that could reach a host, each adding a line
-/// to the log [`asked_no_host`] counts and answering nothing.
-fn recorders(world: &World) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let programs = world.path("recorders");
-    std::fs::create_dir_all(&programs).expect("a directory");
-    std::fs::create_dir_all(world.path("gh-state")).expect("a directory");
-    let log = world.path("gh-state/gh-calls.log");
-    for program in ["gh", "git", "ssh", "curl"] {
-        let at = programs.join(program);
-        std::fs::write(
-            &at,
-            format!(
-                "#!/bin/sh\necho \"{program} $*\" >> '{}'\nexit 1\n",
-                log.display()
-            ),
-        )
-        .expect("a recorder");
-        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755))
-            .expect("an executable recorder");
-    }
-    programs
-}
-
 /// Every path under `root`, with its mode, modification time and bytes.
 fn everything_in(root: &Path) -> Vec<(PathBuf, u32, std::time::SystemTime, Option<Vec<u8>>)> {
     use std::os::unix::fs::PermissionsExt;
@@ -787,63 +769,46 @@ fn everything_in(root: &Path) -> Vec<(PathBuf, u32, std::time::SystemTime, Optio
     found
 }
 
-#[test]
-fn recorded_facts_link_alike_by_command_and_library_with_no_checkout_and_no_host_asked() {
-    let world = World::new();
-    inhabit(&world);
-    let programs = recorders(&world);
-    std::env::set_var("PATH", &programs);
-    std::env::set_var("ONEVCS_GH", programs.join("gh"));
-    // The premise: a command that does ask a host is counted.
-    world
-        .onevcs()
-        .env("ONEVCS_GH", programs.join("gh"))
-        .env("GH_TOKEN", "a-stand-in")
-        .args([
-            "host",
-            "run-jobs",
-            "--repo",
-            "acme-corp/recorded",
-            "--run",
-            "1",
-        ])
-        .assert()
-        .failure();
-    let before = world.host_calls().len();
-    assert!(before > 0, "the recorders record");
-
-    let (requests, expected): (Vec<Value>, Vec<Value>) = recorded_facts().into_iter().unzip();
-    let by_command = link_answers(world.onevcs().env("PATH", &programs), &requests);
-    let by_library = library_answers(&requests);
-    assert_eq!(by_command.len(), requests.len());
-    for (index, request) in requests.iter().enumerate() {
-        assert_eq!(by_command[index], expected[index], "the command: {request}");
-        assert_eq!(by_library[index], expected[index], "the library: {request}");
-    }
-    assert!(link_answers(&mut world.onevcs(), &[]).is_empty());
-    asked_no_host(&world, before);
+fn asked_and_answered() -> (Vec<Value>, Vec<Value>) {
+    recorded_facts().into_iter().unzip()
 }
 
-/// The recorders above count what is asked through a program; this counts what a process
-/// asks of the network itself, and sees every file it names. Linux only, as `strace` is.
+#[test]
+fn the_library_links_every_recorded_fact() {
+    let (requests, expected) = asked_and_answered();
+    assert_eq!(library_answers(&requests), expected);
+}
+
+#[test]
+fn the_command_links_every_recorded_fact_as_the_library_does_in_request_order() {
+    let world = World::new();
+    let (requests, expected) = asked_and_answered();
+    assert_eq!(link_answers(&mut world.onevcs(), &requests), expected);
+    assert!(link_answers(&mut world.onevcs(), &[]).is_empty());
+}
+
+/// What a traced process did, counted from outside it.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+struct Did {
+    programs_started: usize,
+    connections_attempted: usize,
+    state_root_named: usize,
+}
+
+/// Neither surface asks any host anything, on a machine holding no checkout of the
+/// repository the facts name. Linux only, as `strace` is.
 #[cfg(target_os = "linux")]
 #[test]
-fn neither_the_command_nor_the_library_opens_a_connection_or_names_the_state_root() {
+fn every_valid_link_is_given_with_no_checkout_and_no_request_attempted_to_any_host() {
     let world = World::new();
     let traced = |name: &str, program: &std::ffi::OsStr, arguments: &[&str], input: &str| {
         let log = world.path(format!("{name}.trace"));
         let base = world.onevcs_std();
         let mut command = assert_cmd::Command::new("strace");
         command
-            .args([
-                "-f",
-                "-qq",
-                "-s",
-                "4096",
-                "-e",
-                "trace=%file,%network",
-                "-o",
-            ])
+            .args(["-f", "-qq", "-s", "4096"])
+            .args(["-e", "trace=%file,%network", "-o"])
             .arg(&log)
             .arg(program)
             .args(arguments)
@@ -858,45 +823,38 @@ fn neither_the_command_nor_the_library_opens_a_connection_or_names_the_state_roo
             .expect("strace runs: `just bootstrap` installs it");
         let trace = std::fs::read_to_string(&log).expect("the trace");
         let count = |call: &str| trace.lines().filter(|line| line.contains(call)).count();
-        let requests = count("AF_INET");
-        let named = count(&world.home().to_string_lossy());
-        (output, count("execve("), requests, named)
+        let did = Did {
+            programs_started: count("execve("),
+            connections_attempted: count("connect(") + count("sendto("),
+            state_root_named: count(&world.home().to_string_lossy()),
+        };
+        (output, did)
     };
-    let binary = world.onevcs_std().get_program().to_owned();
+    let itself_alone = Did {
+        programs_started: 1,
+        connections_attempted: 0,
+        state_root_named: 0,
+    };
 
-    // The premise: a connection a process opens is counted. Nothing listens on port 1.
+    // The premise: a connection a process attempts is counted. Nothing listens on port 1.
     let dial = "exec 3<>/dev/tcp/127.0.0.1/1";
-    let (_, _, dialled, _) = traced("dialled", "bash".as_ref(), &["-c", dial], "");
-    assert!(dialled > 0, "a connection shows in the trace");
+    let (_, dialled) = traced("dialled", "bash".as_ref(), &["-c", dial], "");
+    assert!(dialled.connections_attempted > 0, "{dialled:?}");
 
-    let (requests, expected): (Vec<Value>, Vec<Value>) = recorded_facts().into_iter().unzip();
-    let (output, started, asked, named) =
-        traced("command", &binary, &["link"], &document(&requests));
+    let (requests, expected) = asked_and_answered();
+    let binary = world.onevcs_std().get_program().to_owned();
+    let (output, did) = traced("command", &binary, &["link"], &document(&requests));
     let printed: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
     assert_eq!(printed["answers"], json!(expected));
-    assert_eq!(
-        (started, asked, named),
-        (1, 0, 0),
-        "itself alone, no host, no state"
-    );
+    assert_eq!(did, itself_alone, "the command");
 
+    // The library in a process of its own: the journey above, run by this same binary.
     let suite = std::env::current_exe().expect("this test binary");
     let alone = ["--exact", "link::the_library_links_every_recorded_fact"];
-    let (output, started, asked, named) = traced("library", suite.as_os_str(), &alone, "");
+    let (output, did) = traced("library", suite.as_os_str(), &alone, "");
     let said = String::from_utf8_lossy(&output.stdout);
     assert!(said.contains("1 passed"), "the library was asked: {said}");
-    assert_eq!(
-        (started, asked, named),
-        (1, 0, 0),
-        "itself alone, no host, no state"
-    );
-}
-
-/// What the traced journey above runs as a process of its own.
-#[test]
-fn the_library_links_every_recorded_fact() {
-    let (requests, expected): (Vec<Value>, Vec<Value>) = recorded_facts().into_iter().unzip();
-    assert_eq!(library_answers(&requests), expected);
+    assert_eq!(did, itself_alone, "the library");
 }
 
 #[test]
@@ -967,13 +925,14 @@ fn links_are_answered_with_no_git_or_gh_and_a_state_directory_nobody_may_write()
     let premise = std::fs::write(world.home().join("probe"), "");
     let before = everything_in(&world.home());
 
-    let (requests, expected): (Vec<Value>, Vec<Value>) = recorded_facts().into_iter().unzip();
+    let (requests, expected) = asked_and_answered();
     let mut command = world.onevcs();
     command
         .env("PATH", &nothing)
         .env_remove("ONEVCS_GH")
-        // A bound the git-running commands refuse to start over: nothing here runs git.
-        .env("ONEVCS_GIT_TIMEOUT", "never");
+        // Bounds every command that runs git or takes a lock refuses to start over.
+        .env("ONEVCS_GIT_TIMEOUT", "never")
+        .env("ONEVCS_LOCK_TIMEOUT_SECONDS", "never");
     let output = command
         .arg("link")
         .write_stdin(document(&requests))
@@ -1037,4 +996,21 @@ fn input_that_is_not_a_link_document_is_refused_saying_where() {
         );
         assert!(said.contains(named), "{input}: {said}");
     }
+}
+
+#[test]
+fn a_standard_input_that_cannot_be_read_is_refused() {
+    let world = World::new();
+    // Reading a directory is an error of the read itself.
+    let directory = std::fs::File::open(world.path("")).expect("a directory opens");
+    let output = world
+        .onevcs_std()
+        .arg("link")
+        .stdin(directory)
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(output.stdout.is_empty());
+    assert!(said.contains("cannot read standard input"), "{said}");
 }

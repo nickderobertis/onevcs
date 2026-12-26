@@ -136,6 +136,9 @@ pub enum LinkRequest {
 /// What [`web_link`] answers: the page's address, or why there is none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+// llmlint: ignore-block[invalid_states_unrepresentable] the shape is the plan's, shared
+// with the programs that read it: a plain address, and the reason vocabulary `file_link`
+// answers in too. Only `web_link` makes one, and it keeps both to what is said below.
 pub enum LinkAnswer {
     /// The page's address.
     Linked {
@@ -148,6 +151,7 @@ pub enum LinkAnswer {
         reason: UnlinkedReason,
     },
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// How many `origin` remotes are followed from the worktree to the repository whose
 /// own origin is the identity's: a session clone's origin is its execution checkout,

@@ -150,17 +150,22 @@ pub enum Command {
     },
     /// Answer the web address of files, commits, comparisons and change requests.
     ///
-    /// Reads `{"schema_version": 1, "requests": [...]}` on standard input and prints
-    /// `{"schema_version": 1, "answers": [...]}`, one answer per request in order. A request
-    /// is `{"kind": "file", "repository": R, "revision": V, "path": P, "lines": [FIRST, LAST]}`
-    /// (`lines` optional), `{"kind": "commit", "repository": R, "commit": C}`,
-    /// `{"kind": "compare", "repository": R, "base": B, "head": H}` or
-    /// `{"kind": "change", "repository": R, "number": N}`, where R is `host/owner/name` or a
-    /// git remote address. An answer is `{"url": ...}`, or `{"reason": ...}`: `no-web-host`
-    /// or `invalid`.
+    /// Reads a document of requests on standard input:
+    ///
+    /// {"schema_version": 1, "requests": [
+    ///   {"kind": "file", "repository": "github.com/owner/repo", "revision": "v1.2.0", "path": "src/lib.rs", "lines": [3, 9]},
+    ///   {"kind": "commit", "repository": "github.com/owner/repo", "commit": "0123abc"},
+    ///   {"kind": "compare", "repository": "github.com/owner/repo", "base": "v1.1.0", "head": "v1.2.0"},
+    ///   {"kind": "change", "repository": "git@github.com:owner/repo.git", "number": 42}
+    /// ]}
+    ///
+    /// and prints {"schema_version": 1, "answers": [...]}, one answer per request in
+    /// order: {"url": "..."}, or {"reason": "no-web-host"} or {"reason": "invalid"}.
+    /// A repository is host/owner/name or a git remote address, and "lines" is optional.
     ///
     /// Exits 0 whenever the input could be read and 2 when it could not. No host is
     /// contacted, no git is started, and nothing under the state root is read or written.
+    #[command(verbatim_doc_comment)]
     Link,
     /// Run the real `gh` with these arguments, recording each GitHub request it makes.
     ///
