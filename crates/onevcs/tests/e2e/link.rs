@@ -999,6 +999,31 @@ fn input_that_is_not_a_link_document_is_refused_saying_where() {
 }
 
 #[test]
+fn a_key_this_build_does_not_know_changes_no_answer() {
+    let world = World::new();
+    let (requests, expected) = asked_and_answered();
+    let newer: Vec<Value> = requests
+        .into_iter()
+        .map(|mut request| {
+            request["added_later"] = json!({ "nested": [1] });
+            request
+        })
+        .collect();
+    let output = world
+        .onevcs()
+        .arg("link")
+        .write_stdin(
+            json!({ "schema_version": 1, "requests": newer, "added_later": true }).to_string(),
+        )
+        .output()
+        .expect("the binary runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), &*said), (Some(0), ""));
+    let printed: Value = serde_json::from_slice(&output.stdout).expect("one JSON document");
+    assert_eq!(printed, json!({ "schema_version": 1, "answers": expected }));
+}
+
+#[test]
 fn a_standard_input_that_cannot_be_read_is_refused() {
     let world = World::new();
     // Reading a directory is an error of the read itself.

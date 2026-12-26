@@ -685,7 +685,6 @@ fn regular_blob_at(repo: &Path, commit: &str, path: &str) -> Result<Option<Strin
     Ok(None)
 }
 
-/// [`encode`] each `/`-separated segment of `path`, the separators kept.
 fn encode_segments(path: &str) -> String {
     path.split('/').map(encode).collect::<Vec<_>>().join("/")
 }
