@@ -100,6 +100,8 @@ use std::ffi::{OsStr, OsString};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{invalid, Error, Result};
 use crate::git::{self, Plain};
 use crate::host::Sha;
@@ -1284,7 +1286,8 @@ pub fn shallow_remedy(repo: &Path) -> Result<Option<String>> {
 
 /// A change request's number on the host of `repo`'s `origin` remote (on GitHub, a
 /// pull request's number).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ChangeNumber(pub NonZeroU64);
 
 /// What [`fetch_changes`] answered for one requested change request.

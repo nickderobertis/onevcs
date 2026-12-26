@@ -305,6 +305,21 @@ integration posted as a check run or a commit status is invisible to such a toke
 and a credential that can read neither source is refused rather than reported as
 having no checks.
 
+### Links from recorded facts
+
+`onevcs link` turns a recorded repository, commit, path or change number into its web
+page's address, many in one call, with no checkout and no request to the host:
+
+```sh
+echo '{"schema_version": 1, "requests": [
+  {"kind": "file", "repository": "github.com/owner/repo", "revision": "v1.2.0", "path": "src/lib.rs", "lines": [3, 9]},
+  {"kind": "change", "repository": "git@github.com:owner/repo.git", "number": 42}
+]}' | onevcs link
+```
+
+It prints `{"schema_version": 1, "answers": [...]}` in request order, each answer a `url`
+or a `reason` there is none. `onevcs::web_link` is the library form.
+
 ### Read-only host queries
 
 `onevcs host` answers, as one versioned JSON document, the questions a CI/CD time budget

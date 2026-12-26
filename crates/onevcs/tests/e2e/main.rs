@@ -268,6 +268,7 @@ mod lifecycle;
 // `file_link` has no command: a linking consumer asks it at dispatch, so its journeys
 // call it in process over real git, a real bare origin and real sessions. Unix only:
 // it builds on `world.rs` and `library.rs`, and makes symlinks and a mode-000 file.
+// `onevcs link` and `web_link` are driven beside it, the command as a subprocess.
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod link;

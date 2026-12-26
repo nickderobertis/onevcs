@@ -8349,7 +8349,7 @@ pub mod history {
     pub fn shallow_remedy(repo: &Path) -> Result<Option<String>>;
 
     /// A change request's number on the host of `repo`'s `origin` remote
-    /// (on GitHub, a pull request's number).
+    /// (on GitHub, a pull request's number). Serialized as the number.
     pub struct ChangeNumber(pub NonZeroU64);
 
     /// The head of change request `change` as `repo` already holds it, read with no
@@ -8507,6 +8507,7 @@ pub enum UnlinkedReason {
     NoWebHost,         // the worktree's identity is a local path, or a host onevcs builds no web link for
     NotOnHost,         // no commit the GitHub origin carries holds these bytes at this path
     Unreadable,        // the file, or git, could not be read
+    Invalid,           // `web_link`'s alone (its amendment below): a malformed value, which `file_link` never answers
 }
 ```
 
@@ -9270,6 +9271,83 @@ pub fn checkout_state(repo: &Path) -> Result<CheckoutState>;
   exactly as it found it.
 - **What is not a checkout is refused as `Invalid`**: a path outside any git repository,
   and a checkout whose `HEAD` names no commit yet.
+
+Event kinds added: none.
+
+## Amendment: recorded facts are turned into web addresses: `web_link` and `onevcs link`
+
+A program that kept a repository, a commit, a path or a change number, and no longer has
+the checkout, points a person at the page it was about without learning how a code host
+spells its pages. `file_link` above keeps its behaviour: it proves what a live worktree's
+file links to, and this proves nothing about what the host carries. Additive:
+`UnlinkedReason` gains `Invalid`, and `history::ChangeNumber` is serialized, as its number.
+
+```rust
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum LinkRequest {
+    File    { repository: String, revision: String, path: String, lines: Option<(u32, u32)> }, // 1-based, inclusive
+    Commit  { repository: String, commit: String },
+    Compare { repository: String, base: String, head: String },
+    Change  { repository: String, number: ChangeNumber },
+}
+#[serde(untagged)]
+pub enum LinkAnswer { Linked { url: String }, Unlinked { reason: UnlinkedReason } }
+pub fn web_link(request: &LinkRequest) -> LinkAnswer;
+```
+
+```
+onevcs link
+```
+
+It takes no arguments. It reads the first document below on standard input and
+prints the second, one answer per request in order; `lines` is optional.
+
+```json
+{"schema_version": 1, "requests": [
+  {"kind": "file", "repository": "github.com/acme-corp/hosted", "revision": "v1.2.0", "path": "docs/with space.md", "lines": [3, 9]},
+  {"kind": "file", "repository": "github.com/acme-corp/hosted", "revision": "main", "path": "README.md"},
+  {"kind": "commit", "repository": "https://github.com/acme-corp/hosted.git", "commit": "0123456789abcdef0123456789abcdef01234567"},
+  {"kind": "compare", "repository": "ssh://git@github.com/acme-corp/hosted.git", "base": "v1.1.0", "head": "v1.2.0"},
+  {"kind": "change", "repository": "git@github.com:acme-corp/hosted.git", "number": 42},
+  {"kind": "change", "repository": "/srv/git/hosted.git", "number": 42},
+  {"kind": "commit", "repository": "github.com/acme-corp/hosted", "commit": "not a commit"}
+]}
+```
+
+```json
+{"schema_version": 1, "answers": [
+  {"url": "https://github.com/acme-corp/hosted/blob/v1.2.0/docs/with%20space.md?plain=1#L3-L9"},
+  {"url": "https://github.com/acme-corp/hosted/blob/main/README.md"},
+  {"url": "https://github.com/acme-corp/hosted/commit/0123456789abcdef0123456789abcdef01234567"},
+  {"url": "https://github.com/acme-corp/hosted/compare/v1.1.0...v1.2.0"},
+  {"url": "https://github.com/acme-corp/hosted/pull/42"},
+  {"reason": "no-web-host"},
+  {"reason": "invalid"}
+]}
+```
+
+- **`repository` is a normalized identity (`host/owner/name`) or any remote address git
+  accepts**: `https`, `http`, `ssh` and `git` URLs, and `[user@]host:owner/name.git`. A
+  host this build builds no link for (any but `github.com`) and a local path answer
+  `no-web-host`.
+- **`invalid` is a value that cannot be what its field names**: a `github.com` address
+  that names no `owner/name`; a revision (`revision`, `commit`, `base`, `head`) that git
+  would take neither as a commit id nor as a branch or tag name, so `HEAD~1` is one; a
+  path that is not repository-relative, or has an empty, `.` or `..` segment; and lines
+  that start at 0 or end before they start. One refused request leaves the others
+  answered. Whether the page exists is not asked.
+- **A credential inside a remote address never appears in an answer**, nor in anything the
+  command says: a refusal names where the document is wrong and quotes none of it.
+- **Each segment of a path or a revision is percent-encoded**, as `file_link` encodes a
+  path. A link to lines carries `plain=1`, because GitHub renders some files, Markdown
+  among them, as documents with no lines to point at.
+- **The command exits 0 whenever the input could be read, whatever was answered, and 2
+  when it could not**, printing nothing on standard output: input that is not JSON, another
+  `schema_version`, no `requests` list, or a request that is not a `LinkRequest` (an
+  unknown `kind`, a missing field, a value of another type, a change number of 0), which
+  is named by its position from 0. A key this build does not know is ignored.
+- **Neither contacts a host, starts git, or reads or writes onevcs's state directory**, so
+  both answer after the checkout is gone, with no `git` or `gh` installed.
 
 Event kinds added: none.
 

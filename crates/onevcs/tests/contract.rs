@@ -889,7 +889,33 @@ fn the_file_link_amendment_declares_the_function_and_spells_the_wire_the_types_w
             onevcs::UnlinkedReason::NoWebHost,
             onevcs::UnlinkedReason::Unreadable,
         ],
-        "the amendment spells every reason word the type writes"
+        "the amendment spells every reason word `file_link` answers"
+    );
+}
+
+#[test]
+fn the_web_link_amendment_declares_the_surface_and_its_documents_are_what_it_answers() {
+    let declared = amendment_block_declaring("rust", "pub fn web_link(");
+    assert!(
+        declared.contains("pub fn web_link(request: &LinkRequest) -> LinkAnswer;"),
+        "the web-link amendment no longer declares the function: {declared}"
+    );
+    let _: fn(&onevcs::LinkRequest) -> onevcs::LinkAnswer = onevcs::web_link;
+    let document = |marker: &str| -> Value {
+        serde_json::from_str(&amendment_block_declaring("json", marker)).expect("a JSON document")
+    };
+    let asked = document("{\"schema_version\": 1, \"requests\": [\n  {\"kind\": \"file\"");
+    let requests: Vec<onevcs::LinkRequest> =
+        serde_json::from_value(asked["requests"].clone()).expect("each is a LinkRequest");
+    assert_eq!(
+        serde_json::to_value(&requests).expect("serializable"),
+        asked["requests"]
+    );
+    let answers: Vec<onevcs::LinkAnswer> = requests.iter().map(onevcs::web_link).collect();
+    assert_eq!(
+        serde_json::to_value(answers).expect("serializable"),
+        document("\"answers\": [\n  {\"url\"")["answers"],
+        "the documented answers are what the documented requests are answered"
     );
 }
 
@@ -4013,6 +4039,7 @@ fn operation_of() -> Vec<(&'static str, &'static str)> {
             operation!(onevcs::host_query::merged_change),
         ),
         ("host schema", operation!(onevcs::host_query::host_schema)),
+        ("link", operation!(onevcs::web_link)),
         ("gh", operation!(onevcs::usage::pass_through)),
         ("usage report", operation!(onevcs::usage::report)),
         ("usage compact", operation!(onevcs::usage::compact)),
@@ -8306,7 +8333,7 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
     // And what says nothing asks GitHub nothing: it reads or writes this host's own records,
     // a file or a package registry. `reclaim` is `retire` in another mode, and says that;
     // what `gh` asks behind the shim is its own caller's.
-    const SILENT: [&str; 23] = [
+    const SILENT: [&str; 24] = [
         "session adopt",
         "session holders",
         "recoverable",
@@ -8326,6 +8353,7 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
         "boundary schema",
         "rules apply",
         "host schema",
+        "link",
         "gh",
         "usage compact",
         "usage shim install",

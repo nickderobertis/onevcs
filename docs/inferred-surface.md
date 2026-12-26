@@ -1233,3 +1233,18 @@ contract's history section:
 - **An `origin` whose URL is blank is an `Err`**, as for `checkout_state`, not `NoOrigin`.
 - **`detail` is git's message with URL user information and credential-shaped values
   removed**: git prints the URL it was configured with, and a token can be spelled into it.
+
+## Links from recorded facts, and what their statement left to inference
+
+The plan fixed `LinkRequest`, `LinkAnswer`, `web_link`, the command's two documents and its
+exit codes. These were inferred, and the contract's amendment states each as built:
+
+- **A link to lines carries `?plain=1`**, for every file rather than by extension: GitHub's
+  rendered view of a Markdown file has no lines, and the parameter changes no other page.
+- **`commit` takes any revision**, since a value that cannot be a revision is what the plan
+  calls `invalid`, and a branch or tag name can be one.
+- **A change number of 0 is unreadable input, exit 2**, because `ChangeNumber` cannot hold
+  one; so is any other request that is not a `LinkRequest`.
+- **An unknown key of a request is ignored**, as the serde attributes the plan fixed read it.
+- **A path of three segments whose first holds no `github.com` is `no-web-host`**, whether
+  it was an identity on another host or a relative path: both have the same answer.

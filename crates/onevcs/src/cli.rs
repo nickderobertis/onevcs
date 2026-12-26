@@ -148,6 +148,20 @@ pub enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// Answer the web address of files, commits, comparisons and change requests.
+    ///
+    /// Reads `{"schema_version": 1, "requests": [...]}` on standard input and prints
+    /// `{"schema_version": 1, "answers": [...]}`, one answer per request in order. A request
+    /// is `{"kind": "file", "repository": R, "revision": V, "path": P, "lines": [FIRST, LAST]}`
+    /// (`lines` optional), `{"kind": "commit", "repository": R, "commit": C}`,
+    /// `{"kind": "compare", "repository": R, "base": B, "head": H}` or
+    /// `{"kind": "change", "repository": R, "number": N}`, where R is `host/owner/name` or a
+    /// git remote address. An answer is `{"url": ...}`, or `{"reason": ...}`: `no-web-host`
+    /// or `invalid`.
+    ///
+    /// Exits 0 whenever the input could be read and 2 when it could not. No host is
+    /// contacted, no git is started, and nothing under the state root is read or written.
+    Link,
     /// Run the real `gh` with these arguments, recording each GitHub request it makes.
     ///
     /// What `gh` reads, writes and exits with is untouched. `onevcs usage shim install` puts
@@ -241,6 +255,7 @@ impl Command {
                 BoundaryCommand::Schema(_) => "boundary schema",
             },
             Command::Export(_) => "export",
+            Command::Link => "link",
             Command::Host { command } => match command {
                 HostCommand::ReleaseChanges(_) => "host release-changes",
                 HostCommand::ChangeChecks(_) => "host change-checks",
