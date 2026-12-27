@@ -945,12 +945,10 @@ fn after_an_early_lift_work_still_running_holds_the_did_not_rerun_ending_and_arm
     }
 }
 
-/// A skipped run of `gate`, reported by `workflow` where the host names one.
 fn skip(workflow: Option<&str>, run: u32) -> Check {
     run_of("gate", workflow, Some("skipped"), run)
 }
 
-/// A run of `gate` that passed.
 fn pass(workflow: Option<&str>, run: u32) -> Check {
     run_of("gate", workflow, Some("success"), run)
 }
