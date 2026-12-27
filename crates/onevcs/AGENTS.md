@@ -446,7 +446,7 @@ the gate again and recorded a second `push` for one head (`tests/e2e/republicati
 `preserve.rs` is `onevcs preserve`, and it is the only verb here that reaches a remote
 without publishing anything. It puts an unpublished branch on its identity's origin
 under its own name so that the work outlives the host, and a shutdown is what reaches
-for it. Five things are easy to undo.
+for it. Six things are easy to undo.
 
 - **Every absence in it is load-bearing.** No change request, no merge path, no base
   touched, nothing forced, no provenance marker cleared and no attestation written — a
@@ -475,6 +475,11 @@ for it. Five things are easy to undo.
   failed to understand as a branch that is nowhere, so `status` matches the three words
   `preserve.rs` spells once (`PUSHED`, `ALREADY_ON_ORIGIN`, `NO_REMOTE`) and records an
   origin for exactly the two that reached one.
+- **A sealed attempt blocks it by its commits, never by its branch name.** Only the open,
+  unsuperseded holder refuses by name; every other unreleased attempt refuses where the
+  pinned head reaches a commit it made (`sealed::refuse_unreleased_commits`). Those are
+  recorded at close (`sealed_commits`), because a later attempt overwrites the bundle. A
+  record without them is judged by elimination: unknown is never "not carried".
 - **A preserving push updates the pushing repository's own `origin/<branch>`**, which
   is what `git::unpublished_branches` measures a branch against — so `vcs::collect`
   lists the union of that answer with the branches this host's own records say it

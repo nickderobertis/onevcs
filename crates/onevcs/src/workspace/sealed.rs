@@ -1,7 +1,14 @@
 //! Placement and the explicit, tree-bound crossing out of a caller-owned root.
 
+use std::collections::HashSet;
+
+use super::sealing::Bundle;
 use super::*;
 use crate::provenance;
+
+/// Where a sealed clone keeps the shared branch's tip as it stood at the open: history
+/// already in shared space, which a session continuing it did not make.
+const SHARED_START: &str = "refs/onevcs/sealed-start";
 
 pub(crate) fn open(registry: &Registry, request: &SessionRequest, root: &Path) -> Result<Opening> {
     if !root.is_absolute() {
@@ -93,6 +100,18 @@ pub(crate) fn open(registry: &Registry, request: &SessionRequest, root: &Path) -
         git::clone_sharing(&execution, &clone, &origin, &base)?;
         let base_commit = git::tip(&clone, &integrated_base(&clone, &base))
             .ok_or_else(|| error::invalid(format!("sealed session base {base:?} has no commit")))?;
+        let shared = git::tip(&execution, &format!("refs/heads/{branch}")).is_some();
+        if shared {
+            git::checked(
+                &[
+                    "fetch",
+                    "--no-tags",
+                    &git::git_path(&execution).to_string_lossy(),
+                    &format!("refs/heads/{branch}:{SHARED_START}"),
+                ],
+                Some(&clone),
+            )?;
+        }
         if let Some(bundle) = &bundle {
             git::checked(
                 &[
@@ -104,16 +123,8 @@ pub(crate) fn open(registry: &Registry, request: &SessionRequest, root: &Path) -
                 Some(&clone),
             )?;
             git::worktree_add_existing(&clone, &worktree, &branch)?;
-        } else if git::tip(&execution, &format!("refs/heads/{branch}")).is_some() {
-            git::checked(
-                &[
-                    "fetch",
-                    "--no-tags",
-                    &git::git_path(&execution).to_string_lossy(),
-                    &format!("refs/heads/{branch}:refs/heads/{branch}"),
-                ],
-                Some(&clone),
-            )?;
+        } else if shared {
+            git::update_ref(&clone, &format!("refs/heads/{branch}"), SHARED_START)?;
             git::worktree_add_existing(&clone, &worktree, &branch)?;
         } else {
             git::worktree_add(&clone, &worktree, &branch, &base_commit)?;
@@ -173,6 +184,121 @@ pub(crate) fn refuse_unreleased(record: &Record) -> Result<()> {
         return Err(error::invalid(
             "not-released: release the sealed session before exporting it",
         ));
+    }
+    Ok(())
+}
+
+/// The commits a sealed session's branch holds that shared space did not already have.
+fn own_commits(record: &Record) -> Result<Vec<git::ObjectId>> {
+    let integrated = integrated_base(&record.clone, &record.base);
+    let shared: Vec<&str> = record
+        .sealing
+        .base()
+        .into_iter()
+        .chain([integrated.as_str(), SHARED_START])
+        .filter(|revision| git::tip(&record.clone, revision).is_some())
+        .collect();
+    listed(
+        &record.clone,
+        &format!("refs/heads/{}", record.branch),
+        &shared,
+    )
+}
+
+fn listed(repo: &Path, tip: &str, not: &[&str]) -> Result<Vec<git::ObjectId>> {
+    git::commits_with_parents(repo, tip, not)?
+        .into_iter()
+        .map(|(commit, _)| {
+            git::ObjectId::parse(&commit)
+                .ok_or_else(|| error::invalid("git listed an incomplete commit object ID"))
+        })
+        .collect()
+}
+
+/// Refuse where the session holding this branch now is sealed and unreleased. A closed
+/// attempt, or one a retry superseded, holds nothing: [`refuse_unreleased_commits`]
+/// judges those by their commits.
+pub(crate) fn refuse_unreleased_holder(
+    records: &[Record],
+    identity: &str,
+    branch: &str,
+) -> Result<()> {
+    records
+        .iter()
+        .filter(|record| {
+            record.identity == identity
+                && *record.branch == *branch
+                && record.state == Lifecycle::Open
+                && record.retried_by.is_none()
+        })
+        .try_for_each(refuse_unreleased)
+}
+
+/// Refuse where pushing `head` out of `from` would carry an unreleased sealed session's
+/// commits, whichever branch that session is on.
+///
+/// An attempt whose commits nothing recorded is judged only on its own branch, and by
+/// elimination: it is refused unless everything the push carries is a released commit
+/// or was shared when a session opened. On another branch it is passed over, since
+/// refusing there would let one old record hold up every branch of the repository.
+pub(crate) fn refuse_unreleased_commits(
+    records: &[Record],
+    identity: &str,
+    branch: &str,
+    from: &Path,
+    base: &str,
+    head: &git::ObjectId,
+) -> Result<()> {
+    let (released, unreleased): (Vec<&Record>, Vec<&Record>) = records
+        .iter()
+        .filter(|record| record.identity == identity && record.sealing.root().is_some())
+        .partition(|record| record.sealing.is_released());
+    if unreleased.is_empty() {
+        return Ok(());
+    }
+    let released_commits: HashSet<&git::ObjectId> = released
+        .iter()
+        .filter_map(|record| record.sealing.released_commit())
+        .collect();
+    let carried_beyond = |shared: &[&str]| -> Result<HashSet<git::ObjectId>> {
+        let shared: Vec<&str> = shared
+            .iter()
+            .copied()
+            .filter(|revision| git::tip(from, revision).is_some())
+            .collect();
+        Ok(listed(from, head.as_str(), &shared)?
+            .into_iter()
+            .filter(|commit| !released_commits.contains(commit))
+            .collect())
+    };
+    let origin_base = format!("origin/{base}");
+    let carried = carried_beyond(&[&origin_base])?;
+    if carried.is_empty() {
+        return Ok(());
+    }
+    for record in unreleased {
+        let commits = match record.sealing.closed_commits() {
+            Some(commits) => Some(commits.to_vec()),
+            // A clone that is gone or unreadable is an attempt with nothing recorded.
+            None => own_commits(record).ok(),
+        };
+        let carries = match commits {
+            Some(commits) => commits.iter().any(|commit| carried.contains(commit)),
+            None if *record.branch == *branch => {
+                let shared: Vec<&str> = released
+                    .iter()
+                    .copied()
+                    .chain([record])
+                    .filter_map(|opened| opened.sealing.base())
+                    .chain([origin_base.as_str()])
+                    .collect();
+                !carried_beyond(&shared)?.is_empty()
+            }
+            None => false,
+        };
+        if carries {
+            refuse_unreleased(record)?;
+        }
     }
     Ok(())
 }
@@ -326,7 +452,7 @@ pub(crate) fn close(record: &Record) -> Result<Record> {
         return Err(occupied(record, &occupants));
     }
     let mut stream = Stream::open(&record.token)?;
-    let mut bundle_path = None;
+    let mut bundled = None;
     if !record.sealing.is_released() {
         commit_work(record)?;
         let root = record
@@ -346,7 +472,10 @@ pub(crate) fn close(record: &Record) -> Result<Record> {
             ],
             Some(&record.clone),
         )?;
-        bundle_path = Some(path);
+        bundled = Some(Bundle {
+            commits: Some(own_commits(record)?),
+            path,
+        });
     } else if record.worktree.is_dir() {
         let handed = preserve_and_hand_back(record, &mut stream)?;
         if !handed.copied {
@@ -359,12 +488,15 @@ pub(crate) fn close(record: &Record) -> Result<Record> {
         .map_err(error::at("remove sealed run at", &record.run_root))?;
     stream.emit(
         EventKind::SessionClosed,
-        object(json!({"token": record.token, "sealed_bundle": bundle_path})),
+        object(json!({
+            "token": record.token,
+            "sealed_bundle": bundled.as_ref().map(|bundle| &bundle.path),
+        })),
     );
     update(&record.token, |stored| {
         stored.state = Lifecycle::Closed;
         if let Sealing::Unreleased { bundle, .. } = &mut stored.sealing {
-            *bundle = bundle_path;
+            *bundle = bundled;
         }
     })
 }

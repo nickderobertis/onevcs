@@ -8234,7 +8234,14 @@ The subject must be one nonempty line and the message must contain no NUL. A sec
 release of an already released session is refused.
 
 Publishing, preserving or describing an unreleased sealed session refuses with
-`not-released` before touching any remote. After release, publication and close
+`not-released` before touching any remote. `preserve` names a branch rather than a
+session, so it refuses where the open session holding that branch is sealed and
+unreleased, or where the head it would push reaches a commit of any unreleased sealed
+session of the repository. A closed attempt, or one a retry superseded, whose commits
+that head does not reach refuses nothing. Where an attempt's commits are not recorded
+and its clone cannot be read, `preserve` of its own branch goes ahead only if every
+commit the push carries is a released one or was already shared when a sealed session
+opened; other branches are not held up by it. After release, publication and close
 behave as for a shared session on the released branch. Closing a released sealed
 session also removes its original clone and worktree beneath the sealed root.
 
@@ -8249,8 +8256,12 @@ continues that history. Sweep and reclaim never read or delete under a sealed ro
 Sealed session records write schema version 4. Shared sessions keep writing version 3
 unchanged, and this build reads both. Older readers refusing sealed v4 records fail
 closed rather than treating an unreleased sealed branch as shared.
-The optional internal keys `sealed_root`, `sealed_base`, `released_commit` and
-`sealed_bundle` are omitted when absent. The sealed v4 golden holds
+The optional internal keys `sealed_root`, `sealed_base`, `released_commit`,
+`sealed_bundle` and `sealed_commits` are omitted when absent. `sealed_commits` is
+written beside `sealed_bundle` when a session closes unreleased: the ids of the commits
+its branch held that shared space did not. It is additive inside version 4, because a
+build that predates it keeps the key and refuses as it always did, where a new version
+would stop that build reading any session on the host. The sealed v4 goldens hold
 the new shape to its writer; the existing shared v3 goldens stay unchanged.
 
 ### Any local repository's history is read, and a throwaway checkout of it opened, with no onevcs setup
