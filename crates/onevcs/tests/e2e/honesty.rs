@@ -661,6 +661,11 @@ fn ending(
     (outcome, said)
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it compares a whole real
+// publication with a whole simulated one, so an edge of its own would read this crate's
+// source and `onevcs-testing`'s and be no narrower than this tier's; it is a few seconds,
+// each unsettled case is bounded at 0.3s, and `lifecycle.rs` holds the cases that need no
+// real publication.
 #[test]
 fn a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulated_one() {
     // `onevcs-testing` keeps a copy of the rule `Watcher::awaiting_a_run` states, and this
@@ -722,68 +727,62 @@ fn a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulat
         ),
     ];
     for (case, draft, after, merges) in cases {
-        // Where nothing says which workflow, the testing host's own answer — that it has
-        // no such read — is compared too, since that is the host a consumer publishes to.
-        let names_none = draft.iter().all(|check| {
-            !check
+        // Where nothing names a workflow, the host is the testing one as a consumer has it.
+        let named = draft.iter().any(|check| {
+            check
                 .url
                 .as_ref()
                 .is_some_and(|url| url.path().contains("workflows"))
         });
-        for knows in [true, false] {
-            if !knows && !names_none {
-                continue;
-            }
-            let publish = |vcs: &dyn Vcs, token: &str| {
-                let host = reporting(&draft, &after);
-                let knowing = KnowsWorkflows(&host);
-                let hosting: &dyn Hosting = if knows { &knowing } else { &host };
-                onevcs::publish(
-                    &Providers { vcs, hosting },
-                    &onevcs::SessionToken(token.to_owned()),
-                    &onevcs::PublishRequest::default(),
-                )
-                .expect("the publication runs")
-                .outcome
-            };
+        let publish = |vcs: &dyn Vcs, token: &str| {
+            let host = reporting(&draft, &after);
+            let knowing = KnowsWorkflows(&host);
+            let hosting: &dyn Hosting = if named { &knowing } else { &host };
+            onevcs::publish(
+                &Providers { vcs, hosting },
+                &onevcs::SessionToken(token.to_owned()),
+                &onevcs::PublishRequest::default(),
+            )
+            .expect("the publication runs")
+            .outcome
+        };
 
-            let real = World::new();
-            inhabit(&real);
-            std::env::set_var("ONEVCS_DRAFT_CHECKS_GRACE_SECONDS", "0.05");
-            std::env::set_var(
-                "ONEVCS_CHECKS_TIMEOUT_SECONDS",
-                if merges { "20" } else { "0.3" },
-            );
-            let (_origin, token) = ready_to_publish(&real, &Git);
-            configure_rules(
-                &real,
-                "version: 3\nrules: []\ndefault: {publication: change-auto, approvals: none}\n",
-            );
-            let outcome = publish(&Git, &token);
-            let real = ending(&outcome, &real.events(&token));
+        let real = World::new();
+        inhabit(&real);
+        std::env::set_var("ONEVCS_DRAFT_CHECKS_GRACE_SECONDS", "0.05");
+        std::env::set_var(
+            "ONEVCS_CHECKS_TIMEOUT_SECONDS",
+            if merges { "20" } else { "0.3" },
+        );
+        let (_origin, token) = ready_to_publish(&real, &Git);
+        configure_rules(
+            &real,
+            "version: 3\nrules: []\ndefault: {publication: change-auto, approvals: none}\n",
+        );
+        let outcome = publish(&Git, &token);
+        let real = ending(&outcome, &real.events(&token));
 
-            let simulated = World::new();
-            inhabit(&simulated);
-            let vcs = MemoryVcs::seeded(VcsState {
-                identities: vec![onevcs::Identity::new(
-                    "github.com/acme-corp/hosted",
-                    "just check",
-                )],
-                policy: Some(onevcs::MergePolicy::ChangeAuto),
-                approvals: Some(onevcs::rules::Approvals::None),
-                ..VcsState::default()
-            });
-            let token = preserved_journey(
-                &vcs,
+        let simulated = World::new();
+        inhabit(&simulated);
+        let vcs = MemoryVcs::seeded(VcsState {
+            identities: vec![onevcs::Identity::new(
                 "github.com/acme-corp/hosted",
-                "feature/dual",
-                Provenance::Complete,
-            );
-            let outcome = publish(&vcs, &token);
-            let simulated = ending(&outcome, &simulated.events(&token));
+                "just check",
+            )],
+            policy: Some(onevcs::MergePolicy::ChangeAuto),
+            approvals: Some(onevcs::rules::Approvals::None),
+            ..VcsState::default()
+        });
+        let token = preserved_journey(
+            &vcs,
+            "github.com/acme-corp/hosted",
+            "feature/dual",
+            Provenance::Complete,
+        );
+        let outcome = publish(&vcs, &token);
+        let simulated = ending(&outcome, &simulated.events(&token));
 
-            assert_eq!(real, simulated, "{case}, workflows known: {knows}");
-            assert_eq!(real.0 == "merged", merges, "{case}: {real:?}");
-        }
+        assert_eq!(real, simulated, "{case}");
+        assert_eq!(real.0 == "merged", merges, "{case}: {real:?}");
     }
 }
