@@ -1186,6 +1186,26 @@ them. The bundle reader requires a single branch, infers its name when none is s
 and refuses an explicit different branch or a branch-name proposal. Slashes in the
 bundle filename become hyphens, matching the repository's flattened branch convention.
 
+The amendment says preserving an unreleased sealed session refuses, and `preserve` names
+a branch rather than a session. It is read as refusing where the open session holding the
+branch, one no retry superseded, is sealed and unreleased, or where the head it would
+push reaches a commit of any unreleased sealed session of the repository. A closed or
+superseded attempt whose commits that head does not reach refuses nothing.
+
+The session record carries one optional internal key the amendment does not list,
+`sealed_commits`: the ids of the commits an unreleased session's branch held that shared
+space did not, written at close beside `sealed_bundle` and omitted when absent. The close
+removes the clone and a later attempt overwrites the bundle, so nothing else can say
+afterwards which commits were that attempt's. The record stays at version 4: a build that
+predates the key keeps it when it rewrites the record and refuses as it always did, where
+a new version would stop that build reading any session on the host. The golden
+`session-record-v4-sealed-closed.json` holds the shape to its writer.
+
+An attempt with no recorded commits, whose clone cannot be read either, is judged on its
+own branch by elimination: `preserve` goes ahead only if every commit the push carries is
+a released one or was already shared when a sealed session opened. Other branches are not
+held up by it.
+
 ## The commit and artifact reads, and what their contract left to inference
 
 The plan fixed the types and signatures of `named_artifacts`, `commits`, `merged_change`
