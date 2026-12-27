@@ -1207,3 +1207,286 @@ fn sealed_commit_refuses_a_committed_submodule_whose_declaration_was_taken_away(
 }
 
 // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
+
+fn preserve(fixture: &Fixture, branch: &str) -> assert_cmd::assert::Assert {
+    fixture
+        .world
+        .onevcs()
+        .args(["preserve", branch, "--repo", "project"])
+        .assert()
+}
+
+fn preserve_refused(fixture: &Fixture, branch: &str) {
+    let before = objects(fixture, &fixture.origin);
+    preserve(fixture, branch)
+        .failure()
+        .stderr(predicate::str::contains(
+            "not-released: release the sealed session before exporting it",
+        ));
+    assert_eq!(objects(fixture, &fixture.origin), before);
+}
+
+fn tip(fixture: &Fixture, at: &Path, branch: &str) -> String {
+    fixture
+        .world
+        .git(at, &["rev-parse", &format!("refs/heads/{branch}")])
+        .trim()
+        .to_owned()
+}
+
+fn attempt(fixture: &Fixture, root: &Path, name: &str, extra: &[&str]) -> String {
+    let (token, worktree) = open(fixture, root, extra);
+    fixture.world.commit_file(
+        &worktree,
+        &format!("{name}.txt"),
+        name,
+        &format!("feat: withheld {name}"),
+    );
+    token
+}
+
+/// Close one unreleased attempt, and answer the bundle it left.
+fn hold(fixture: &Fixture, token: &str) -> String {
+    json(fixture, &["session", "close", token])["sealed_bundle"]
+        .as_str()
+        .expect("an unreleased close names its bundle")
+        .to_owned()
+}
+
+fn close_handing_back(fixture: &Fixture, token: &str) {
+    fixture
+        .world
+        .onevcs()
+        .args(["session", "close", token])
+        .assert()
+        .success();
+}
+
+/// Open an attempt, commit to it, and release it. The session is left open.
+fn released_attempt(fixture: &Fixture, root: &Path, extra: &[&str]) -> (String, String) {
+    let token = attempt(fixture, root, "approved", extra);
+    let candidate = prepare(fixture, &token);
+    let released = release(fixture, &token, candidate["tree"].as_str().expect("tree"));
+    let commit = released["commit"].as_str().expect("commit").to_owned();
+    (token, commit)
+}
+
+fn commit_on(fixture: &Fixture, branch: &str, file: &str) {
+    let at = &fixture.checkout;
+    fixture.world.git(at, &["checkout", "-q", branch]);
+    fixture
+        .world
+        .commit_file(at, file, "shared\n", "feat: shared follow-up");
+    fixture.world.git(at, &["checkout", "-q", "main"]);
+}
+
+fn record_of(fixture: &Fixture, token: &str) -> (PathBuf, Value) {
+    let path = fixture.world.sessions_dir().join(format!("{token}.json"));
+    let record =
+        serde_json::from_slice(&std::fs::read(&path).expect("session record")).expect("JSON");
+    (path, record)
+}
+
+#[test]
+fn preserve_carries_a_released_attempt_past_held_and_superseded_ones() {
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    // A retry supersedes earlier attempts only where it continues a shared branch.
+    fixture
+        .world
+        .git(&fixture.checkout, &["branch", "feature/sealed", "main"]);
+    let first = attempt(&fixture, &root, "first", &[]);
+    hold(&fixture, &first);
+    let second = attempt(&fixture, &root, "second", &[]);
+    let bundle = hold(&fixture, &second);
+    let resumed = attempt(&fixture, &root, "resumed", &["--from-bundle", &bundle]);
+    hold(&fixture, &resumed);
+
+    let superseded = attempt(&fixture, &root, "superseded", &[]);
+    let (retry, _) = fixture.open(&["--branch", "feature/sealed"]);
+    close_handing_back(&fixture, &retry);
+    let (_, record) = record_of(&fixture, &superseded);
+    assert_eq!(record["state"], "open");
+    assert_eq!(record["retried_by"], retry.as_str());
+    let last = attempt(&fixture, &root, "last", &[]);
+    hold(&fixture, &last);
+    assert!(record_of(&fixture, &last).1.get("retried_by").is_none());
+
+    let (current, commit) = released_attempt(&fixture, &root, &[]);
+    preserve(&fixture, "feature/sealed").success();
+    assert_eq!(tip(&fixture, &fixture.origin, "feature/sealed"), commit);
+
+    // Work made on the branch after its release is nobody's sealed commit.
+    close_handing_back(&fixture, &current);
+    commit_on(&fixture, "feature/sealed", "after.txt");
+    preserve(&fixture, "feature/sealed").success();
+    assert_eq!(
+        tip(&fixture, &fixture.origin, "feature/sealed"),
+        tip(&fixture, &fixture.checkout, "feature/sealed")
+    );
+    assert_ne!(tip(&fixture, &fixture.origin, "feature/sealed"), commit);
+    assert!(!objects(&fixture, &fixture.origin).contains("feat: withheld"));
+}
+
+#[test]
+fn preserve_refuses_a_branch_an_unreleased_sealed_session_holds() {
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    let (released, commit) = released_attempt(&fixture, &root, &[]);
+    close_handing_back(&fixture, &released);
+    let holder = attempt(&fixture, &root, "holder", &[]);
+    preserve_refused(&fixture, "feature/sealed");
+
+    hold(&fixture, &holder);
+    preserve(&fixture, "feature/sealed").success();
+    assert_eq!(tip(&fixture, &fixture.origin, "feature/sealed"), commit);
+}
+
+#[test]
+fn preserve_refuses_a_head_that_reaches_any_unreleased_sealed_commit() {
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    let (held, worktree) = open(&fixture, &root, &[]);
+    for name in ["one", "two"] {
+        fixture
+            .world
+            .commit_file(&worktree, name, name, "feat: withheld");
+    }
+    // Only the attempt's first commit leaves the seal, so its tip is not what is found.
+    fixture.world.git(&worktree, &["branch", "early", "HEAD~1"]);
+    for branch in ["feature/early", "feature/other"] {
+        fixture.world.git(
+            &fixture.checkout,
+            &[
+                "fetch",
+                "-q",
+                &worktree.to_string_lossy(),
+                &format!("refs/heads/early:refs/heads/{branch}"),
+            ],
+        );
+    }
+    commit_on(&fixture, "feature/other", "on-top.txt");
+    // Read out of the open session's own clone, then out of its closed record.
+    preserve_refused(&fixture, "feature/other");
+    hold(&fixture, &held);
+    preserve_refused(&fixture, "feature/other");
+
+    let (current, _) = released_attempt(&fixture, &root, &[]);
+    preserve(&fixture, "feature/sealed").success();
+    close_handing_back(&fixture, &current);
+    let at = &fixture.checkout;
+    fixture.world.git(at, &["checkout", "-q", "feature/sealed"]);
+    fixture
+        .world
+        .git(at, &["merge", "-q", "--no-edit", "feature/early"]);
+    fixture.world.git(at, &["checkout", "-q", "main"]);
+    preserve_refused(&fixture, "feature/sealed");
+}
+
+#[test]
+fn preserve_does_not_take_shared_history_an_attempt_continued_for_its_own() {
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    fixture
+        .world
+        .git(&fixture.checkout, &["branch", "feature/sealed", "main"]);
+    commit_on(&fixture, "feature/sealed", "prior.txt");
+    let first = attempt(&fixture, &root, "first", &[]);
+    let bundle = hold(&fixture, &first);
+    let resumed = attempt(&fixture, &root, "resumed", &["--from-bundle", &bundle]);
+    hold(&fixture, &resumed);
+    preserve(&fixture, "feature/sealed").success();
+    assert_eq!(
+        tip(&fixture, &fixture.origin, "feature/sealed"),
+        tip(&fixture, &fixture.checkout, "feature/sealed")
+    );
+    assert!(!objects(&fixture, &fixture.origin).contains("feat: withheld"));
+}
+
+// llmlint: ignore-block[tests_mirror_real_usage] the record an earlier build closed, and
+// one damaged on disk, are file input this build's own commands never write.
+#[test]
+fn preserve_judges_an_attempt_with_no_recorded_commits_by_what_the_push_carries() {
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    let held = attempt(&fixture, &root, "held", &[]);
+    hold(&fixture, &held);
+    let (path, mut record) = record_of(&fixture, &held);
+    record
+        .as_object_mut()
+        .expect("record object")
+        .remove("sealed_commits")
+        .expect("a close records its commits");
+    std::fs::write(&path, serde_json::to_vec(&record).expect("JSON")).expect("older record");
+
+    let (current, commit) = released_attempt(&fixture, &root, &[]);
+    preserve(&fixture, "feature/sealed").success();
+    assert_eq!(tip(&fixture, &fixture.origin, "feature/sealed"), commit);
+
+    close_handing_back(&fixture, &current);
+    commit_on(&fixture, "feature/sealed", "after.txt");
+    preserve_refused(&fixture, "feature/sealed");
+    fixture.world.git(
+        &fixture.checkout,
+        &["branch", "feature/unrelated", "feature/sealed"],
+    );
+    preserve(&fixture, "feature/unrelated").success();
+}
+
+#[test]
+fn a_held_close_records_its_commits_and_a_damaged_list_is_refused() {
+    let fixture = Fixture::local(&crate::world::local_direct());
+    let root = fixture.world.home().join("confidential");
+    let (token, worktree) = open(&fixture, &root, &[]);
+    fixture
+        .world
+        .commit_file(&worktree, "held.txt", "held\n", "feat: withheld");
+    let commit = fixture.world.git(&worktree, &["rev-parse", "HEAD"]);
+    hold(&fixture, &token);
+    let (path, record) = record_of(&fixture, &token);
+    assert_eq!(record["sealed_commits"], serde_json::json!([commit.trim()]));
+
+    let mut normalized = record.clone();
+    for (key, value) in [
+        ("token", "<token>"),
+        ("identity", "<identity>"),
+        ("sealed_root", "<root>"),
+        ("sealed_base", "<base>"),
+        ("sealed_bundle", "<path>"),
+        ("clone", "<path>"),
+        ("worktree", "<path>"),
+        ("run_root", "<path>"),
+        ("execution_checkout", "<path>"),
+        ("publication_checkout", "<path>"),
+    ] {
+        normalized[key] = serde_json::json!(value);
+    }
+    normalized["sealed_commits"] = serde_json::json!(["<commit>"]);
+    normalized["owner_pid"] = serde_json::json!(0);
+    normalized["owner_started"] = serde_json::json!(0);
+    let golden: Value = serde_json::from_str(include_str!(
+        "../golden/session-record-v4-sealed-closed.json"
+    ))
+    .expect("closed sealed record golden");
+    assert_eq!(normalized, golden);
+
+    let mut incomplete = record.clone();
+    incomplete["sealed_commits"] = serde_json::json!(["bad"]);
+    let mut unbundled = record.clone();
+    unbundled["sealed_bundle"] = Value::Null;
+    let mut shared = record.clone();
+    for key in ["sealed", "sealed_root", "sealed_base", "sealed_bundle"] {
+        shared[key] = Value::Null;
+    }
+    for (broken, reason) in [
+        (incomplete, "incomplete commit object ID"),
+        (unbundled, "requires sealed_bundle"),
+        (shared, "without sealed_root"),
+    ] {
+        std::fs::write(&path, serde_json::to_vec(&broken).expect("JSON")).expect("damaged record");
+        preserve(&fixture, "feature/sealed")
+            .failure()
+            .stderr(predicate::str::contains(reason));
+    }
+}
+// llmlint: ignore-end[tests_mirror_real_usage]

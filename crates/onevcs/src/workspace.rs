@@ -70,7 +70,10 @@ pub(crate) const SHARED_RECORD_VERSION: u32 = 3;
 
 mod sealed;
 mod sealing;
-pub(crate) use sealed::{prepare_release, refuse_unreleased, release_session};
+pub(crate) use sealed::{
+    prepare_release, refuse_unreleased, refuse_unreleased_commits, refuse_unreleased_holder,
+    release_session,
+};
 pub(crate) use sealing::Sealing;
 
 /// One OS process instance's creation identity.
