@@ -661,11 +661,11 @@ fn ending(
     (outcome, said)
 }
 
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] it compares a whole real
-// publication with a whole simulated one, so an edge of its own would read this crate's
-// source and `onevcs-testing`'s and be no narrower than this tier's; it is a few seconds,
-// each unsettled case is bounded at 0.3s, and `lifecycle.rs` holds the cases that need no
-// real publication.
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] it publishes for real
+// through `onevcs` and in simulation through `onevcs-testing`, and `onevcs` builds against
+// `onevcs-usage` and `onevcs-usage-report`, so an edge of its own would read those four
+// crates: this tier's own edge, less only the exposure audit. Each unsettled case is bounded at 0.3s, and `lifecycle.rs` holds the cases
+// that need no real publication.
 #[test]
 fn a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulated_one() {
     // `onevcs-testing` keeps a copy of the rule `Watcher::awaiting_a_run` states, and this
@@ -712,6 +712,12 @@ fn a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulat
             vec![pass(ci, 1), skip(lint, 2)],
             vec![pass(ci, 1), skip(lint, 2)],
             false,
+        ),
+        (
+            "a workflow that ran over its own skip before any lift",
+            vec![skip(ci, 1), pass(ci, 2)],
+            vec![skip(ci, 1), pass(ci, 2)],
+            true,
         ),
         (
             "a workflow the host fails to read",
@@ -786,3 +792,4 @@ fn a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulat
         assert_eq!(real.0 == "merged", merges, "{case}: {real:?}");
     }
 }
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]

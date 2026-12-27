@@ -1073,11 +1073,42 @@ fn a_draft_skip_is_read_by_its_workflow_beside_a_pass_of_the_same_name() {
 }
 
 #[test]
+fn a_skip_answered_on_the_draft_itself_settles_it_with_no_early_lift() {
+    for (draft, answered) in [
+        (vec![skip(Some("ci"), 1), pass(Some("ci"), 2)], true),
+        (vec![skip(None, 1), pass(None, 2)], true),
+        // One run beside two skips nothing tells apart answers neither, here as after a lift.
+        (vec![skip(None, 1), skip(None, 2), pass(None, 3)], false),
+    ] {
+        let host = reporting(&draft, &draft);
+        let home = Home::new();
+        let vcs = repository(MergePolicy::ChangeAuto, Approvals::None, None);
+        let (outcome, kinds) = published(
+            &vcs,
+            &KnowsWorkflows(&host),
+            &home,
+            &PublishRequest::default(),
+        );
+        assert_eq!(
+            kinds.contains(&"draft-lifted-early".to_owned()),
+            !answered,
+            "{draft:?}: {kinds:?}"
+        );
+        assert_eq!(
+            matches!(outcome, PublishOutcome::Merged(_)),
+            answered,
+            "{draft:?}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
 fn a_ready_changes_elapsed_watch_arms_no_merge_over_a_skip_awaiting_its_run() {
     // `lint` is still running, so the watch elapses. `gate` passed in one workflow, and
     // the host's auto-merge would land the change without the run the other still owes.
     let lint = run_of("lint", Some("ci"), None, 1);
-    for (skipped_by, arms) in [("lint", false), (NOT_ON_READY, true)] {
+    // `ci` skipped `gate` and then passed it, so that skip awaits nothing.
+    for (skipped_by, arms) in [("lint", false), (NOT_ON_READY, true), ("ci", true)] {
         let checks = [lint.clone(), pass(Some("ci"), 1), skip(Some(skipped_by), 2)];
         let host = reporting(&checks, &checks);
         let home = Home::new();
@@ -1098,9 +1129,14 @@ fn a_ready_changes_elapsed_watch_arms_no_merge_over_a_skip_awaiting_its_run() {
 
 #[test]
 fn where_the_host_will_not_say_what_it_requires_only_a_skip_awaiting_its_run_asks_for_a_lift() {
-    for (workflow, lifted_early) in [(NOT_ON_READY, false), ("ci", true)] {
-        let mut optional = [pass(Some("ci"), 1), skip(Some(workflow), 2)];
-        optional[1].name = "docs".to_owned();
+    let docs = |conclusion, workflow, run| run_of("docs", Some(workflow), Some(conclusion), run);
+    for (workflow, answer, lifted_early) in [
+        (NOT_ON_READY, None, false),
+        ("ci", None, true),
+        ("ci", Some(docs("success", "ci", 3)), false),
+    ] {
+        let mut optional = vec![pass(Some("ci"), 1), docs("skipped", workflow, 2)];
+        optional.extend(answer);
         for check in &mut optional {
             check.required = false;
         }
