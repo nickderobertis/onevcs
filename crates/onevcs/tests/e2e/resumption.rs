@@ -2015,8 +2015,8 @@ type Again<'a> = Vec<&'a str>;
 
 /// A host whose workflow skips the required `test` on drafts and runs again on
 /// `ready_for_review`, with that run going — and the old skip still listed — once lifted.
-fn skipping_drafts() -> Hosted {
-    let hosted = skipping_test(AUTOMATED, Some(&workflow(ON_READY, BY_DRAFT)));
+fn skipping_drafts(rules: &str) -> Hosted {
+    let hosted = skipping_test(rules, Some(&workflow(ON_READY, BY_DRAFT)));
     counting_hook(&hosted, "the first gate");
     hosted
         .world
@@ -2077,14 +2077,20 @@ fn stays_unmerged(hosted: &Hosted, again: &Again<'_>, bound: &str) -> String {
     said
 }
 
-/// The rerun appears and passes, and publishing again lands the change.
-fn merges_once_rerun(hosted: &Hosted, again: &Again<'_>) {
+/// The rerun appears and passes. Its check is listed before its run ends, so a watch reading
+/// between the two never finds a head with neither.
+fn the_rerun_passes(hosted: &Hosted) {
     let world = &hosted.world;
+    world.host_rows("checks.rows.after-ready", &[CHANGES, OLD_SKIP, RERUN]);
     world.host_rows(
         "runs.rows.after-ready",
         &["ci|completed|success", "ci|completed|success"],
     );
-    world.host_rows("checks.rows.after-ready", &[CHANGES, OLD_SKIP, RERUN]);
+}
+
+/// The rerun appears and passes, and publishing again lands the change.
+fn merges_once_rerun(hosted: &Hosted, again: &Again<'_>) {
+    the_rerun_passes(hosted);
     let output = publishing(hosted, again, "20")
         .output()
         .expect("the binary runs");
@@ -2101,8 +2107,8 @@ fn by_branch(checkout: &str) -> Again<'_> {
 }
 
 /// `skipping_drafts`, its branch published until its draft was lifted and then killed.
-fn interrupted_after_the_lift() -> Hosted {
-    let hosted = skipping_drafts();
+fn interrupted_after_the_lift(rules: &str) -> Hosted {
+    let hosted = skipping_drafts(rules);
     finished_hosted_branch(&hosted, BRANCH, "feat: add the resumed thing");
     let checkout = hosted.checkout.to_string_lossy().into_owned();
     interrupted(
@@ -2130,7 +2136,7 @@ fn a_publication_interrupted_after_its_early_lift_waits_for_the_rerun_however_it
     // session published again: each finds the change already ready at the same head.
     side_by_side(vec!["resumed", "whole path", "session"], |how| {
         let (hosted, token) = if how == "session" {
-            let hosted = skipping_drafts();
+            let hosted = skipping_drafts(AUTOMATED);
             let token = hosted.change(BRANCH, "feat: add the resumed thing");
             interrupted(
                 publishing(&hosted, &vec!["publish", &token], "60"),
@@ -2139,7 +2145,7 @@ fn a_publication_interrupted_after_its_early_lift_waits_for_the_rerun_however_it
             );
             (hosted, token)
         } else {
-            (interrupted_after_the_lift(), String::new())
+            (interrupted_after_the_lift(AUTOMATED), String::new())
         };
         if how == "whole path" {
             counting_hook(&hosted, "another gate");
@@ -2209,7 +2215,7 @@ fn a_publication_interrupted_as_it_asks_for_the_early_lift_still_resumes_to_the_
     // The lift is asked for and never answered. Either the host took it all the same, or
     // the change is still the draft it was.
     side_by_side(vec![true, false], |lifted| {
-        let hosted = skipping_drafts();
+        let hosted = skipping_drafts(AUTOMATED);
         finished_hosted_branch(&hosted, BRANCH, "feat: add the resumed thing");
         let checkout = hosted.checkout.to_string_lossy().into_owned();
         let again = by_branch(&checkout);
@@ -2262,7 +2268,7 @@ fn a_record_that_awaits_nothing_or_was_written_for_another_head_holds_no_ready_c
     // The host lists nothing but the old skip, which it and the watch count as passed
     // wherever no lift at this head is known to await its rerun.
     side_by_side(vec!["without the field", "another head"], |case| {
-        let hosted = interrupted_after_the_lift();
+        let hosted = interrupted_after_the_lift(AUTOMATED);
         let world = &hosted.world;
         if case == "another head" {
             let before = boundary(&hosted)["tip"].clone();
@@ -2304,17 +2310,55 @@ fn a_record_that_awaits_nothing_or_was_written_for_another_head_holds_no_ready_c
 }
 
 #[test]
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] what it drives is a whole draft publication, killed and resumed — `publish.rs`, `verified.rs`, `git.rs` and the `gh` double together — so an edge of its own would read the crate's own source and be no narrower than this tier's; its cases run side by side, one world each.
+fn a_change_left_open_keeps_its_boundary_and_awaits_nothing_once_its_checks_have_rerun() {
+    // `change-open` merges nothing, so the record outlives the settlement that clears it,
+    // whichever publication sees the rerun: the one that lifted, or one resuming it.
+    side_by_side(vec!["uninterrupted", "resumed"], |how| {
+        let (hosted, output) = if how == "resumed" {
+            let hosted = interrupted_after_the_lift(OPEN);
+            assert_eq!(boundary(&hosted)["awaiting"][0]["name"], "test", "{how}");
+            the_rerun_passes(&hosted);
+            let checkout = hosted.checkout.to_string_lossy().into_owned();
+            let output = publishing(&hosted, &by_branch(&checkout), "20").output();
+            (hosted, output)
+        } else {
+            let hosted = skipping_drafts(OPEN);
+            finished_hosted_branch(&hosted, BRANCH, "feat: add the resumed thing");
+            let checkout = hosted.checkout.to_string_lossy().into_owned();
+            let running = publishing(&hosted, &by_branch(&checkout), "60")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("the binary runs");
+            World::until("the draft is lifted", || {
+                kinds_so_far(&hosted, STREAM).contains("draft-lifted-early")
+            });
+            assert_eq!(boundary(&hosted)["awaiting"][0]["name"], "test", "{how}");
+            the_rerun_passes(&hosted);
+            (hosted, running.wait_with_output())
+        };
+        let output = output.expect("the publication ends");
+        assert!(output.status.success(), "{how}: {output:?}");
+        assert_eq!(hosted.origin_log().len(), 1, "{how}: left open");
+        let settled = hosted.world.events_of(STREAM, "checks-settled");
+        assert_eq!(settled.len(), 1, "{how}: {settled:?}");
+        assert_eq!(settled[0]["payload"]["verdict"], "passed", "{how}");
+
+        let kept = boundary(&hosted);
+        assert_eq!(kept["tip"], settled[0]["payload"]["head"], "{how}: {kept}");
+        assert_eq!(kept.get("awaiting"), None, "{how}: {kept}");
+    });
+}
+
+#[test]
 fn an_early_lift_whose_record_cannot_be_written_says_so_and_still_waits_for_the_rerun() {
-    let hosted = skipping_drafts();
+    let hosted = skipping_drafts(AUTOMATED);
     std::fs::write(hosted.world.home().join("verified"), "not a directory\n").expect("a file");
     finished_hosted_branch(&hosted, BRANCH, "feat: add the resumed thing");
     let checkout = hosted.checkout.to_string_lossy().into_owned();
     let world = &hosted.world;
-    world.host_rows(
-        "runs.rows.after-ready",
-        &["ci|completed|success", "ci|completed|success"],
-    );
-    world.host_rows("checks.rows.after-ready", &[CHANGES, OLD_SKIP, RERUN]);
+    the_rerun_passes(&hosted);
     let output = publishing(&hosted, &by_branch(&checkout), "20")
         .output()
         .expect("the binary runs");
