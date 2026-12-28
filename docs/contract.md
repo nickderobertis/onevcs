@@ -4842,8 +4842,8 @@ resumed into the same wait:
   run of, as the host reported it: its `started_at` tells a rerun from the draft's own run,
   and its `url` names the workflow a rerun has to come from. Omitted where nothing is
   awaited, and a record without it awaits nothing.
-- It belongs to the record's `tip` and `change`. Every path that re-enters that change
-  request at that head reads it — `publish-branch` resuming, the complete path, and a session
+- It belongs to the record's `tip`. Every path that re-enters the change request at that
+  head reads it — `publish-branch` resuming, the complete path, and a session
   published again — and a boundary recorded again there carries it over. At another head it
   is ignored.
 - A resumed publication that finds the change ready waits for a run of each one's own

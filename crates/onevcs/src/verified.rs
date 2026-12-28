@@ -154,37 +154,32 @@ impl Boundary {
     }
 }
 
-/// The change request a publication watches at one head, which is what the runs it awaits
-/// are recorded under: a record of another head, or of another change request, awaits
+/// A branch at one published head, which is what the runs an early lift awaits are recorded
+/// under, since a host attaches checks to a commit: a record of another head awaits
 /// nothing here.
 #[derive(Clone, Copy)]
-pub(crate) struct Watched<'a> {
+pub(crate) struct PublishedHead<'a> {
     pub(crate) identity: &'a str,
     pub(crate) branch: &'a str,
     pub(crate) tip: &'a Sha,
-    pub(crate) change: &'a ChangeId,
 }
 
-impl Watched<'_> {
+impl PublishedHead<'_> {
     fn boundary(&self) -> Option<Boundary> {
         match read(self.identity, self.branch) {
-            Stored::Found(boundary)
-                if boundary.tip == *self.tip && boundary.change == *self.change =>
-            {
-                Some(*boundary)
-            }
+            Stored::Found(boundary) if boundary.tip == *self.tip => Some(*boundary),
             _ => None,
         }
     }
 
-    /// What an earlier publication lifted this change's draft awaiting, and did not see run.
+    /// What an earlier publication lifted a draft at this head awaiting, and did not see run.
     pub(crate) fn awaiting(&self) -> Vec<Check> {
         self.boundary()
             .map(|boundary| boundary.awaiting)
             .unwrap_or_default()
     }
 
-    /// Record what this change awaits from here on, which is nothing once it has settled.
+    /// Record what this head awaits from here on, which is nothing once it has settled.
     ///
     /// Best effort, as [`Boundary::record`] is: the publication making this call holds the
     /// same runs in memory, so only one that is interrupted loses by it.

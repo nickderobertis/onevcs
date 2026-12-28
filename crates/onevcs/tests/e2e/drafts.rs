@@ -1828,6 +1828,57 @@ fn a_host_that_refuses_to_say_what_it_requires_is_green_by_its_marking_and_the_r
 }
 
 #[test]
+fn a_lifted_change_whose_old_skip_the_host_dropped_is_not_merged_when_published_again() {
+    // The host marks what blocks and will not say what it requires, so once it lists the
+    // draft's skip no longer, and the rerun not yet, nothing it says names the check.
+    let (world, origin, session) = scene(AUTO, "0.2", "20");
+    let lint = check("lint", Some("success"), true, 1);
+    let on = |checks: Vec<Check>, before: HostState| {
+        MemoryHost::seeded(HostState {
+            checks: BTreeMap::from([(first(), checks.clone())]),
+            checks_after_lift: BTreeMap::from([(first(), checks)]),
+            required_checks: Some(RequiredChecks {
+                checks: BTreeSet::new(),
+                unconsulted: BTreeMap::from([(
+                    ProtectionSource::BranchProtection,
+                    "Resource not accessible by personal access token (HTTP 403)".to_owned(),
+                )]),
+            }),
+            ..before
+        })
+    };
+    let unsettled = |host: &MemoryHost| {
+        let published = publish(host, &session, &PublishRequest::default());
+        let PublishOutcome::Failed { kind, reason, .. } = &published.outcome else {
+            panic!("nothing landed: {published:?}");
+        };
+        assert_eq!(*kind, onevcs::FailureKind::ChecksUnsettled, "{reason}");
+        assert!(reason.contains("Not yet run: \"gate\""), "{reason}");
+        assert_eq!(calls(host, "merge"), 0, "no merge was asked for or armed");
+        assert_eq!(world.git(&origin, &["rev-list", "--count", "main"]), "1");
+    };
+
+    let host = on(
+        vec![lint.clone(), check("gate", Some("skipped"), true, 1)],
+        HostState::default(),
+    );
+    unsettled(&host);
+    assert!(!is_draft(&host), "it was lifted");
+    let host = on(vec![lint.clone()], host.state());
+    unsettled(&host);
+
+    let host = on(
+        vec![lint, check("gate", Some("success"), true, 2)],
+        host.state(),
+    );
+    let published = publish(&host, &session, &PublishRequest::default());
+    assert!(
+        matches!(published.outcome, PublishOutcome::Merged(_)),
+        "{published:?}"
+    );
+}
+
+#[test]
 fn a_settlement_on_the_hosts_complete_answer_carries_no_requirement_disclosure() {
     let (world, _origin, session) = scene(TEAM, "60", "20");
     let host = MemoryHost::seeded(host_with(

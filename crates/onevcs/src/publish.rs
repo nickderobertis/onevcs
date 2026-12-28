@@ -3090,21 +3090,19 @@ fn record_boundary(context: &Context<'_>, change: &ChangeRequest, pushed: &Sha) 
         change_url: change.url.clone(),
         // Carried over from the record this one replaces: publishing the same head again
         // starts none of the runs an interrupted publication was still waiting for.
-        awaiting: watched(context, change, pushed).awaiting(),
+        awaiting: published_head(context, pushed).awaiting(),
     }
     .record();
 }
 
-fn watched<'a>(
+fn published_head<'a>(
     context: &'a Context<'_>,
-    change: &'a ChangeRequest,
     pushed: &'a Sha,
-) -> crate::verified::Watched<'a> {
-    crate::verified::Watched {
+) -> crate::verified::PublishedHead<'a> {
+    crate::verified::PublishedHead {
         identity: &context.resolution.key,
         branch: &context.branch,
         tip: pushed,
-        change: &change.id,
     }
 }
 
@@ -4473,7 +4471,7 @@ struct Watcher<'a> {
     /// How long such an answer is reused: [`gh::head_activity_reuse`].
     reuse: std::time::Duration,
     /// Where the runs this change awaits are recorded for a publication that resumes it.
-    record: crate::verified::Watched<'a>,
+    record: crate::verified::PublishedHead<'a>,
     /// The draft-era runs of each check this change's early lift awaits, as recorded:
     /// what a publication that found the change already lifted has to wait for too.
     awaited: Vec<Check>,
@@ -4486,7 +4484,7 @@ impl<'a> Watcher<'a> {
         change: &'a ChangeRequest,
         pushed: &'a Sha,
     ) -> Result<Self> {
-        let record = watched(context, change, pushed);
+        let record = published_head(context, pushed);
         Ok(Self {
             warn_on_early_lift: context.drafts.warn_on_early_lift,
             host,
