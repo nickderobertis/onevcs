@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.24](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.23...onevcs-testing-v0.23.24) - 2026-12-28
+
+### Fixed
+
+- *(testing)* settle a skipped draft check only by a run that can answer it ([#875](https://github.com/nickderobertis/onevcs/pull/875))
+
 ## [0.23.19](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.18...onevcs-testing-v0.23.19) - 2026-12-24
 
 ### Fixed
