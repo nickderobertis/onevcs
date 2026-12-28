@@ -4824,6 +4824,36 @@ and writes none.
   resolved in the published tree, so `tip` already names its content.
 - `change` and `change_url` — the change request: the host's identifier and its URL.
 
+**What an early lift awaits is on the record too** (onevcs#862). A draft whose workflow
+skips its required checks is lifted so that they run, and until they have, the host goes on
+counting the draft's skips as passed. So one optional field, written before the draft is
+lifted, holds what the lift awaits, and a publication interrupted after that point is
+resumed into the same wait:
+
+```json
+{"awaiting": [
+  {"name": "test", "status": "completed", "conclusion": "skipped", "required": true,
+   "head": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+   "url": "https://github.com/acme/project/actions/runs/1/job/1",
+   "started_at": "2026-09-30T12:00:00Z", "completed_at": "2026-09-30T12:01:00Z"}]}
+```
+
+- `awaiting` — every run the draft reported of each skipped required check the lift awaits a
+  run of, as the host reported it: its `started_at` tells a rerun from the draft's own run,
+  and its `url` names the workflow a rerun has to come from. Omitted where nothing is
+  awaited, and a record without it awaits nothing.
+- It belongs to the record's `tip` and `change`. Every path that re-enters that change
+  request at that head reads it — `publish-branch` resuming, the complete path, and a session
+  published again — and a boundary recorded again there carries it over. At another head it
+  is ignored.
+- A resumed publication that finds the change ready waits for a run of each one's own
+  workflow, and ends `checks-unsettled`, merging and arming nothing, where none comes. The
+  field is removed once the required checks have settled.
+- It is best effort like the record: one that cannot be written is said on stderr, and the
+  publication goes on.
+- An `onevcs` from before the field finds a record carrying it unreadable, and takes the
+  complete path.
+
 **When it is invalidated.** When the change request lands, closes or is retargeted, and
 when any component differs: the branch's tip in the checkout it is found in, the inputs
 as they would be handed over now, or the change request's head on the host. Any component
@@ -4842,9 +4872,9 @@ up-to-date branch, where its answer cannot be read, where the head conflicts wit
 moved base, or under `base_merge: always`, the boundary is invalidated: the base is
 integrated, a new head is pushed, and it is verified again. A base the origin no longer
 has, or whose tip cannot be read, invalidates it too. A boundary that does not
-hold is removed and the publication takes the complete path, exactly as a first
-publication would — which writes a new boundary once it has verified again. A change
-request that lands removes its boundary.
+hold is removed — or, where it still awaits runs, left for the new one to replace — and the
+publication takes the complete path, exactly as a first publication would, which writes a
+new boundary once it has verified again. A change request that lands removes its boundary.
 
 **Resuming.** A boundary that holds is taken up where it stands. The publication opens no
 workspace, fetches nothing but a moved base's objects (into the checkout's object store,

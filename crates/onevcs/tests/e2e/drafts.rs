@@ -3843,7 +3843,7 @@ fn a_check_that_first_appears_after_the_watch_ended_is_recorded_once() {
 
 /// A workflow run on `on`, an `on:` value, with a `changes` job and a `test` that `skip`
 /// decides whether to run.
-fn workflow(on: &str, skip: &str) -> String {
+pub(crate) fn workflow(on: &str, skip: &str) -> String {
     format!(
         "\
 name: ci
@@ -3864,11 +3864,12 @@ jobs:
 /// GitHub's default `pull_request` types leave `ready_for_review` out.
 const NOT_ON_READY: &str = "[push, pull_request]";
 
-const ON_READY: &str = "{pull_request: {types: [opened, synchronize, ready_for_review]}}";
+pub(crate) const ON_READY: &str =
+    "{pull_request: {types: [opened, synchronize, ready_for_review]}}";
 
 const BY_PATHS: &str = "needs.changes.outputs.src == 'true'";
 
-const BY_DRAFT: &str = "${{ !github.event.pull_request.draft }}";
+pub(crate) const BY_DRAFT: &str = "${{ !github.event.pull_request.draft }}";
 
 /// `onevcs publish TOKEN` with the draft's grace window at `grace` seconds, answering
 /// whether it succeeded and everything it printed.
@@ -3910,7 +3911,7 @@ fn calls_to_paths_ending(hosted: &crate::host::Hosted, path: &str) -> Vec<String
 
 /// A host whose draft has `changes` passed and the required `test` skipped, run from
 /// the workflow file `ci`, or from one the host does not hold.
-fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
+pub(crate) fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
     let hosted = crate::host::Hosted::new(rules);
     hosted.world.host_requires_on("main", &["test"]);
     hosted.world.host_checks(&[
@@ -3925,7 +3926,7 @@ fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
 
 /// Run each case in a world of its own, side by side, so a matrix costs about what its
 /// slowest case does.
-fn side_by_side<C: Send>(cases: Vec<C>, journey: impl Fn(C) + Sync) {
+pub(crate) fn side_by_side<C: Send>(cases: Vec<C>, journey: impl Fn(C) + Sync) {
     std::thread::scope(|scope| {
         for case in cases {
             let journey = &journey;

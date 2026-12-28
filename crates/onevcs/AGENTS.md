@@ -420,7 +420,7 @@ commits, and a clone can have merged a base commit the publication checkout neve
 **A verified change request is resumed, not verified again** (`verified.rs`). Once a
 publication's push is accepted and its change request is open, `publish::record_boundary` writes the boundary under
 `$ONEVCS_HOME/verified/`, and `publish-branch` asks `publish_branch::resumable` before
-`branch::prepare` cuts anything. Three things are easy to undo. **Every way to fail to
+`branch::prepare` cuts anything. Four things are easy to undo. **Every way to fail to
 resume is `None`, never a refusal**: the whole path then makes every refusal it always
 made, so asking first moves none. **Whatever verification reads goes into
 `verified::inputs`** — a new environment variable handed to the hook, or a new place
@@ -430,7 +430,11 @@ publication runs**, so its outcomes and events cannot drift; a resumed landing i
 recorded by ref (`publish::Built::Resumed`), because its repository is the operator's own
 checkout. Its stream may be fresh, so it emits `publication-resumed` (`branch`, `head`,
 `base`, `change_url`) before `change-opened`, whose payload stays a first publication's:
-without it nothing resolves its URL or landing commit to work (onevcs#318). `tests/e2e/resumption.rs` holds each component to forcing the whole path — except a
+without it nothing resolves its URL or landing commit to work (onevcs#318). And **what an
+early lift awaits outlives the publication that lifted** (`Boundary::awaiting`): written
+before the lift, carried over by `record_boundary` and spared by `verified::invalidate`,
+because the complete path and a republished session adopt the same ready change at the same
+head, where the host still counts the draft's skips as passed (onevcs#862). `tests/e2e/resumption.rs` holds each component to forcing the whole path — except a
 moved base, which `base_merge::decide` judges over the verified head, so an unchanged
 head the host would merge as it stands is resumed rather than re-pushed (onevcs#371).
 

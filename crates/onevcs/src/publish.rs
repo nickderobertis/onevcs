@@ -3088,8 +3088,24 @@ fn record_boundary(context: &Context<'_>, change: &ChangeRequest, pushed: &Sha) 
         inputs,
         change: change.id.clone(),
         change_url: change.url.clone(),
+        // Carried over from the record this one replaces: publishing the same head again
+        // starts none of the runs an interrupted publication was still waiting for.
+        awaiting: watched(context, change, pushed).awaiting(),
     }
     .record();
+}
+
+fn watched<'a>(
+    context: &'a Context<'_>,
+    change: &'a ChangeRequest,
+    pushed: &'a Sha,
+) -> crate::verified::Watched<'a> {
+    crate::verified::Watched {
+        identity: &context.resolution.key,
+        branch: &context.branch,
+        tip: pushed,
+        change: &change.id,
+    }
 }
 
 /// Everything a change publication does once its change request is open on a pushed,
@@ -3128,14 +3144,7 @@ fn land_opened_change(
         false
     };
 
-    let mut watcher = Watcher::new(
-        host,
-        change,
-        pushed,
-        context.drafts.warn_on_early_lift,
-        context.cancellation,
-        context.checks_wait.effective()?.value.get(),
-    )?;
+    let mut watcher = Watcher::new(context, host, change, pushed)?;
     if context.effective == MergePolicy::ChangeOpen {
         let green = policy::GreenDraft::of(context.effective, context.policy.approvals);
         // No merge is asked for, so the identity's merge queue is not taken: what
@@ -3183,15 +3192,7 @@ fn land_opened_change(
             Round::Ended(outcome) => return Ok(outcome),
             Round::Again { pushed, armed } => (pushed, armed),
         };
-        let mut watcher = Watcher::new(
-            host,
-            change,
-            &pushed,
-            context.drafts.warn_on_early_lift,
-            context.cancellation,
-            context.checks_wait.effective()?.value.get(),
-        )?
-        .since(since);
+        let mut watcher = Watcher::new(context, host, change, &pushed)?.since(since);
         watcher.armed = armed;
         // Whatever this change was, it is not a draft any more: a round ends in a
         // re-settlement only after the first one's settlement lifted it.
@@ -4161,15 +4162,6 @@ struct Reading {
     complete: bool,
 }
 
-impl Reading {
-    /// Each required check's standing in this reading, by what the host declared it
-    /// requires — so a declared check with no run yet stands with no state.
-    fn standing(&self, declared: &Declared) -> Vec<Standing<'_>> {
-        let about: Vec<&Check> = self.reported.checks().iter().collect();
-        standings(&about, declared)
-    }
-}
-
 /// Which checks a repository requires before a merge, as far as the host said.
 ///
 /// Three answers, never two: "none is required" is the one a draft may act on at once,
@@ -4480,24 +4472,28 @@ struct Watcher<'a> {
     busy_since: Option<std::time::Instant>,
     /// How long such an answer is reused: [`gh::head_activity_reuse`].
     reuse: std::time::Duration,
+    /// Where the runs this change awaits are recorded for a publication that resumes it.
+    record: crate::verified::Watched<'a>,
+    /// The draft-era runs of each check this change's early lift awaits, as recorded:
+    /// what a publication that found the change already lifted has to wait for too.
+    awaited: Vec<Check>,
 }
 
 impl<'a> Watcher<'a> {
     fn new(
+        context: &'a Context<'_>,
         host: &'a dyn RemoteHost,
         change: &'a ChangeRequest,
         pushed: &'a Sha,
-        warn_on_early_lift: bool,
-        cancellation: &'a dyn PublicationCancellation,
-        bound_seconds: f64,
     ) -> Result<Self> {
+        let record = watched(context, change, pushed);
         Ok(Self {
-            warn_on_early_lift,
+            warn_on_early_lift: context.drafts.warn_on_early_lift,
             host,
             change,
             pushed,
-            cancellation,
-            bound: std::time::Duration::from_secs_f64(bound_seconds),
+            cancellation: context.cancellation,
+            bound: std::time::Duration::from_secs_f64(context.checks_wait.effective()?.value.get()),
             poll: std::time::Duration::from_secs_f64(gh::checks_poll()?),
             started: std::time::Instant::now(),
             began: Moment::now(),
@@ -4512,7 +4508,67 @@ impl<'a> Watcher<'a> {
             awaiting_at_elapse: Awaiting::new(),
             busy_since: None,
             reuse: std::time::Duration::from_secs_f64(gh::head_activity_reuse()?),
+            awaited: record.awaiting(),
+            record,
         })
+    }
+
+    /// Record the runs this change awaits, replacing what was recorded.
+    fn await_runs(&mut self, runs: Vec<Check>) {
+        if self.awaited != runs {
+            self.record.await_runs(&runs);
+            self.awaited = runs;
+        }
+    }
+
+    /// What a lifted change still awaits, and the checks that count towards its verdict.
+    ///
+    /// Of `skipped`, the draft's skips of required checks, those no run among `checks`
+    /// since the lift has replaced ([`Watcher::awaiting_a_run`]); and `checks` without a
+    /// draft's skip of any of them, which is as though it were not there. `draft` is what
+    /// the draft reported, which a run since the lift is told from.
+    fn since_the_lift<'c>(
+        &self,
+        skipped: &[&Check],
+        checks: &'c [Check],
+        draft: &[Check],
+    ) -> (Awaiting, Vec<&'c Check>) {
+        let old_skip = |check: &Check| {
+            check.state() == CheckState::Skipped && !ran_after_the_lift(check, draft)
+        };
+        // A run since the lift answers whatever it concluded, a skip included.
+        let answering: Vec<&Check> = checks.iter().filter(|check| !old_skip(check)).collect();
+        let awaiting = self.awaiting_a_run(skipped, &answering);
+        let counted = checks
+            .iter()
+            .filter(|check| !(old_skip(check) && awaiting.contains_key(&check.name)))
+            .collect();
+        (awaiting, counted)
+    }
+
+    /// The ending of a lifted change whose checks started no run since the lift, with
+    /// nothing on its head still running to start one.
+    fn did_not_rerun(
+        &mut self,
+        stream: &mut Stream,
+        standing: &[Standing<'_>],
+        awaiting: &Awaiting,
+        grace: std::time::Duration,
+    ) -> Error {
+        self.record_gate(stream, gate_run::Ruling::NoVerdict, standing);
+        Error::ChecksUnsettled {
+            reason: format!(
+                "the required checks on {url} did not re-run after its draft was lifted: no \
+                 run the host attached to {commit} after the lift appeared within {seconds}s \
+                 and nothing on it is still running, while the runs from while it was a \
+                 draft were skipped or never started, which is not a verdict{unrun}. \
+                 {DRAFT_CI}; or run the checks by hand",
+                url = self.change.url,
+                commit = self.pushed.0,
+                seconds = grace.as_secs_f64(),
+                unrun = not_yet_run(awaiting),
+            ),
+        }
     }
 
     /// Of `skipped`, required checks the host reports skipped, the ones whose skip does not
@@ -4818,7 +4874,7 @@ impl<'a> Watcher<'a> {
     /// otherwise, so every other settlement's payload is the five fields it always was.
     ///
     /// The watch's gate run ends here too, with the same verdict, listing `standing` —
-    /// every required check as this reading left it.
+    /// every required check as this reading left it — and nothing is awaited any more.
     fn record_settled(
         &mut self,
         stream: &mut Stream,
@@ -4828,6 +4884,7 @@ impl<'a> Watcher<'a> {
         if std::mem::replace(&mut self.settled, true) {
             return;
         }
+        self.await_runs(Vec::new());
         let skipped = skipped_in(standing);
         let ruled = gate_run::passed(!skipped.is_empty());
         let verdict = if skipped.is_empty() {
@@ -4894,14 +4951,32 @@ fn settle(watcher: &mut Watcher<'_>, stream: &mut Stream, drafted: bool) -> Resu
 /// is that **nothing is required** is not a stall here: it has answered, and its
 /// answer is that nothing blocks. A host that could not say, and has marked nothing
 /// required, has not answered that, so it is waited on.
+///
+/// The one skip that does not satisfy it is one an earlier publication lifted this change's
+/// draft awaiting ([`Watcher::awaited`]) and was interrupted before it saw run: that check
+/// is waited for as [`settle_after_early_lift`] waits, its "did not re-run" ending included.
 fn settle_ready(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<()> {
     let declared = watcher.declared();
+    let awaited = watcher.awaited.clone();
+    let grace = if awaited.is_empty() {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs_f64(gh::draft_grace()?)
+    };
+    let resumed = std::time::Instant::now();
     loop {
         let reading = watcher.read(stream)?;
         let declared = declared.given(&reading);
-        if let Reported::About(checks) = &reading.reported {
-            let about: Vec<&Check> = checks.iter().collect();
-            let standing = standings(&about, &declared);
+        // The recorded skips rather than the ones this reading lists, so a host that
+        // drops the old run before it lists the new one still settles nothing.
+        let skipped: Vec<&Check> = awaited
+            .iter()
+            .filter(|run| run.state() == CheckState::Skipped && declared.requires(run))
+            .collect();
+        let checks = reading.reported.checks();
+        let (awaiting, counted) = watcher.since_the_lift(&skipped, checks, &awaited);
+        let standing = standings(&counted, &declared);
+        if matches!(reading.reported, Reported::About(_)) {
             // The verdict a standings read gives the same checks, through the same
             // function: pending waits, red fails, and every other verdict settles.
             match verdict_of(&standing, &declared) {
@@ -4911,11 +4986,22 @@ fn settle_ready(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<()> {
                         return Err(watcher.failed(stream, &standing, failed));
                     }
                 }
+                _ if !awaiting.is_empty() => {}
                 _ => {
                     watcher.record_settled(stream, &standing, declared.unread());
                     return Ok(());
                 }
             }
+        }
+        let rerun = checks.iter().any(|check| {
+            awaited.iter().any(|run| run.name == check.name) && ran_after_the_lift(check, &awaited)
+        });
+        if !awaiting.is_empty()
+            && !rerun
+            && resumed.elapsed() >= grace
+            && !watcher.still_running(&reading)
+        {
+            return Err(watcher.did_not_rerun(stream, &standing, &awaiting, grace));
         }
         // Otherwise the host has posted nothing about the commit this publication
         // pushed, or something it requires is still running or has not started. The
@@ -4923,9 +5009,11 @@ fn settle_ready(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<()> {
         // a head this run replaced — so the watch keeps waiting rather than merging on
         // an emptiness that is really somebody else's verdict having been filtered out.
         if watcher.out_of_time() {
-            let standing = reading.standing(&declared);
-            let checks = reading.reported.checks();
-            let awaiting = watcher.awaiting_a_run(&skips_behind(&standing, checks), &ran(checks));
+            let awaiting = if awaited.is_empty() {
+                watcher.awaiting_a_run(&skips_behind(&standing, checks), &ran(checks))
+            } else {
+                awaiting
+            };
             return Err(watcher.unsettled(
                 stream,
                 &reading,
@@ -5071,6 +5159,15 @@ fn settle_draft(watcher: &mut Watcher<'_>, stream: &mut Stream) -> Result<bool> 
                 })
                 .map(|standing| standing.name.clone())
                 .collect();
+            // Before the lift, so an interruption between the two still leaves a resumed
+            // publication knowing what the lift was for.
+            watcher.await_runs(
+                snapshot
+                    .iter()
+                    .filter(|check| awaiting.contains_key(&check.name))
+                    .cloned()
+                    .collect(),
+            );
             lift_early(watcher, stream, &awaited, grace)?;
             return settle_after_early_lift(watcher, stream, &declared, &snapshot, grace)
                 .map(|()| false);
@@ -5198,21 +5295,7 @@ fn settle_after_early_lift(
             .into_iter()
             .filter(|skip| from_the_draft(skip))
             .collect();
-        // A run since the lift answers whatever it concluded, a skip included.
-        let answering: Vec<&Check> = checks
-            .iter()
-            .filter(|check| check.state() != CheckState::Skipped || !from_the_draft(check))
-            .collect();
-        let awaiting = watcher.awaiting_a_run(&draft_skipped, &answering);
-        // A draft's skip of a check that awaits a run is as though it were not there.
-        let counted: Vec<&Check> = checks
-            .iter()
-            .filter(|check| {
-                !(from_the_draft(check)
-                    && check.state() == CheckState::Skipped
-                    && awaiting.contains_key(&check.name))
-            })
-            .collect();
+        let (awaiting, counted) = watcher.since_the_lift(&draft_skipped, checks, snapshot);
         let standing = standings(&counted, declared);
         if let Some(failed) = red(&standing) {
             return Err(watcher.failed(stream, &standing, failed));
@@ -5226,20 +5309,7 @@ fn settle_after_early_lift(
             return Ok(());
         }
         if !rerun && lifted.elapsed() >= grace && !watcher.still_running(&reading) {
-            watcher.record_gate(stream, gate_run::Ruling::NoVerdict, &standing);
-            return Err(Error::ChecksUnsettled {
-                reason: format!(
-                    "the required checks on {url} did not re-run after its draft was lifted: no \
-                     run the host attached to {commit} after the lift appeared within {seconds}s \
-                     and nothing on it is still running, while the runs from while it was a \
-                     draft were skipped or never started, which is not a verdict{unrun}. \
-                     {DRAFT_CI}; or run the checks by hand",
-                    url = watcher.change.url,
-                    commit = watcher.pushed.0,
-                    seconds = grace.as_secs_f64(),
-                    unrun = not_yet_run(&awaiting),
-                ),
-            });
+            return Err(watcher.did_not_rerun(stream, &standing, &awaiting, grace));
         }
         if watcher.out_of_time() {
             // One awaiting its run is named even though its skip is not in `standing`: the
