@@ -192,10 +192,12 @@ if [ "${2:-}" != "rate_limit" ] && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ] \
       retry-after:*|secondary-limited:*|unreported-limit:*|server-error:*|unreachable:*|lost:*)
         left="${how#*:}"
         if [ "$left" != "always" ]; then
-          # Each of the `n` times is a directory only one call can make, so calls asked
-          # at once are refused `n` times between them.
+          # Each of the `n` times is a file only one call can make, so calls asked at once
+          # are refused `n` times between them. The shell makes it, exclusively under
+          # `noclobber`: uutils' `mkdir` (Ubuntu 26.04) exits 0 when it loses that race.
           spent=1
-          until [ "$spent" -gt "$left" ] || mkdir "$STATE/unanswered.$id.spent.$spent" 2>/dev/null; do
+          until [ "$spent" -gt "$left" ] \
+            || (set -o noclobber; : >"$STATE/unanswered.$id.spent.$spent") 2>/dev/null; do
             spent=$((spent + 1))
           done
           [ "$spent" -le "$left" ] || continue
