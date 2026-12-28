@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.80.2](https://github.com/nickderobertis/onevcs/compare/v0.80.1...v0.80.2) - 2026-12-28
+
+### Fixed
+
+- *(publish)* keep the checks a lifted draft waits for when a publication is resumed ([#879](https://github.com/nickderobertis/onevcs/pull/879))
+
 ## [0.80.1](https://github.com/nickderobertis/onevcs/compare/v0.80.0...v0.80.1) - 2026-12-27
 
 ### Fixed
