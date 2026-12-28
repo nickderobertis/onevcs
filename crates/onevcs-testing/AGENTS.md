@@ -57,6 +57,10 @@ answer the n-th call about a change request with their n-th entry, which is how 
 next door drives the real watch poll by poll on either side of a lift that happens on a
 clock.
 
+**Which draft-era skip a run answers is `onevcs`'s rule, copied.** `awaiting_a_run` in
+`repository.rs` restates the private `Watcher::awaiting_a_run`, and the honesty journey
+over skipped draft checks holds the two to one ending. Change them together.
+
 The two description methods are host-side and performed: `describe_change` writes
 into the same `titles` and `bodies` `open_change` wrote and records the call in
 `described`, so `change_description` answers the description as it now stands

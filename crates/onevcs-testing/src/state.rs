@@ -424,6 +424,10 @@ pub struct HostState {
     /// reported is a new run — running or settled — only where its
     /// [`started_at`](Check::started_at) is one no draft-era run of that check reported. So seed a re-run with a start of its own — an entry repeating
     /// the draft's start, or reporting none, is the draft's run still standing.
+    ///
+    /// Where several draft-era skips of one name are still reported, one new run answers
+    /// none of them, since nothing here says which workflow it came from: leave out each
+    /// skip a new run has replaced.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub checks_after_lift: BTreeMap<ChangeId, Vec<Check>>,
     /// What this host answers when asked which checks a merge into a base requires.

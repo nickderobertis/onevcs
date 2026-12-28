@@ -978,7 +978,7 @@ fn publish_as_change(
         Watched::Ready => false,
         // A merge is armed in place of the elapsed wait's refusal where the policy
         // asks for one and the host allows it, as next door.
-        Watched::Elapsed { error, skipped } => {
+        Watched::Elapsed { error, awaiting } => {
             return match policy {
                 MergePolicy::ChangeAuto | MergePolicy::ChangeDirect => arm_on_elapse(
                     host.as_ref(),
@@ -986,7 +986,7 @@ fn publish_as_change(
                     &change,
                     emissions,
                     error,
-                    &skipped,
+                    &awaiting,
                 ),
                 MergePolicy::ChangeOpen | MergePolicy::LocalDirect => Err(error),
             };
@@ -1077,7 +1077,7 @@ fn arm_on_elapse(
     change: &ChangeRequest,
     emissions: &mut Vec<Emission>,
     elapsed: Error,
-    skipped: &[String],
+    awaiting: &BTreeSet<String>,
 ) -> Result<PublishOutcome> {
     let Error::ChecksUnsettled { reason } = elapsed else {
         return Err(elapsed);
@@ -1088,13 +1088,14 @@ fn arm_on_elapse(
             url = change.url
         ),
     };
-    // A skipped required check is one the host's auto-merge reads as satisfied, so a
+    // A skip awaiting its run is one the host's auto-merge reads as satisfied, so a
     // merge armed over one could land with it never run, as next door refuses to.
-    if !skipped.is_empty() {
+    if !awaiting.is_empty() {
+        let named: Vec<&str> = awaiting.iter().map(String::as_str).collect();
         return Err(unarmed(format!(
             "Required check {} concluded skipped, which the host's auto-merge would read as \
              passed",
-            skipped.join(", ")
+            named.join(", ")
         )));
     }
     match host.allows_auto_merge() {
@@ -1272,12 +1273,13 @@ fn through(standing: &[(String, Option<CheckState>)], declared: &Declared) -> bo
 
 /// What a reading that has not settled names, in the words next door's bound names it
 /// in: each required check still running or with no run yet, then the ones that ended
-/// with no verdict or were skipped, and only then that every one settled or that the
-/// host declared none — and, where the declaration could not be read, that too.
+/// with no verdict or whose skip awaits a run, and only then that every one settled or
+/// that the host declared none — and, where the declaration could not be read, that too.
 fn unsettled_named(
     checks: &[&Check],
     standing: &[(String, Option<CheckState>)],
     declared: &Declared,
+    awaiting: &BTreeSet<String>,
 ) -> String {
     let pending: Vec<String> = standing
         .iter()
@@ -1299,10 +1301,7 @@ fn unsettled_named(
             format!("{name:?}: {conclusion}")
         })
         .collect();
-    let skipped: Vec<String> = skipped(standing)
-        .iter()
-        .map(|name| format!("{name:?}"))
-        .collect();
+    let awaiting: Vec<String> = awaiting.iter().map(|name| format!("{name:?}")).collect();
     let named = if !pending.is_empty() {
         let verdicts = if no_verdict.is_empty() {
             String::new()
@@ -1312,10 +1311,10 @@ fn unsettled_named(
         format!("still unsettled: {}{verdicts}", pending.join(", "))
     } else if !no_verdict.is_empty() {
         format!("completed with no verdict: {}", no_verdict.join(", "))
-    } else if !skipped.is_empty() {
+    } else if !awaiting.is_empty() {
         format!(
             "skipped on the draft, so not run on it: {}",
-            skipped.join(", ")
+            awaiting.join(", ")
         )
     } else if standing.is_empty() {
         match declared {
@@ -1343,6 +1342,59 @@ fn skipped(standing: &[(String, Option<CheckState>)]) -> Vec<String> {
         .iter()
         .filter(|(_, state)| *state == Some(CheckState::Skipped))
         .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Every skipped run among `checks` of a required check in `standing`, one that passed in
+/// another run included: that run may be another workflow's.
+fn skips_behind<'c>(
+    checks: &[&'c Check],
+    standing: &[(String, Option<CheckState>)],
+) -> Vec<&'c Check> {
+    checks
+        .iter()
+        .filter(|check| {
+            check.state() == CheckState::Skipped
+                && standing.iter().any(|(name, _)| *name == check.name)
+        })
+        .copied()
+        .collect()
+}
+
+fn ran<'c>(checks: &[&'c Check]) -> Vec<&'c Check> {
+    checks
+        .iter()
+        .filter(|check| check.state() != CheckState::Skipped)
+        .copied()
+        .collect()
+}
+
+/// The names among `skips` still awaiting a run, `ran` being every run that could have
+/// answered one.
+///
+/// A copy of the rule `onevcs`'s private `Watcher::awaiting_a_run` states and explains,
+/// without its reasons. `honesty.rs` next door holds the two to each other, in
+/// `a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulated_one`.
+fn awaiting_a_run(
+    host: &dyn RemoteHost,
+    change: &ChangeRequest,
+    skips: &[&Check],
+    ran: &[&Check],
+) -> BTreeSet<String> {
+    let answered = |skip: &Check| {
+        let only = skips.iter().filter(|other| other.name == skip.name).count() == 1;
+        ran.iter().filter(|run| run.name == skip.name).any(|run| {
+            match host.same_workflow(change, skip, run) {
+                Ok(Some(same)) => same,
+                Ok(None) | Err(Error::NotImplemented { .. }) => only,
+                Err(_) => false,
+            }
+        })
+    };
+    skips
+        .iter()
+        .filter(|skip| !matches!(host.reruns_on_ready(change, skip), Ok(false)) && !answered(skip))
+        .map(|skip| skip.name.clone())
         .collect()
 }
 
@@ -1399,23 +1451,19 @@ fn watch(
     let settled = |emissions: &mut Vec<Emission>, skipped: Vec<String>, unread: Option<&str>| {
         record_settled(publishing, change, emissions, skipped, unread);
     };
-    let elapsed_naming = |checks: &[&Check],
-                          standing: &[(String, Option<CheckState>)],
-                          declared: &Declared,
-                          skipped: Vec<String>| Watched::Elapsed {
+    let elapsed = |checks: &[&Check],
+                   standing: &[(String, Option<CheckState>)],
+                   declared: &Declared,
+                   awaiting: BTreeSet<String>| Watched::Elapsed {
         error: Error::ChecksUnsettled {
             reason: format!(
                 "the host had not settled its required checks on {}; {}",
                 change.url,
-                unsettled_named(checks, standing, declared)
+                unsettled_named(checks, standing, declared, &awaiting)
             ),
         },
-        skipped,
+        awaiting,
     };
-    let unsettled =
-        |checks: &[&Check], standing: &[(String, Option<CheckState>)], declared: &Declared| {
-            elapsed_naming(checks, standing, declared, skipped(standing))
-        };
     let answered = host.change_checks(change)?;
     let complete = answered.complete();
     let checks: Vec<&Check> = answered.checks.iter().collect();
@@ -1429,13 +1477,19 @@ fn watch(
             return Err(failed);
         }
         if !through(&standing, &declared) {
-            return Ok(unsettled(&checks, &standing, &declared));
+            let awaiting = awaiting_a_run(
+                host,
+                change,
+                &skips_behind(&checks, &standing),
+                &ran(&checks),
+            );
+            return Ok(elapsed(&checks, &standing, &declared, awaiting));
         }
         settled(emissions, skipped(&standing), unread);
         return Ok(Watched::Ready);
     }
 
-    // The draft: a skipped required check has not run.
+    // The draft: a skipped required check whose workflow a lift runs again has not run.
     if matches!(declared, Declared::Nothing) {
         settled(emissions, Vec::new(), None);
         return Ok(Watched::Draft);
@@ -1444,17 +1498,15 @@ fn watch(
     if let Some(failed) = red(&checks, &standing) {
         return Err(failed);
     }
-    if !standing.is_empty()
-        && standing
-            .iter()
-            .all(|(_, state)| *state == Some(CheckState::Passed))
-    {
-        settled(emissions, Vec::new(), unread);
+    let ran_on_it = ran(&checks);
+    let awaiting = awaiting_a_run(host, change, &skips_behind(&checks, &standing), &ran_on_it);
+    if awaiting.is_empty() && through(&standing, &declared) {
+        settled(emissions, skipped(&standing), unread);
         return Ok(Watched::Draft);
     }
     let not_run: Vec<String> = standing
         .iter()
-        .filter(|(_, state)| matches!(state, None | Some(CheckState::Skipped)))
+        .filter(|(name, state)| state.is_none() || awaiting.contains(name))
         .map(|(name, _)| name.clone())
         .collect();
     let running = standing
@@ -1462,18 +1514,20 @@ fn watch(
         .any(|(_, state)| matches!(state, Some(CheckState::Pending | CheckState::NoVerdict)));
     let unseen = matches!(declared, Declared::Unknown(_)) && standing.is_empty();
     // The grace window, elapsed: where the host would not say what it requires and
-    // checks ran on the draft with none skipped, its own marking is the answer.
-    if unseen
-        && !checks.is_empty()
-        && checks
+    // checks ran on the draft with no skip awaiting a run, its own marking is the answer.
+    if unseen && !checks.is_empty() {
+        let skips: Vec<&Check> = checks
             .iter()
-            .all(|check| check.state() != CheckState::Skipped)
-    {
-        settled(emissions, Vec::new(), unread);
-        return Ok(Watched::Draft);
+            .filter(|check| check.state() == CheckState::Skipped)
+            .copied()
+            .collect();
+        if awaiting_a_run(host, change, &skips, &ran_on_it).is_empty() {
+            settled(emissions, Vec::new(), unread);
+            return Ok(Watched::Draft);
+        }
     }
     if running || (not_run.is_empty() && !unseen) || still_running(host, change, &checks) {
-        return Ok(unsettled(&checks, &standing, &declared));
+        return Ok(elapsed(&checks, &standing, &declared, awaiting));
     }
 
     // The grace window elapsed with nothing required run: lift early, say so, and read
@@ -1504,9 +1558,18 @@ fn watch(
     ));
     let after = host.change_checks(change)?.checks;
     let from_the_draft = |check: &Check| !ran_after_the_lift(check, &snapshot);
+    let drafts_skip = |check: &Check| from_the_draft(check) && check.state() == CheckState::Skipped;
+    let reported: Vec<&Check> = after.iter().collect();
+    let draft_skipped: Vec<&Check> = skips_behind(&reported, &standings(&reported, &declared))
+        .into_iter()
+        .filter(|skip| from_the_draft(skip))
+        .collect();
+    // A run since the lift answers whatever it concluded, a skip included.
+    let answering: Vec<&Check> = after.iter().filter(|check| !drafts_skip(check)).collect();
+    let awaiting = awaiting_a_run(host, change, &draft_skipped, &answering);
     let counted: Vec<&Check> = after
         .iter()
-        .filter(|check| !(from_the_draft(check) && check.state() == CheckState::Skipped))
+        .filter(|check| !(drafts_skip(check) && awaiting.contains(&check.name)))
         .collect();
     let standing = standings(&counted, &declared);
     if let Some(failed) = red(&counted, &standing) {
@@ -1516,24 +1579,24 @@ fn watch(
         !from_the_draft(check)
             && (standing.is_empty() || standing.iter().any(|(name, _)| *name == check.name))
     });
-    // A watch that elapses after the lift names a required check standing on nothing
-    // but a draft-era skip as skipped, as next door's does: the host's auto-merge would
-    // read it as satisfied, so the change is left unarmed rather than merging on it.
-    let reported: Vec<&Check> = after.iter().collect();
-    let elapsed = || {
-        let mut named = skipped(&standing);
-        for name in skipped(&standings(&reported, &declared)) {
-            if !named.contains(&name) {
-                named.push(name);
-            }
-        }
-        elapsed_naming(&counted, &standing, &declared, named)
-    };
+    // The after-lift rule is next door's: no skip still awaits its run, and every required
+    // check passed or was skipped.
+    if awaiting.is_empty()
+        && (rerun || !draft_skipped.is_empty())
+        && standing
+            .iter()
+            .all(|(_, state)| matches!(state, Some(CheckState::Passed | CheckState::Skipped)))
+    {
+        settled(emissions, skipped(&standing), unread);
+        return Ok(Watched::Ready);
+    }
+    // Elapsed, one awaiting its run is named though its skip is not in `standing`: the
+    // host's auto-merge would read that skip as satisfied, so nothing is armed over it.
     if !rerun {
         // The draft's own workflow still going will attach the check it has not created
         // yet, so that is a watch still waiting rather than one that ended.
         if still_running(host, change, &reported) {
-            return Ok(elapsed());
+            return Ok(elapsed(&counted, &standing, &declared, awaiting));
         }
         return Err(Error::ChecksUnsettled {
             reason: format!(
@@ -1545,16 +1608,7 @@ fn watch(
             ),
         });
     }
-    // The after-lift rule is next door's: a run attached since the lift, and every
-    // required check it stands for passed or skipped.
-    if !standing
-        .iter()
-        .all(|(_, state)| matches!(state, Some(CheckState::Passed | CheckState::Skipped)))
-    {
-        return Ok(elapsed());
-    }
-    settled(emissions, skipped(&standing), unread);
-    Ok(Watched::Ready)
+    Ok(elapsed(&counted, &standing, &declared, awaiting))
 }
 
 /// What to do about CI that does not run a draft's required checks, in the words the
@@ -1588,9 +1642,9 @@ enum Watched {
     Elapsed {
         /// The `checks-unsettled` the bound ends as.
         error: Error,
-        /// The required checks that had concluded skipped when the bound elapsed,
+        /// The required checks whose skip still awaited a run when the bound elapsed,
         /// which keep its merge from being armed.
-        skipped: Vec<String>,
+        awaiting: BTreeSet<String>,
     },
 }
 

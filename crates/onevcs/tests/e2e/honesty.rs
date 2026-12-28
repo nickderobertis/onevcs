@@ -48,6 +48,10 @@ use crate::comparison::{compared, evidence, normalize};
 use crate::registry::configure_rules;
 use crate::world::World;
 
+#[path = "../../../onevcs-testing/tests/journeys/workflows.rs"]
+mod workflows;
+use workflows::{reporting, run_of, KnowsWorkflows, NOT_ON_READY, UNREADABLE};
+
 /// The policy the compared journey publishes under: a change request the host
 /// lands once its required checks are green, which is the path that touches every
 /// one of the six host methods.
@@ -629,3 +633,163 @@ fn a_real_stream_reading_one_check_twice_on_one_side_of_its_lift_is_refused_rath
         [["in_progress"]]
     );
 }
+
+/// How a publication over skipped draft checks ended, in the terms both backends share:
+/// its outcome, what an early lift awaited, and the verdict its checks settled on.
+fn ending(
+    published: &onevcs::PublishOutcome,
+    events: &[serde_json::Value],
+) -> (String, Vec<serde_json::Value>) {
+    let outcome = match published {
+        onevcs::PublishOutcome::Merged(_) => "merged".to_owned(),
+        onevcs::PublishOutcome::Failed { kind, armed, .. } => {
+            format!("{kind:?}, armed: {}", armed.is_some())
+        }
+        other => panic!("a `change-auto` publication merges or fails: {other:?}"),
+    };
+    let said = events
+        .iter()
+        .filter_map(|event| match event["kind"].as_str() {
+            Some("draft-lifted-early") => Some(json!({"awaited": event["payload"]["awaited"]})),
+            Some("checks-settled") => Some(json!({
+                "verdict": event["payload"]["verdict"],
+                "skipped": event["payload"]["skipped"],
+            })),
+            _ => None,
+        })
+        .collect();
+    (outcome, said)
+}
+
+// llmlint: ignore-block[expensive_tests_stay_behind_their_own_edge] it publishes for real
+// through `onevcs` and in simulation through `onevcs-testing`, and `onevcs` builds against
+// `onevcs-usage` and `onevcs-usage-report`, so an edge of its own would read those four
+// crates: this tier's own edge, less only the exposure audit. Each unsettled case is bounded at 0.3s, and `lifecycle.rs` holds the cases
+// that need no real publication.
+#[test]
+fn a_skipped_draft_check_awaits_the_same_run_in_a_real_publication_and_a_simulated_one() {
+    // `onevcs-testing` keeps a copy of the rule `Watcher::awaiting_a_run` states, and this
+    // is what holds it there: one host, published to by the real watch and by the copy.
+    let skip = |workflow, run| run_of("gate", workflow, Some("skipped"), run);
+    let pass = |workflow, run| run_of("gate", workflow, Some("success"), run);
+    let (ci, lint) = (Some("ci"), Some("lint"));
+    let apart = [skip(ci, 1), skip(lint, 2)];
+    let alike = [skip(None, 1), skip(None, 2)];
+    let with = |draft: &[Check], more: &[Check]| [draft, more].concat();
+    let cases: Vec<(&str, Vec<Check>, Vec<Check>, bool)> = vec![
+        (
+            "one skip, one run",
+            vec![skip(None, 1)],
+            vec![skip(None, 1), pass(None, 3)],
+            true,
+        ),
+        (
+            "two alike, one run",
+            alike.to_vec(),
+            with(&alike, &[pass(None, 3)]),
+            false,
+        ),
+        (
+            "two alike, each answered",
+            alike.to_vec(),
+            vec![pass(None, 3), pass(None, 4)],
+            true,
+        ),
+        (
+            "two workflows, one reran",
+            apart.to_vec(),
+            with(&apart, &[pass(ci, 3)]),
+            false,
+        ),
+        (
+            "two workflows, both reran",
+            apart.to_vec(),
+            with(&apart, &[pass(ci, 3), pass(lint, 4)]),
+            true,
+        ),
+        (
+            "one workflow passed, the other's run is owed",
+            vec![pass(ci, 1), skip(lint, 2)],
+            vec![pass(ci, 1), skip(lint, 2)],
+            false,
+        ),
+        (
+            "a workflow that ran over its own skip before any lift",
+            vec![skip(ci, 1), pass(ci, 2)],
+            vec![skip(ci, 1), pass(ci, 2)],
+            true,
+        ),
+        (
+            "a workflow the host fails to read",
+            vec![skip(Some(UNREADABLE), 1)],
+            vec![skip(Some(UNREADABLE), 1), pass(Some(UNREADABLE), 3)],
+            false,
+        ),
+        (
+            "a workflow no lift runs again",
+            vec![skip(Some(NOT_ON_READY), 1)],
+            vec![skip(Some(NOT_ON_READY), 1)],
+            true,
+        ),
+    ];
+    for (case, draft, after, merges) in cases {
+        // Where nothing names a workflow, the host is the testing one as a consumer has it.
+        let named = draft.iter().any(|check| {
+            check
+                .url
+                .as_ref()
+                .is_some_and(|url| url.path().contains("workflows"))
+        });
+        let publish = |vcs: &dyn Vcs, token: &str| {
+            let host = reporting(&draft, &after);
+            let knowing = KnowsWorkflows(&host);
+            let hosting: &dyn Hosting = if named { &knowing } else { &host };
+            onevcs::publish(
+                &Providers { vcs, hosting },
+                &onevcs::SessionToken(token.to_owned()),
+                &onevcs::PublishRequest::default(),
+            )
+            .expect("the publication runs")
+            .outcome
+        };
+
+        let real = World::new();
+        inhabit(&real);
+        std::env::set_var("ONEVCS_DRAFT_CHECKS_GRACE_SECONDS", "0.05");
+        std::env::set_var(
+            "ONEVCS_CHECKS_TIMEOUT_SECONDS",
+            if merges { "20" } else { "0.3" },
+        );
+        let (_origin, token) = ready_to_publish(&real, &Git);
+        configure_rules(
+            &real,
+            "version: 3\nrules: []\ndefault: {publication: change-auto, approvals: none}\n",
+        );
+        let outcome = publish(&Git, &token);
+        let real = ending(&outcome, &real.events(&token));
+
+        let simulated = World::new();
+        inhabit(&simulated);
+        let vcs = MemoryVcs::seeded(VcsState {
+            identities: vec![onevcs::Identity::new(
+                "github.com/acme-corp/hosted",
+                "just check",
+            )],
+            policy: Some(onevcs::MergePolicy::ChangeAuto),
+            approvals: Some(onevcs::rules::Approvals::None),
+            ..VcsState::default()
+        });
+        let token = preserved_journey(
+            &vcs,
+            "github.com/acme-corp/hosted",
+            "feature/dual",
+            Provenance::Complete,
+        );
+        let outcome = publish(&vcs, &token);
+        let simulated = ending(&outcome, &simulated.events(&token));
+
+        assert_eq!(real, simulated, "{case}");
+        assert_eq!(real.0 == "merged", merges, "{case}: {real:?}");
+    }
+}
+// llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
