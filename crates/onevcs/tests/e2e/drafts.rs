@@ -1828,6 +1828,57 @@ fn a_host_that_refuses_to_say_what_it_requires_is_green_by_its_marking_and_the_r
 }
 
 #[test]
+fn a_lifted_change_whose_old_skip_the_host_dropped_is_not_merged_when_published_again() {
+    // The host marks what blocks and will not say what it requires, so once it lists the
+    // draft's skip no longer, and the rerun not yet, nothing it says names the check.
+    let (world, origin, session) = scene(AUTO, "0.2", "20");
+    let lint = check("lint", Some("success"), true, 1);
+    let on = |checks: Vec<Check>, before: HostState| {
+        MemoryHost::seeded(HostState {
+            checks: BTreeMap::from([(first(), checks.clone())]),
+            checks_after_lift: BTreeMap::from([(first(), checks)]),
+            required_checks: Some(RequiredChecks {
+                checks: BTreeSet::new(),
+                unconsulted: BTreeMap::from([(
+                    ProtectionSource::BranchProtection,
+                    "Resource not accessible by personal access token (HTTP 403)".to_owned(),
+                )]),
+            }),
+            ..before
+        })
+    };
+    let unsettled = |host: &MemoryHost| {
+        let published = publish(host, &session, &PublishRequest::default());
+        let PublishOutcome::Failed { kind, reason, .. } = &published.outcome else {
+            panic!("nothing landed: {published:?}");
+        };
+        assert_eq!(*kind, onevcs::FailureKind::ChecksUnsettled, "{reason}");
+        assert!(reason.contains("Not yet run: \"gate\""), "{reason}");
+        assert_eq!(calls(host, "merge"), 0, "no merge was asked for or armed");
+        assert_eq!(world.git(&origin, &["rev-list", "--count", "main"]), "1");
+    };
+
+    let host = on(
+        vec![lint.clone(), check("gate", Some("skipped"), true, 1)],
+        HostState::default(),
+    );
+    unsettled(&host);
+    assert!(!is_draft(&host), "it was lifted");
+    let host = on(vec![lint.clone()], host.state());
+    unsettled(&host);
+
+    let host = on(
+        vec![lint, check("gate", Some("success"), true, 2)],
+        host.state(),
+    );
+    let published = publish(&host, &session, &PublishRequest::default());
+    assert!(
+        matches!(published.outcome, PublishOutcome::Merged(_)),
+        "{published:?}"
+    );
+}
+
+#[test]
 fn a_settlement_on_the_hosts_complete_answer_carries_no_requirement_disclosure() {
     let (world, _origin, session) = scene(TEAM, "60", "20");
     let host = MemoryHost::seeded(host_with(
@@ -3843,7 +3894,7 @@ fn a_check_that_first_appears_after_the_watch_ended_is_recorded_once() {
 
 /// A workflow run on `on`, an `on:` value, with a `changes` job and a `test` that `skip`
 /// decides whether to run.
-fn workflow(on: &str, skip: &str) -> String {
+pub(crate) fn workflow(on: &str, skip: &str) -> String {
     format!(
         "\
 name: ci
@@ -3864,11 +3915,12 @@ jobs:
 /// GitHub's default `pull_request` types leave `ready_for_review` out.
 const NOT_ON_READY: &str = "[push, pull_request]";
 
-const ON_READY: &str = "{pull_request: {types: [opened, synchronize, ready_for_review]}}";
+pub(crate) const ON_READY: &str =
+    "{pull_request: {types: [opened, synchronize, ready_for_review]}}";
 
 const BY_PATHS: &str = "needs.changes.outputs.src == 'true'";
 
-const BY_DRAFT: &str = "${{ !github.event.pull_request.draft }}";
+pub(crate) const BY_DRAFT: &str = "${{ !github.event.pull_request.draft }}";
 
 /// `onevcs publish TOKEN` with the draft's grace window at `grace` seconds, answering
 /// whether it succeeded and everything it printed.
@@ -3910,7 +3962,7 @@ fn calls_to_paths_ending(hosted: &crate::host::Hosted, path: &str) -> Vec<String
 
 /// A host whose draft has `changes` passed and the required `test` skipped, run from
 /// the workflow file `ci`, or from one the host does not hold.
-fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
+pub(crate) fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
     let hosted = crate::host::Hosted::new(rules);
     hosted.world.host_requires_on("main", &["test"]);
     hosted.world.host_checks(&[
@@ -3925,7 +3977,7 @@ fn skipping_test(rules: &str, ci: Option<&str>) -> crate::host::Hosted {
 
 /// Run each case in a world of its own, side by side, so a matrix costs about what its
 /// slowest case does.
-fn side_by_side<C: Send>(cases: Vec<C>, journey: impl Fn(C) + Sync) {
+pub(crate) fn side_by_side<C: Send>(cases: Vec<C>, journey: impl Fn(C) + Sync) {
     std::thread::scope(|scope| {
         for case in cases {
             let journey = &journey;

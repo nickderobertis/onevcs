@@ -25,6 +25,10 @@
 //! registry key, no session-record field, no event kind — so a build that predates this
 //! directory shares the root without ever reading it.
 //!
+//! **It also holds what an early lift awaits** ([`Boundary::awaiting`]), written before the
+//! draft is lifted: the host counts the draft's skipped checks as satisfied, so a
+//! publication interrupted after the lift could otherwise be resumed into a merge on them.
+//!
 //! **A push is recorded before its change request exists** ([`Pushed`], under
 //! `verified/pushed/`), with the same tip, base commit and [`inputs`] a boundary
 //! names. A publication whose push landed and whose host reads after it failed ends
@@ -39,7 +43,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{self, Result};
-use crate::host::{ChangeId, Sha};
+use crate::host::{ChangeId, Check, Sha};
 use crate::{home, ids, merge_path, provenance};
 
 /// The build that writes a boundary, which is part of what verification read: another
@@ -74,6 +78,11 @@ pub(crate) struct Boundary {
     pub(crate) change: ChangeId,
     /// Where a human reads that change request.
     pub(crate) change_url: url::Url,
+    /// Every run the draft reported of each skipped required check that awaits the run an
+    /// early lift starts, at `tip`: what a rerun is told from, and matched to its workflow
+    /// by. Empty where nothing is awaited, which is also how a record without it reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) awaiting: Vec<Check>,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
@@ -127,16 +136,67 @@ impl Boundary {
     /// Said on stderr and never a failure: the publication it describes has already
     /// pushed, and losing the record costs a later re-entry its resume and nothing else.
     pub(crate) fn record(&self) {
-        let written = path(&self.identity, &self.branch).and_then(|at| {
-            let text = serde_json::to_string_pretty(self)
-                .map_err(|failure| error::invalid(failure.to_string()))?;
-            home::ensure_dir(at.parent().expect("a record has a directory"))?;
-            home::atomic_write(&at, &format!("{text}\n"))
-        });
-        if let Err(failure) = written {
+        if let Err(failure) = self.write() {
             eprintln!(
                 "onevcs: warning: the verified boundary of {branch:?} could not be recorded, so \
                  publishing it again verifies it again: {failure}",
+                branch = self.branch,
+            );
+        }
+    }
+
+    fn write(&self) -> Result<()> {
+        let at = path(&self.identity, &self.branch)?;
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|failure| error::invalid(failure.to_string()))?;
+        home::ensure_dir(at.parent().expect("a record has a directory"))?;
+        home::atomic_write(&at, &format!("{text}\n"))
+    }
+}
+
+/// A branch at one published head, which is what the runs an early lift awaits are recorded
+/// under, since a host attaches checks to a commit: a record of another head awaits
+/// nothing here.
+#[derive(Clone, Copy)]
+pub(crate) struct PublishedHead<'a> {
+    pub(crate) identity: &'a str,
+    pub(crate) branch: &'a str,
+    pub(crate) tip: &'a Sha,
+}
+
+impl PublishedHead<'_> {
+    fn boundary(&self) -> Option<Boundary> {
+        match read(self.identity, self.branch) {
+            Stored::Found(boundary) if boundary.tip == *self.tip => Some(*boundary),
+            _ => None,
+        }
+    }
+
+    /// What an earlier publication lifted a draft at this head awaiting, and did not see run.
+    pub(crate) fn awaiting(&self) -> Vec<Check> {
+        self.boundary()
+            .map(|boundary| boundary.awaiting)
+            .unwrap_or_default()
+    }
+
+    /// Record what this head awaits from here on, which is nothing once it has settled.
+    ///
+    /// Best effort, as [`Boundary::record`] is: the publication making this call holds the
+    /// same runs in memory, so only one that is interrupted loses by it.
+    pub(crate) fn await_runs(&self, runs: &[Check]) {
+        let written = match self.boundary() {
+            Some(boundary) => Boundary {
+                awaiting: runs.to_vec(),
+                ..boundary
+            }
+            .write(),
+            None if runs.is_empty() => Ok(()),
+            None => Err(error::invalid("no boundary is recorded at its head")),
+        };
+        if let Err(failure) = written {
+            eprintln!(
+                "onevcs: warning: which checks {branch:?} awaits could not be recorded, so a \
+                 publication that resumes this one may not wait for the same runs: {failure}",
                 branch = self.branch,
             );
         }
@@ -172,12 +232,27 @@ pub(crate) fn read(identity: &str, branch: &str) -> Stored {
     }
 }
 
-/// Forget the boundary of a branch: its change landed, or what it names no longer
-/// holds and the whole path is about to record a new one.
+/// Forget the boundary of a branch whose change landed.
 pub(crate) fn forget(identity: &str, branch: &str) {
     if let Ok(at) = path(identity, branch) {
         let _ = std::fs::remove_file(at);
     }
+    forget_push(identity, branch);
+}
+
+/// Forget a boundary that no longer holds, before the whole path verifies the branch and
+/// records a new one.
+///
+/// One that awaits runs is left for that path to replace: it may adopt the same change
+/// request at the same head, whose draft-era skips are no more a verdict than they were.
+pub(crate) fn invalidate(identity: &str, branch: &str) {
+    match read(identity, branch) {
+        Stored::Found(boundary) if !boundary.awaiting.is_empty() => forget_push(identity, branch),
+        _ => forget(identity, branch),
+    }
+}
+
+fn forget_push(identity: &str, branch: &str) {
     if let Ok(at) = pushed_path(identity, branch) {
         let _ = std::fs::remove_file(at);
     }

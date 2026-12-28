@@ -331,9 +331,9 @@ fn left_to_the_host(
     )
 }
 
-/// Forget a boundary that no longer holds, say why, and take the whole path.
+/// Invalidate a boundary that no longer holds, say why, and take the whole path.
 fn stale(identity: &str, branch: &str, why: &str) -> Option<Resumed> {
-    verified::forget(identity, branch);
+    verified::invalidate(identity, branch);
     eprintln!(
         "onevcs: the verified publication of {branch:?} cannot be resumed — {why} — so it is \
          verified again"
