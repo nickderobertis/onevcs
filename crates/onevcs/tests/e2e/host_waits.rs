@@ -216,6 +216,41 @@ fn a_host_that_fails_a_number_of_calls_fails_that_many_of_the_calls_made_at_once
 }
 
 #[test]
+fn a_host_that_fails_a_number_of_calls_never_miscounts_them_over_many_rounds() {
+    // One round can come out right by luck where two calls can both spend one refusal.
+    let world = World::new();
+    world.install_fake_host(&world.path("origin.git"));
+    let path = "repos/acme-corp/hosted/actions/runs/1";
+    let answered = asked_of_the_host(&world, path);
+    assert_eq!(answered.0, Some(0), "{answered:?}");
+
+    let refused_each_round: Vec<usize> = (0..25)
+        .map(|_| {
+            world.host_does_not_answer("/actions/runs/1 ", "server-error:7");
+            let said: Vec<Said> = std::thread::scope(|scope| {
+                let askers: Vec<_> = (0..20)
+                    .map(|_| scope.spawn(|| asked_of_the_host(&world, path)))
+                    .collect();
+                askers
+                    .into_iter()
+                    .map(|asker| asker.join().expect("asked"))
+                    .collect()
+            });
+            world.host_answers_again();
+            let (refused, others): (Vec<_>, Vec<_>) = said
+                .into_iter()
+                .partition(|(_, _, stderr)| stderr.contains("HTTP 502"));
+            for other in others {
+                assert_eq!(other, answered, "a call not refused is answered");
+            }
+            refused.len()
+        })
+        .collect();
+
+    assert_eq!(refused_each_round, [7; 25]);
+}
+
+#[test]
 fn a_rate_limit_on_any_call_after_the_push_is_waited_out_until_the_reset_it_named() {
     // One case per host call a publication makes after its push. Each is refused for
     // the rate limit the first time it is made, with a reset two seconds later, and
