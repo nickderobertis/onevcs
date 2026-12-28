@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.80.1](https://github.com/nickderobertis/onevcs/compare/v0.80.0...v0.80.1) - 2026-12-27
+
+### Fixed
+
+- *(preserve)* let a released retry be preserved past earlier held sealed attempts ([#874](https://github.com/nickderobertis/onevcs/pull/874))
+
 ## [0.80.0](https://github.com/nickderobertis/onevcs/compare/v0.79.1...v0.80.0) - 2026-12-26
 
 ### Added
