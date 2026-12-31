@@ -5,7 +5,7 @@
 //!
 //!   generate ROOT --sessions N              9 repositories, 45 undecided branches
 //!   fixture ROOT [--beside HOME]            `onevcs_testing::recovery::HOST`, aged, with HOME's streams beside its own
-//!   measure ROOT [--designs a,b] [--repeat N] [--asks N] [--each SCRIPT] [--binary PATH] [--home DIR] [--delay S] -- landings | <onevcs arguments>
+//!   measure ROOT [--designs a,b] [--repeat N] [--asks N] [--threads N] [--each SCRIPT] [--binary PATH] [--home DIR] [--delay S] -- landings | <onevcs arguments>
 //!   changes SCRATCH [--designs a,b]         what a process's second read says after another process writes
 //!
 //! `measure` prints one JSON line a repeat: the profile record, what was opened and
@@ -105,16 +105,22 @@ fn say(landed: &onevcs::Result<Landed>) -> &'static str {
     }
 }
 
-fn landings(asks: usize) {
+fn landings(asks: usize, threads: usize) {
     let home = PathBuf::from(std::env::var_os("ONEVCS_HOME").expect("ONEVCS_HOME"));
-    let mut answers = BTreeMap::new();
-    for (repo, branches) in asked(&plan(&home), asks) {
-        let references: Vec<&str> = branches.iter().map(String::as_str).collect();
-        let read = onevcs::landing_statuses(&references, &repo).expect("a landing read");
-        for (branch, landed) in branches.iter().zip(read) {
-            answers.insert((repo.clone(), branch.clone()), format!("{landed:?}"));
+    let asks = asked(&plan(&home), asks);
+    let (next, answers) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(BTreeMap::new()));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| while let Some((repo, branches)) = asks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                let references: Vec<&str> = branches.iter().map(String::as_str).collect();
+                let read = onevcs::landing_statuses(&references, repo).expect("a landing read");
+                for (branch, landed) in branches.iter().zip(read) {
+                    answers.lock().expect("the answers").insert((repo.clone(), branch.clone()), format!("{landed:?}"));
+                }
+            });
         }
-    }
+    });
+    let answers = answers.into_inner().expect("the answers");
     println!("{answers:?}");
 }
 
@@ -141,7 +147,7 @@ fn environment(home: &Path, design: &str) -> Vec<(String, String)> {
 fn measure(words: &[String], after: &[String]) {
     let home = option(words, "--home").map_or_else(|| PathBuf::from(&words[0]).join("home"), PathBuf::from);
     let home = std::fs::canonicalize(home).expect("the state root");
-    let asks = number(words, "--asks", 26);
+    let (asks, threads) = (number(words, "--asks", 26), number(words, "--threads", 1));
     let own = std::env::current_exe().expect("this program");
     let binary = option(words, "--binary").map_or_else(|| own.ancestors().nth(2).expect("a target directory").join("onevcs"), PathBuf::from);
     let first = || plan(&home).into_values().flatten().next().expect("an undecided branch");
@@ -154,7 +160,7 @@ fn measure(words: &[String], after: &[String]) {
                 let mut command = match args[0].as_str() {
                     "landings" => {
                         let mut command = Command::new(&own);
-                        command.args(["landings", "--asks", &asks.to_string()]);
+                        command.args(["landings", "--asks", &asks.to_string(), "--threads", &threads.to_string()]);
                         command
                     }
                     _ => {
@@ -183,7 +189,7 @@ fn measure(words: &[String], after: &[String]) {
             let said = std::fs::read(scratch.join("output")).unwrap_or_default();
             let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
             println!("{}", json!({
-                "design": design, "asks": asks, "status": status, "load": load.split(' ').next(),
+                "design": design, "asks": asks, "threads": threads, "status": status, "load": load.split(' ').next(),
                 "answer": format!("{:x}", Sha256::digest(&said))[..12], "record": record,
                 "opened": counts.by_kind, "started": counts.programs,
             }));
@@ -307,7 +313,7 @@ fn main() {
         "measure" => measure(&words, &after),
         "changes" => changes(Path::new(&words[0]), &option(&words, "--designs").unwrap_or_else(|| "today,remembered-set,indexed,kept".into())),
         "landings" => {
-            landings(number(&words, "--asks", 26));
+            landings(number(&words, "--asks", 26), number(&words, "--threads", 1));
             onevcs::spike::flush();
         }
         "steps" => steps(),

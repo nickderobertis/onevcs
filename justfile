@@ -756,3 +756,9 @@ _pool-maintenance-budgets:
     @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
     @"{{onebudgetspec-root}}/bin/onebudgetspec" check pool-maintenance/budgets.yaml --label host --save-results budget-reports/pool-maintenance.json
+
+# Spike: profile a landing read, `recoverable` or `status` over synthetic history: crates/onevcs/examples/history_reads/main.rs.
+[positional-arguments]
+history-reads *args:
+    @cargo build --release --locked --quiet -p onevcs --bin onevcs --example history_reads
+    @"${CARGO_TARGET_DIR:-target}/release/examples/history_reads" "$@"
