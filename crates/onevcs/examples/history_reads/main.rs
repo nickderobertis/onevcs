@@ -221,10 +221,11 @@ fn write(home: &Path, what: &str) {
     let rest = home.join("rest-of-line");
     match what {
         "append" => onevcs::testing::write_events(home, &token_of(&undecided(0)), identity, &landing(&undecided(0))).expect("an event"),
-        "tear" => {
-            let token = token_of(&undecided(9));
+        "tear" | "tear-again" => {
+            let branch = undecided(if what == "tear" { 9 } else { 36 });
+            let token = token_of(&branch);
             let was = std::fs::metadata(path(&token)).expect("a stream").len() as usize;
-            onevcs::testing::write_events(home, &token, identity, &landing(&undecided(9))).expect("an event");
+            onevcs::testing::write_events(home, &token, identity, &landing(&branch)).expect("an event");
             let whole = std::fs::read(path(&token)).expect("a stream");
             let cut = was + (whole.len() - was) / 2;
             std::fs::write(&rest, &whole[cut..]).expect("the rest");
@@ -235,6 +236,8 @@ fn write(home: &Path, what: &str) {
             let mut stream = std::fs::OpenOptions::new().append(true).open(path(&token_of(&undecided(9)))).expect("a stream");
             stream.write_all(&std::fs::read(&rest).expect("the rest")).expect("a whole line");
         }
+        // What a writer does with a torn last line: it cuts the line off and writes its own.
+        "write-over" => onevcs::testing::write_events(home, &token_of(&undecided(36)), identity, &landing(&undecided(36))).expect("an event"),
         "add" => onevcs::testing::write_events(home, "s-aaaaaaaaaaaa", identity, &landing(&undecided(18))).expect("a stream"),
         "add-unnamed" => onevcs::testing::write_events(home, "s-bbbbbbbbbbbb", identity, &[(EventKind::ReleaseProbed, object(json!({"identity": identity, "target": "crate", "form": "script", "outcome": "released", "elapsed_ms": 1, "version": "0.1.0"})))]).expect("a stream"),
         "name-it" => onevcs::testing::write_events(home, "s-bbbbbbbbbbbb", identity, &landing(&undecided(27))).expect("an event"),
@@ -274,7 +277,7 @@ fn steps() {
     let references: Vec<&str> = branches.iter().map(String::as_str).collect();
     let read = || onevcs::landing_statuses(&references, repo).expect("a read").iter().map(say).collect::<Vec<_>>().join(", ");
     println!("  {:<12} {}", "first read", read());
-    for what in ["append", "tear", "heal", "add", "add-unnamed", "name-it"] {
+    for what in ["append", "tear", "heal", "add", "add-unnamed", "name-it", "tear-again", "write-over"] {
         assert!(Command::new(&own).args(["write", what]).env("ONEVCS_HOME", &home).status().expect("a writer").success());
         let here = read();
         let fresh = Command::new(&own).arg("read-once").envs(environment(&home, "today")).output().expect("a reader");
