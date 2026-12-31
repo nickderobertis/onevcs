@@ -12,7 +12,9 @@ use clap::Parser;
 use onevcs::cli::{Cli, Command, GhArgs};
 
 fn main() -> ExitCode {
-    ExitCode::from(onevcs::run(&parsed()))
+    let code = onevcs::run(&parsed());
+    onevcs::spike::flush();
+    ExitCode::from(code)
 }
 
 /// The command line, read by clap but for what follows `gh`: those arguments are the GitHub

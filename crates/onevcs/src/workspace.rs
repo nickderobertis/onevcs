@@ -768,7 +768,79 @@ fn followable(record: &Record) -> Result<()> {
 /// reads, and a record being rewritten under a reader is skipped rather than
 /// refused.
 pub fn all() -> Result<Vec<Record>> {
-    listed_records(&mut |_, token| existing(token))
+    match crate::spike::design() {
+        crate::spike::Design::Today => crate::spike::within("sessions", || {
+            listed_records(&mut |_, token| existing(token))
+        }),
+        _ => all_shared().map(|records| records.as_ref().clone()),
+    }
+}
+
+type Shared = std::sync::Arc<Vec<Record>>;
+
+thread_local! {
+    static LISTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LISTED: std::cell::RefCell<Option<Shared>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Spike: the directory's own stamp and the records it held. Every write of a record is a
+/// rename into the directory, so a stamp that has not moved, and was settled when it was
+/// taken, stands for every record in it.
+#[allow(clippy::type_complexity)]
+static KEPT: std::sync::Mutex<Option<(PathBuf, crate::remembered::Stamp, Shared)>> =
+    std::sync::Mutex::new(None);
+
+pub(crate) fn all_shared() -> Result<Shared> {
+    use crate::spike::Design;
+    if let Some(listed) = LISTED.with_borrow(Clone::clone) {
+        return Ok(listed);
+    }
+    let records = crate::spike::within("sessions", || match crate::spike::design() {
+        Design::Today | Design::Indexed => {
+            listed_records(&mut |_, token| existing(token)).map(Shared::new)
+        }
+        Design::Remembered | Design::RememberedSet => {
+            all_remembered().map(|(records, _)| Shared::new(records))
+        }
+        Design::Kept => {
+            let directory = home::sessions_dir()?;
+            let stamp = crate::remembered::Stamp::of(&directory);
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            if let (Some(stamp), Ok(kept)) = (stamp, KEPT.lock()) {
+                if let Some((.., records)) =
+                    kept.as_ref().filter(|(of, was, _)| *of == directory && *was == stamp)
+                {
+                    return Ok(records.clone());
+                }
+            }
+            let records = Shared::new(all_remembered()?.0);
+            if let (Some(stamp), Ok(mut kept)) = (stamp.filter(|s| s.settled(now)), KEPT.lock()) {
+                *kept = Some((directory, stamp, records.clone()));
+            }
+            Ok(records)
+        }
+    })?;
+    if LISTING.get() {
+        LISTED.set(Some(records.clone()));
+    }
+    Ok(records)
+}
+
+/// Spike: answer every listing of the session records inside `read` from its first one,
+/// under every design but today's.
+pub(crate) fn listed_once<T>(read: impl FnOnce() -> T) -> T {
+    struct Ended;
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            LISTING.set(false);
+            LISTED.set(None);
+        }
+    }
+    if crate::spike::design() == crate::spike::Design::Today || LISTING.replace(true) {
+        return read();
+    }
+    let _ended = Ended;
+    read()
 }
 
 /// What this process has parsed of each session record it has listed.
@@ -1110,7 +1182,10 @@ pub(crate) fn forget(record: &Path) -> std::result::Result<(), String> {
 /// refuse to reuse a name cannot come to disagree about where this identity keeps
 /// its work.
 pub fn checkouts_of(registry: &Registry, resolution: &Resolution) -> Result<Vec<PathBuf>> {
-    Ok(checkouts_among(registry, resolution, &all()?))
+    if crate::spike::design() == crate::spike::Design::Today {
+        return Ok(checkouts_among(registry, resolution, &all()?));
+    }
+    Ok(checkouts_among(registry, resolution, &all_shared()?))
 }
 
 /// [`checkouts_of`], with every run clone on it held against reclamation for as long

@@ -750,7 +750,12 @@ fn collected(
     // The decision record's read: a host read folds the streams it can reuse, and a
     // Decision read of any scope serves recorded branches. Nothing else touches it.
     crate::decisions::diagnostics_begin();
-    let reusing = selection.detail == crate::Detail::Decision && crate::decisions::enabled();
+    let serving = selection.detail == crate::Detail::Full && crate::spike::served();
+    let detail = match serving {
+        true => crate::Detail::Decision,
+        false => selection.detail,
+    };
+    let reusing = detail == crate::Detail::Decision && crate::decisions::enabled();
     let writing = reusing && selection.sessions.is_empty() && selection.labels.is_empty();
     let branch_filter = narrowed
         .as_ref()
@@ -763,7 +768,7 @@ fn collected(
         look.take();
     }
     let (streams, answers, moved) = if reusing && narrowed.is_none() {
-        let answers = crate::decisions::host_streams()?;
+        let answers = crate::spike::within("streams", crate::decisions::host_streams)?;
         let streams = answers.streams.clone();
         let moved = crate::decisions::Moved {
             branches: answers.moved.branches.clone(),
@@ -773,7 +778,9 @@ fn collected(
         (streams, Some(answers), moved)
     } else {
         let about = narrowed.as_ref().map(|only| only.about(&registry));
-        let streams = crate::status::recorded_streams_about(about.as_ref(), &sessions)?;
+        let streams = crate::spike::within("streams", || {
+            crate::status::recorded_streams_about(about.as_ref(), &sessions)
+        })?;
         let moved = if reusing {
             let named: BTreeSet<String> = about
                 .iter()
@@ -825,7 +832,7 @@ fn collected(
         trailers: &trailers,
         narrowed: &narrowed,
         reporting,
-        detail: selection.detail,
+        detail,
         record: reusing.then_some(&moved),
         writing,
     };
@@ -879,6 +886,11 @@ fn collected(
             row.branch.branch.clone(),
         )
     });
+    if serving {
+        rows = crate::spike::within("recoverable:present", || {
+            presented(&registry, &streams, &sessions, &trailers, rows)
+        })?;
+    }
     Ok(rows.into_iter().map(|(_, row)| row).collect())
 }
 
@@ -915,9 +927,11 @@ struct Scanned {
 /// turn, and only the branches that moved derived under one.
 fn scan_identity(identity: &str, scan: &Scan<'_>) -> Result<Scanned> {
     let Some(moved) = scan.record else {
-        return scanned(identity, scan, None);
+        return crate::spike::within("recoverable:derive", || scanned(identity, scan, None));
     };
-    let served = crate::checkout_reads::unturned(|| serve_recorded(identity, scan, moved))?;
+    let served = crate::spike::within("recoverable:serve", || {
+        crate::checkout_reads::unturned(|| serve_recorded(identity, scan, moved))
+    })?;
     let Served {
         mut rows,
         mut withheld_rows,
@@ -932,7 +946,9 @@ fn scan_identity(identity: &str, scan: &Scan<'_>) -> Result<Scanned> {
         for branch in &derive {
             crate::decisions::note_derived(identity, branch);
         }
-        let mut derived = scanned(identity, scan, (!every).then_some(&derive))?;
+        let mut derived = crate::spike::within("recoverable:derive", || {
+            scanned(identity, scan, (!every).then_some(&derive))
+        })?;
         rows.append(&mut derived.rows);
         withheld_rows.append(&mut derived.withheld_rows);
         seen.append(&mut derived.seen);
@@ -2029,56 +2045,10 @@ fn preserved_row(
     // Asked before the row says anything about why the work stopped,
     // because a branch a live session is still writing to has not stopped.
     let held_by = held_by(sessions, identity, branch)?;
-    let mut stopped = match verdict {
-        // Nothing stopped it: it finished. Which tier says so travels with the
-        // sentence, because "it landed" is exactly the claim that used to be an
-        // inference and was wrong whenever the base had moved.
-        Landed::Yes { evidence } => format!(
-            "nothing stopped: this branch's work reached {base}, and {tier} ({commit}) says so",
-            tier = verdict.tier(),
-            commit = evidence.commit(),
-        ),
-        _ => match &held_by {
-            Some(held) => format!(
-                "nothing has stopped: {holder} still holds this branch and \
-                 {because}. Its work is being made in {worktree}",
-                holder = holder(held),
-                because = held.holding.because(),
-                worktree = held.worktree.display(),
-            ),
-            None => recorded_stop(
-                sessions,
-                identity,
-                branch,
-                pushers,
-                covered,
-                unconfirmed_change,
-            ),
-        },
-    };
-    if let Landed::InPart { evidence, unlanded } = verdict {
-        stopped.push_str(&format!(
-            ". Part of this branch's work reached {base}, and {tier} ({commit}) says so — the \
-             {unlanded} commit(s) it has gained since are what is left to publish",
-            tier = verdict.tier(),
-            commit = evidence.commit(),
-        ));
-    }
-    if *verdict == Landed::Unknown {
-        stopped.push_str(&format!(
-            ". Whether it landed cannot be decided from history: nothing records that it \
-             reached {base} — no landing, no change request's number in the base's history, \
-             and no landing trailer — and comparing content settles nothing here, so {base} \
-             may already carry this work"
-        ));
-    }
-    if let Some(prefix) = unrecognized.first() {
-        stopped.push_str(&format!(
-            ". Its provenance is written under the trailer prefix {prefix:?}, which \
-             this host is not configured to read: set trailer_prefix in the rules \
-             file to {prefix:?} before publishing it"
-        ));
-    }
+    let stopped = stopped_text(
+        base, verdict, &held_by, sessions, identity, branch, pushers, covered,
+        unconfirmed_change, unrecognized.first(),
+    );
     // The verb its provenance earns, taking the repository by path so
     // that the command runs wherever the row is read. A branch whose work
     // reached the base earns none: the row is read to be pasted, and pasting
@@ -2136,6 +2106,165 @@ fn preserved_row(
             retirement: retirement.clone(),
         },
     ))
+}
+
+/// Why a branch is where it is, as a full row says it.
+#[allow(clippy::too_many_arguments)]
+fn stopped_text(
+    base: &str,
+    verdict: &Landed,
+    held_by: &Option<crate::HeldBy>,
+    sessions: &[workspace::Record],
+    identity: &str,
+    branch: &str,
+    pushers: &BTreeSet<String>,
+    covered: bool,
+    unconfirmed_change: bool,
+    unrecognized: Option<&crate::rules::TrailerPrefix>,
+) -> String {
+    let mut stopped = match verdict {
+        // Nothing stopped it: it finished. Which tier says so travels with the
+        // sentence, because "it landed" is exactly the claim that used to be an
+        // inference and was wrong whenever the base had moved.
+        Landed::Yes { evidence } => format!(
+            "nothing stopped: this branch's work reached {base}, and {tier} ({commit}) says so",
+            tier = verdict.tier(),
+            commit = evidence.commit(),
+        ),
+        _ => match held_by {
+            Some(held) => format!(
+                "nothing has stopped: {holder} still holds this branch and \
+                 {because}. Its work is being made in {worktree}",
+                holder = holder(held),
+                because = held.holding.because(),
+                worktree = held.worktree.display(),
+            ),
+            None => recorded_stop(
+                sessions,
+                identity,
+                branch,
+                pushers,
+                covered,
+                unconfirmed_change,
+            ),
+        },
+    };
+    if let Landed::InPart { evidence, unlanded } = verdict {
+        stopped.push_str(&format!(
+            ". Part of this branch's work reached {base}, and {tier} ({commit}) says so — the \
+             {unlanded} commit(s) it has gained since are what is left to publish",
+            tier = verdict.tier(),
+            commit = evidence.commit(),
+        ));
+    }
+    if *verdict == Landed::Unknown {
+        stopped.push_str(&format!(
+            ". Whether it landed cannot be decided from history: nothing records that it \
+             reached {base} — no landing, no change request's number in the base's history, \
+             and no landing trailer — and comparing content settles nothing here, so {base} \
+             may already carry this work"
+        ));
+    }
+    if let Some(prefix) = unrecognized {
+        stopped.push_str(&format!(
+            ". Its provenance is written under the trailer prefix {prefix:?}, which \
+             this host is not configured to read: set trailer_prefix in the rules \
+             file to {prefix:?} before publishing it"
+        ));
+    }
+    stopped
+}
+
+/// Spike: what a `Full` row says beyond a `Decision` one, worked out for rows the decision
+/// record already answered. Rows of one checkout share one memo and one proof context.
+fn presented(
+    registry: &crate::registry::Registry,
+    streams: &[crate::status::Recorded],
+    sessions: &[workspace::Record],
+    trailers: &provenance::Trailers,
+    mut rows: Vec<(Option<u64>, Recoverable)>,
+) -> Result<Vec<(Option<u64>, Recoverable)>> {
+    let mut groups: BTreeMap<(String, PathBuf), Vec<usize>> = BTreeMap::new();
+    for (at, (_, row)) in rows.iter().enumerate() {
+        if row.stopped_because.is_empty() {
+            groups
+                .entry((row.identity.clone(), row.checkout.clone()))
+                .or_default()
+                .push(at);
+        }
+    }
+    let groups: Vec<_> = groups.into_iter().collect();
+    let read = &rows;
+    let answers = concurrently(&groups, |((identity, checkout), members)| {
+        crate::recovery_cache::scope_for(Reader::Recovery, || {
+            git::memoized(|| {
+                git::local_only(|| -> Result<Vec<_>> {
+                    let resolution = store::resolve(registry, identity)?;
+                    let publication = resolution.publication.clone();
+                    let lent = git::objects_dir(&publication).ok();
+                    let _reads = crate::checkout_reads::identity(&resolution.key)?;
+                    let asked = git::Asked::borrowing(
+                        checkout,
+                        if *checkout == publication { None } else { lent.as_deref() },
+                    );
+                    let preserved_here = crate::status::preserved_branches(streams, identity);
+                    let mut said = Vec::new();
+                    for at in members {
+                        let row = &read[*at].1;
+                        let (branch, base) = (&row.branch.branch, &row.branch.base);
+                        let current = base_commit(&publication, base);
+                        let compared = judged_against(asked, base, current.as_ref());
+                        let tip = row.tip.clone().unwrap_or_default();
+                        let work = recovery_cache::begin(checkout, &tip, &compared);
+                        let tokens = tokens_of(sessions, identity, branch);
+                        let pushed =
+                            crate::status::pushed_heads(streams, identity, branch, &tokens);
+                        let settled =
+                            settle_published(asked, branch, &tip, &pushed, &preserved_here)
+                                .unwrap_or(Settled {
+                                    covered: false,
+                                    origin_silent: true,
+                                    origin_tip: None,
+                                });
+                        let unrecognized =
+                            provenance::unrecognized(asked, &compared, branch, trailers)?;
+                        let stopped = stopped_text(
+                            base,
+                            &row.landed,
+                            &row.held_by,
+                            sessions,
+                            identity,
+                            branch,
+                            &crate::status::publishing_streams(streams, identity, branch, &tokens),
+                            settled.covered,
+                            settled.origin_silent
+                                && crate::status::opened_change_recorded(
+                                    streams, identity, branch, &tokens,
+                                ),
+                            unrecognized.first(),
+                        );
+                        said.push((
+                            *at,
+                            stopped,
+                            provenance::recorded_change_base(asked, &compared, branch, trailers)?,
+                            net_negative(asked, &compared, branch)?,
+                        ));
+                        work.end(Found::Unfinished);
+                    }
+                    Ok(said)
+                })
+            })
+        })
+    });
+    for answer in answers {
+        for (at, stopped, change_base, net_negative) in answer? {
+            let row = &mut rows[at].1;
+            row.stopped_because = stopped;
+            row.branch.change_base = change_base;
+            row.net_negative = net_negative;
+        }
+    }
+    Ok(rows)
 }
 
 /// The row of a branch nothing could be decided about, naming why.

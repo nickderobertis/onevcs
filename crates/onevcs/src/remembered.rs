@@ -28,7 +28,7 @@ const SETTLED_SECONDS: i64 = 2;
 
 /// What the filesystem says a file is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub(crate) struct Stamp {
     device: u64,
     inode: u64,
     size: u64,
@@ -38,7 +38,7 @@ struct Stamp {
 
 impl Stamp {
     #[cfg(unix)]
-    fn of(path: &Path) -> Option<Self> {
+    pub(crate) fn of(path: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         let metadata = std::fs::metadata(path).ok()?;
         Some(Stamp {
@@ -51,13 +51,13 @@ impl Stamp {
     }
 
     #[cfg(not(unix))]
-    fn of(_: &Path) -> Option<Self> {
+    pub(crate) fn of(_: &Path) -> Option<Self> {
         None
     }
 
     /// Whether the file was last written long enough before `now` that a later write
     /// cannot share its times.
-    fn settled(&self, now: i64) -> bool {
+    pub(crate) fn settled(&self, now: i64) -> bool {
         let newest = self.modified.0.max(self.changed.0);
         now.checked_sub(newest)
             .is_some_and(|age| age >= SETTLED_SECONDS)
@@ -129,9 +129,24 @@ impl<T: Clone> Files<T> {
         Ok(value)
     }
 
+    /// Drop what is kept for these files.
+    pub(crate) fn forget(&self, paths: &[PathBuf]) {
+        if let Ok(mut kept) = self.kept.lock() {
+            for path in paths {
+                kept.remove(path);
+            }
+        }
+    }
+
     /// Drop what is kept for every file of `directory` a listing no longer names.
     pub(crate) fn forget_unlisted(&self, directory: &Path, listed: &[PathBuf]) {
         if let Ok(mut kept) = self.kept.lock() {
+            // Spike: as shipped this compares every kept path with every listed one.
+            if crate::spike::design() != crate::spike::Design::Remembered {
+                let listed: std::collections::HashSet<&PathBuf> = listed.iter().collect();
+                kept.retain(|path, _| path.parent() != Some(directory) || listed.contains(path));
+                return;
+            }
             kept.retain(|path, _| path.parent() != Some(directory) || listed.contains(path));
         }
     }

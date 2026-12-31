@@ -1,0 +1,6 @@
+#!/bin/sh
+# A GitHub that holds nothing: logs each request, waits as long as it is told, answers `[]`.
+echo "$1 $2" >> "$HISTORY_GH_LOG"
+[ "${HISTORY_GH_DELAY:-0}" = 0 ] || sleep "$HISTORY_GH_DELAY"
+case " $* " in *" --include "*|*" -i "*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;; esac
+echo '[]'

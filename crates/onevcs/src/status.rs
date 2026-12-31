@@ -1330,15 +1330,60 @@ fn landing_asking(
     let scope = repo
         .map(|repo| store::resolve(registry, repo).map(|resolution| resolution.key))
         .transpose()?;
-    let mut notes = Vec::new();
-    let streams = recorded_streams(&mut notes)?;
-    landing_among(
-        &mut Grounds::new(registry, &streams),
-        reference,
-        scope.as_deref(),
-        asking,
-        observing,
-    )
+    workspace::listed_once(|| {
+        let streams = spike_streams(registry, &[reference], scope.as_deref())?;
+        landing_among(
+            &mut Grounds::new(registry, &streams),
+            reference,
+            scope.as_deref(),
+            asking,
+            observing,
+        )
+    })
+}
+
+/// Spike: the streams that can answer for `references`, under the design asked for.
+///
+/// The narrowed designs hold for a reference that names a branch, or a session and so its
+/// branch. A URL or a commit can be answered by any stream, so either is given every one.
+fn spike_streams(
+    registry: &Registry,
+    references: &[&str],
+    scope: Option<&str>,
+) -> Result<Vec<Recorded>> {
+    use crate::spike::Design;
+    let design = crate::spike::design();
+    crate::spike::within("streams", || {
+        let every = || recorded_streams_remembered(&mut Vec::new()).map(|(streams, ..)| streams);
+        match design {
+            Design::Today => return recorded_streams(&mut Vec::new()),
+            Design::Remembered | Design::RememberedSet => return every(),
+            Design::Indexed | Design::Kept => {}
+        }
+        let sessions = workspace::all_shared()?;
+        let mut wanted = BTreeSet::new();
+        for reference in references {
+            if reference.contains("://")
+                || (reference.len() >= 7 && reference.chars().all(|c| c.is_ascii_hexdigit()))
+            {
+                return every();
+            }
+            match sessions.iter().find(|record| *record.token == **reference) {
+                Some(record) => {
+                    wanted.insert((record.identity.clone(), record.branch.to_string()));
+                }
+                None => wanted.extend(
+                    identities(registry, scope)
+                        .into_iter()
+                        .map(|identity| (identity, (*reference).to_owned())),
+                ),
+            }
+        }
+        match design {
+            Design::Indexed => recorded_streams_about(Some(&wanted), &sessions),
+            _ => streams_kept_about(&wanted, &sessions),
+        }
+    })
 }
 
 /// The landing of each reference, every one narrowed to the one repository named.
@@ -1361,10 +1406,13 @@ pub(crate) fn landings_within(
 ) -> Result<Vec<Result<Landed>>> {
     store::resolving_once(registry, || {
         let scope = store::resolve(registry, repo)?.key;
-        let mut notes = Vec::new();
-        let streams = recorded_streams(&mut notes)?;
-        let mut grounds = Grounds::new(registry, &streams);
-        Ok(landings_among(&mut grounds, references, &scope))
+        workspace::listed_once(|| {
+            let streams = spike_streams(registry, references, Some(&scope))?;
+            let mut grounds = Grounds::new(registry, &streams);
+            Ok(crate::spike::within("landings:decide", || {
+                landings_among(&mut grounds, references, &scope)
+            }))
+        })
     })
 }
 
@@ -1414,7 +1462,7 @@ struct Ground {
     /// The one reading of this host's records for the whole answer: which copies hold
     /// the branch is decided from it, and so is which run a copy git will not read
     /// belonged to.
-    sessions: Vec<workspace::Record>,
+    sessions: std::sync::Arc<Vec<workspace::Record>>,
     /// The store every copy is asked through, read once: it is the checkout every
     /// publication fast-forwards, so a landing's evidence is in it whether or not the
     /// copy holding the branch has fetched since.
@@ -1438,7 +1486,10 @@ impl<'r> Grounds<'r> {
             let base = Ref::from_git(git::default_branch(&resolution.publication, "origin")?);
             // A listing this host cannot read refuses here rather than turning into a
             // finding that says nobody owns the torn clone.
-            let sessions = workspace::all()?;
+            let sessions = match crate::spike::design() {
+                crate::spike::Design::Today => std::sync::Arc::new(workspace::all()?),
+                _ => workspace::all_shared()?,
+            };
             let lent = git::objects_dir(&resolution.publication).ok();
             self.identities.insert(
                 identity.to_owned(),
@@ -1486,7 +1537,12 @@ fn landing_among(
         lent,
     } = grounds.of(&work.identity)?;
     let holders = holders_of(registry, resolution, &work.branch, sessions)?;
-    let answering = answering_among(&work, sessions.clone());
+    let of_the_work = sessions
+        .iter()
+        .filter(|record| record.identity == work.identity && record.branch == work.branch)
+        .cloned()
+        .collect();
+    let answering = answering_among(&work, of_the_work);
     let held_by = answering
         .session
         .as_ref()
@@ -1573,7 +1629,7 @@ fn landing_among(
 /// whose arguments, directory and environment match one already made inside this
 /// call is answered from that one, and anything that is not a read empties it.
 pub fn run(registry: &Registry, reference: &str, hosting: &dyn Hosting) -> Result<Report> {
-    git::memoized(|| reported(registry, reference, None, hosting))
+    git::memoized(|| workspace::listed_once(|| reported(registry, reference, None, hosting)))
 }
 
 /// The next step `onevcs status` (`work_status`) names for `branch` of `identity`, decided from what
@@ -1605,7 +1661,12 @@ fn reported(
     hosting: &dyn Hosting,
 ) -> Result<Report> {
     let mut notes = Vec::new();
-    let streams = recorded_streams(&mut notes)?;
+    let streams = match crate::spike::design() {
+        crate::spike::Design::Today => {
+            crate::spike::within("streams", || recorded_streams(&mut notes))?
+        }
+        _ => spike_streams(registry, &[reference], within)?,
+    };
     let Resolved {
         work,
         kind,
@@ -1751,7 +1812,7 @@ fn reported(
         verdict = Some(Landed::Unknown);
     }
 
-    let host = match &answering.session {
+    let host = crate::spike::within("status:host", || Ok::<_, Error>(match &answering.session {
         // Work a session holds is asked about *that session's* change request — the
         // one `publish` would open or adopt for it and `change show` answers, into
         // the base `publish` resolves — through the one computation all of them make.
@@ -1784,7 +1845,7 @@ fn reported(
             let target = change_base.clone().unwrap_or_else(|| base.clone());
             ask_the_host(&resolution.key, &work.branch, &target, hosting)
         }
-    };
+    }))?;
     let state = landing(
         verdict.as_ref(),
         ahead,
@@ -3025,19 +3086,7 @@ pub(crate) fn recorded_streams_about(
     let Some(wanted) = wanted else {
         return recorded_streams(&mut Vec::new());
     };
-    // Every token `relevant_streams` matches by name for a wanted branch, whatever the
-    // stream's content says: its sessions', and the branch-keyed verbs' spellings.
-    let mut named: BTreeSet<String> = BTreeSet::new();
-    for (identity, branch) in wanted {
-        named.insert(keyed::Verb::PublishBranch.stream(branch));
-        named.insert(keyed::Verb::Recover.stream(branch));
-        named.insert(crate::preserve::preserve_token(branch));
-        for record in sessions {
-            if record.identity == *identity && *record.branch == **branch {
-                named.insert(record.token.to_string());
-            }
-        }
-    }
+    let named = named_for(wanted, sessions);
     let about = |identity: Option<&String>, branch: Option<&String>, token: &str| {
         named.contains(token)
             || matches!((identity, branch), (Some(identity), Some(branch))
@@ -3060,6 +3109,42 @@ pub(crate) fn recorded_streams_about(
         return Ok(recorded);
     }
     streams_index::relist(&directory, root.as_deref(), &listed, about)
+}
+
+fn named_for(
+    wanted: &BTreeSet<(String, String)>,
+    sessions: &[crate::workspace::Record],
+) -> BTreeSet<String> {
+    // Every token `relevant_streams` matches by name for a wanted branch, whatever the
+    // stream's content says: its sessions', and the branch-keyed verbs' spellings.
+    let mut named: BTreeSet<String> = BTreeSet::new();
+    for (identity, branch) in wanted {
+        named.insert(keyed::Verb::PublishBranch.stream(branch));
+        named.insert(keyed::Verb::Recover.stream(branch));
+        named.insert(crate::preserve::preserve_token(branch));
+        for record in sessions {
+            if record.identity == *identity && *record.branch == **branch {
+                named.insert(record.token.to_string());
+            }
+        }
+    }
+    named
+}
+
+/// Spike: [`recorded_streams_about`] over the index this process keeps.
+fn streams_kept_about(
+    wanted: &BTreeSet<(String, String)>,
+    sessions: &[crate::workspace::Record],
+) -> Result<Vec<Recorded>> {
+    let root = crate::home::root()
+        .ok()
+        .map(|root| root.join("cache/recoverable/v1"));
+    streams_index::kept_about(
+        &home::streams_dir()?,
+        root.as_deref(),
+        wanted,
+        &named_for(wanted, sessions),
+    )
 }
 
 /// The two documents [`recorded_streams_about`] narrows its reads with.
@@ -3433,6 +3518,212 @@ mod streams_index {
                     .collect(),
             )
         }
+    }
+
+    /// Spike: what this process knows of which streams are about which branch.
+    struct Kept {
+        directory: PathBuf,
+        /// The directory as last listed, where that listing still stands for it.
+        listed: Option<Listed>,
+        streams: std::collections::HashMap<String, Attributed>,
+        by_key: std::collections::HashMap<(String, String), BTreeSet<String>>,
+        /// The streams a later line can still attribute: unnamed as yet, or read with a gap.
+        open: BTreeSet<String>,
+        /// Of those, the ones read with a gap, which no document may stand for.
+        gapped: BTreeSet<String>,
+    }
+
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+    /// More new streams than this are worth writing back for the next process.
+    const UNWRITTEN: usize = 64;
+
+    impl Kept {
+        fn place(&mut self, token: &str, entry: Attributed, gapped: bool) {
+            self.drop_token(token);
+            if let (Some(identity), Some(branch)) = (entry.identity(), entry.branch()) {
+                self.by_key
+                    .entry((identity.clone(), branch.clone()))
+                    .or_default()
+                    .insert(token.to_owned());
+            }
+            if gapped || entry.identity.is_none() || entry.branch.is_none() {
+                self.open.insert(token.to_owned());
+            }
+            if gapped {
+                self.gapped.insert(token.to_owned());
+            }
+            self.streams.insert(token.to_owned(), entry);
+        }
+
+        fn drop_token(&mut self, token: &str) {
+            self.open.remove(token);
+            self.gapped.remove(token);
+            if let Some(was) = self.streams.remove(token) {
+                if let (Some(identity), Some(branch)) = (was.identity(), was.branch()) {
+                    if let Some(tokens) = self.by_key.get_mut(&(identity.clone(), branch.clone())) {
+                        tokens.remove(token);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Spike: the streams about the selection, from an index this process keeps, seeded
+    /// from the stamps document an earlier process wrote in the form it already has.
+    ///
+    /// Both kept things are held to the files. A listing stands only while the directory's
+    /// stamp does; a stream that named both an identity and a branch cannot be made about
+    /// another by an append, so only its inode in the listing is compared; a stream that has
+    /// not, or was read with a gap, is held to its whole stamp at every ask. Which streams
+    /// are handed back is decided from that, and each is taken through [`super::REMEMBERED`],
+    /// which reads again any file that has moved.
+    pub(super) fn kept_about(
+        directory: &Path,
+        root: Option<&Path>,
+        wanted: &BTreeSet<(String, String)>,
+        named: &BTreeSet<String>,
+    ) -> Result<Vec<Recorded>> {
+        use std::os::unix::fs::DirEntryExt;
+        let Ok(mut held) = KEPT.lock() else {
+            return recorded_streams(&mut Vec::new());
+        };
+        if held.as_ref().is_none_or(|kept| kept.directory != directory) {
+            let mut kept = Kept {
+                directory: directory.to_owned(),
+                listed: None,
+                streams: Default::default(),
+                by_key: Default::default(),
+                open: BTreeSet::new(),
+                gapped: BTreeSet::new(),
+            };
+            let seed = root
+                .and_then(|root| read_document::<Stamps>(&root.join("streams-stamps.json")))
+                .filter(|stamps| stamps.version == VERSION && stamps.directory == directory);
+            for (token, entry) in seed.into_iter().flat_map(|stamps| stamps.streams) {
+                kept.place(&token.0, entry, false);
+            }
+            *held = Some(kept);
+        }
+        let kept = held.as_mut().expect("just placed");
+        let read = |token: &str| {
+            let path = directory.join(format!("{token}.ndjson"));
+            let mut tally = crate::remembered::Tally::default();
+            let taken = super::REMEMBERED.take(&path, &mut tally, || {
+                let mut notes = Vec::new();
+                let mut record = read_stream(directory, token, &mut notes);
+                record.gaps = !notes.is_empty();
+                Ok::<_, std::convert::Infallible>(match record.gaps {
+                    false => crate::remembered::Parsed::Whole(record),
+                    true => crate::remembered::Parsed::Partial(record),
+                })
+            });
+            match taken {
+                Ok(record) => record,
+            }
+        };
+        let now = match std::fs::metadata(directory) {
+            Ok(meta) => Listed::of(&meta),
+            Err(_) => return recorded_streams(&mut Vec::new()),
+        };
+        let mut moved: Vec<String> = Vec::new();
+        if kept.listed != Some(now) {
+            let settled = now.settled();
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return recorded_streams(&mut Vec::new());
+            };
+            let mut seen = std::collections::HashSet::new();
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return recorded_streams(&mut Vec::new());
+                };
+                let name = entry.file_name();
+                let Some(token) = name.to_str().and_then(|name| name.strip_suffix(".ndjson"))
+                else {
+                    continue;
+                };
+                if kept
+                    .streams
+                    .get(token)
+                    .is_none_or(|known| known.stamp.inode != entry.ino())
+                {
+                    moved.push(token.to_owned());
+                }
+                seen.insert(token.to_owned());
+            }
+            let gone: Vec<String> = kept
+                .streams
+                .keys()
+                .filter(|token| !seen.contains(*token))
+                .cloned()
+                .collect();
+            for token in gone {
+                kept.drop_token(&token);
+            }
+            kept.listed = settled.then_some(now);
+        }
+        let stamp_of = |token: &str| {
+            std::fs::metadata(directory.join(format!("{token}.ndjson")))
+                .ok()
+                .map(|meta| Stamp::of(&meta))
+        };
+        let new = moved.len();
+        for token in &kept.open {
+            if stamp_of(token) != kept.streams.get(token).map(|entry| entry.stamp) {
+                moved.push(token.clone());
+            }
+        }
+        moved.sort();
+        moved.dedup();
+        // Stamped before it is read, so what a writer adds in between is seen as a move.
+        let learned = crate::vcs::concurrently(&moved, |token| (stamp_of(token), read(token)));
+        let mut forgotten = Vec::new();
+        for (token, (stamp, record)) in moved.iter().zip(learned) {
+            let about = matches!((&record.identity, &record.branch), (Some(i), Some(b))
+                if wanted.contains(&(i.clone(), b.clone())))
+                || named.contains(token);
+            if !about {
+                forgotten.push(directory.join(format!("{token}.ndjson")));
+            }
+            match stamp.and_then(|stamp| Attributed::of(stamp, &record)) {
+                Some(entry) => kept.place(token, entry, record.gaps),
+                // Nothing a document can hold: asked about again at the next listing.
+                None => {
+                    kept.drop_token(token);
+                    kept.listed = None;
+                }
+            }
+        }
+        if !forgotten.is_empty() {
+            super::REMEMBERED.forget(&forgotten);
+        }
+        let mut candidates: BTreeSet<String> = wanted
+            .iter()
+            .filter_map(|key| kept.by_key.get(key))
+            .flatten()
+            .cloned()
+            .collect();
+        candidates.extend(named.iter().filter(|token| kept.streams.contains_key(*token)).cloned());
+        if let Some(root) = root.filter(|_| new > UNWRITTEN) {
+            let streams = kept
+                .streams
+                .iter()
+                .filter(|(token, _)| !kept.gapped.contains(*token))
+                .filter_map(|(token, entry)| {
+                    Some((Stream::try_from(token.clone()).ok()?, entry.clone()))
+                })
+                .collect();
+            write_document(
+                &root.join("streams-stamps.json"),
+                &Stamps {
+                    version: VERSION,
+                    directory: directory.to_owned(),
+                    streams,
+                },
+            );
+        }
+        drop(held);
+        Ok(candidates.iter().map(|token| read(token)).collect())
     }
 
     /// List every stream, hold each to its own stamp, parse what changed, and index

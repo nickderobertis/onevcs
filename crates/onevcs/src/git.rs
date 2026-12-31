@@ -869,7 +869,8 @@ fn bounded(
         Tree::prepare(&mut command);
     }
 
-    let mut child = command.spawn().map_err(unspawnable)?;
+    let mut child =
+        crate::spike::within("process:start", || command.spawn()).map_err(unspawnable)?;
     let tree = match stop {
         Some(_) => Some(Tree::contain(&mut child).map_err(|why| {
             error::invalid(format!(

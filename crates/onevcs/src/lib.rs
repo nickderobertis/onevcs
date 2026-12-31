@@ -122,6 +122,8 @@ mod significance;
 mod stack_base;
 mod standing_comment;
 mod standings;
+#[doc(hidden)]
+pub mod spike;
 mod status;
 mod store;
 mod stream;
