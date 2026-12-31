@@ -1082,6 +1082,7 @@ fn prefix(repo: &Path) -> Option<Prefix> {
             // reads the worktree or the index; merge.* (renormalize) stays refused.
             // git-lfs installs a filter system-wide.
             && !is_filter_driver(key)
+            && !(crate::spike::served() && moves_no_object_read(key))
             && !matches!(
                 key,
                 "core.repositoryformatversion"
@@ -1126,6 +1127,18 @@ fn prefix(repo: &Path) -> Option<Prefix> {
     let mut stores = Vec::new();
     object_stores(&common.join("objects"), &mut digest, &mut stores)?;
     Some((digest, stores))
+}
+
+/// Spike: keys git-lfs and submodules leave in a checkout, which no read of commits and
+/// trees by object id asks: a gitlink is compared as the entry it is.
+#[cfg(unix)]
+fn moves_no_object_read(key: &str) -> bool {
+    // The listing the key was read from holds `config.worktree`'s keys too, each held to
+    // the same list, so the extension itself moves nothing.
+    key == "extensions.worktreeconfig"
+        || key == "lfs.repositoryformatversion"
+        || (key.starts_with("lfs.") && key.ends_with(".access"))
+        || (key.starts_with("submodule.") && (key.ends_with(".url") || key.ends_with(".active")))
 }
 
 #[cfg(unix)]

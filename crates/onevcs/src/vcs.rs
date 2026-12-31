@@ -888,7 +888,7 @@ fn collected(
     });
     if serving {
         rows = crate::spike::within("recoverable:present", || {
-            presented(&registry, &streams, &sessions, &trailers, rows)
+            presented(reporting, &registry, &streams, &sessions, &trailers, rows)
         })?;
     }
     Ok(rows.into_iter().map(|(_, row)| row).collect())
@@ -1145,6 +1145,7 @@ fn serve_recorded(
         for (repo, tip) in seen_at {
             let key = (branch.clone(), repo.clone());
             let Some(decision) = records.get(&key) else {
+                crate::spike::within("why: no record", || ());
                 usable.insert(key, Usable::No);
                 continue;
             };
@@ -1180,11 +1181,25 @@ fn serve_recorded(
             // move is damage to the repository, which the uncached read reports as a whole and
             // which reappears as soon as anything re-derives the branch.
             if decision.tip != *tip
-                || advertised.is_some_and(|tip| tip != decision.listing.origin_tip)
+                || advertised.clone().is_some_and(|tip| tip != decision.listing.origin_tip)
                 || !same_base
                 || digest != decision.sessions
                 || moved_stream
             {
+                crate::spike::within(
+                    if decision.tip != *tip {
+                        "why: tip"
+                    } else if advertised.clone().is_some_and(|tip| tip != decision.listing.origin_tip) {
+                        "why: origin's tip"
+                    } else if !same_base {
+                        "why: base"
+                    } else if digest != decision.sessions {
+                        "why: sessions"
+                    } else {
+                        "why: stream"
+                    },
+                    || (),
+                );
                 usable.insert(key, Usable::No);
                 continue;
             }
@@ -1206,6 +1221,7 @@ fn serve_recorded(
                     .as_ref()
                     .is_some_and(|unpublished| unpublished.contains(branch.as_str()))
                 {
+                    crate::spike::within("why: origin moved", || ());
                     usable.insert(key, Usable::No);
                     continue;
                 }
@@ -1316,6 +1332,7 @@ fn serve_recorded(
         decisions::note_check(identity, repo, gained.commits.len(), named, started);
     }
     for key in named_by_base {
+        crate::spike::within("why: named by the base", || ());
         usable.insert(key, Usable::No);
     }
     if scan.writing {
@@ -1866,6 +1883,9 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
                     )
                 }),
             };
+            if undecided_seen {
+                crate::spike::within("unrecorded: undecided", || ());
+            }
             if writing && scan.detail == crate::Detail::Decision && !undecided_seen {
                 written.insert((branch.clone(), repo.clone()));
                 record_decision(
@@ -2175,9 +2195,18 @@ fn stopped_text(
     stopped
 }
 
+/// Spike: what of a full row its two commits decide.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Shown {
+    prefix: Option<crate::rules::TrailerPrefix>,
+    change_base: Option<String>,
+    net_negative: Option<NetNegative>,
+}
+
 /// Spike: what a `Full` row says beyond a `Decision` one, worked out for rows the decision
 /// record already answered. Rows of one checkout share one memo and one proof context.
 fn presented(
+    reporting: Reporting,
     registry: &crate::registry::Registry,
     streams: &[crate::status::Recorded],
     sessions: &[workspace::Record],
@@ -2195,6 +2224,13 @@ fn presented(
     }
     let groups: Vec<_> = groups.into_iter().collect();
     let read = &rows;
+    // What a full row adds, by the two commits it is worked out from and the prefix its
+    // markers were read under: nothing else can move it.
+    let kept_at = crate::home::root()?.join("cache/presented-v1.json");
+    let kept: BTreeMap<String, Shown> = std::fs::read(&kept_at)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
     let answers = concurrently(&groups, |((identity, checkout), members)| {
         crate::recovery_cache::scope_for(Reader::Recovery, || {
             git::memoized(|| {
@@ -2213,21 +2249,47 @@ fn presented(
                         let row = &read[*at].1;
                         let (branch, base) = (&row.branch.branch, &row.branch.base);
                         let current = base_commit(&publication, base);
-                        let compared = judged_against(asked, base, current.as_ref());
                         let tip = row.tip.clone().unwrap_or_default();
-                        let work = recovery_cache::begin(checkout, &tip, &compared);
+                        let compared = judged_against(asked, base, current.as_ref());
+                        let key = format!("{tip} {compared} {}", trailers.landed());
                         let tokens = tokens_of(sessions, identity, branch);
-                        let pushed =
-                            crate::status::pushed_heads(streams, identity, branch, &tokens);
-                        let settled =
-                            settle_published(asked, branch, &tip, &pushed, &preserved_here)
-                                .unwrap_or(Settled {
-                                    covered: false,
-                                    origin_silent: true,
-                                    origin_tip: None,
-                                });
-                        let unrecognized =
-                            provenance::unrecognized(asked, &compared, branch, trailers)?;
+                        // A row of the default report that nobody holds is not covered:
+                        // covered ones are left out of it. Only `--all` has to ask again.
+                        let (covered, origin_silent) = match reporting {
+                            // …but one `onevcs preserve` put there is judged by what recorded it.
+                            Reporting::UnpublishedOnly if !preserved_here.contains(branch) => (
+                                false,
+                                !matches!(
+                                    git::remote_tip_read(asked.path(), "origin", branch),
+                                    Ok(git::RemoteTip::Absent | git::RemoteTip::At(_))
+                                ),
+                            ),
+                            _ => {
+                                let pushed =
+                                    crate::status::pushed_heads(streams, identity, branch, &tokens);
+                                settle_published(asked, branch, &tip, &pushed, &preserved_here)
+                                    .map_or((false, true), |s| (s.covered, s.origin_silent))
+                            }
+                        };
+                        let shown = match kept.get(&key) {
+                            Some(shown) => shown.clone(),
+                            None => {
+                                let work = recovery_cache::begin(checkout, &tip, &compared);
+                                let shown = Shown {
+                                    prefix: provenance::unrecognized(
+                                        asked, &compared, branch, trailers,
+                                    )?
+                                    .into_iter()
+                                    .next(),
+                                    change_base: provenance::recorded_change_base(
+                                        asked, &compared, branch, trailers,
+                                    )?,
+                                    net_negative: net_negative(asked, &compared, branch)?,
+                                };
+                                work.end(Found::Unfinished);
+                                shown
+                            }
+                        };
                         let stopped = stopped_text(
                             base,
                             &row.landed,
@@ -2236,32 +2298,33 @@ fn presented(
                             identity,
                             branch,
                             &crate::status::publishing_streams(streams, identity, branch, &tokens),
-                            settled.covered,
-                            settled.origin_silent
+                            covered,
+                            origin_silent
                                 && crate::status::opened_change_recorded(
                                     streams, identity, branch, &tokens,
                                 ),
-                            unrecognized.first(),
+                            shown.prefix.as_ref(),
                         );
-                        said.push((
-                            *at,
-                            stopped,
-                            provenance::recorded_change_base(asked, &compared, branch, trailers)?,
-                            net_negative(asked, &compared, branch)?,
-                        ));
-                        work.end(Found::Unfinished);
+                        said.push((*at, stopped, key, shown));
                     }
                     Ok(said)
                 })
             })
         })
     });
+    let mut now = BTreeMap::new();
     for answer in answers {
-        for (at, stopped, change_base, net_negative) in answer? {
+        for (at, stopped, key, shown) in answer? {
             let row = &mut rows[at].1;
             row.stopped_because = stopped;
-            row.branch.change_base = change_base;
-            row.net_negative = net_negative;
+            row.branch.change_base.clone_from(&shown.change_base);
+            row.net_negative.clone_from(&shown.net_negative);
+            now.insert(key, shown);
+        }
+    }
+    if now.keys().ne(kept.keys()) {
+        if let Ok(text) = serde_json::to_string(&now) {
+            let _ = crate::home::atomic_write(&kept_at, &text);
         }
     }
     Ok(rows)
@@ -2417,6 +2480,7 @@ fn record_decision(
                     git::log_messages(asked, &fork, branch),
                     git::changed_paths(asked, &fork, branch),
                 ) else {
+                    crate::spike::within("unrecorded: unread", || ());
                     return;
                 };
                 listing.commits = commits.into_iter().map(|commit| commit.sha).collect();
@@ -2428,6 +2492,7 @@ fn record_decision(
                 }
             }
         } else {
+            crate::spike::within("unrecorded: no fork", || ());
             return;
         }
         listing.change_number = row

@@ -4,7 +4,7 @@
 //! `history.rs` differing in where a branch forks; what is here is what this spike alone needs.
 //!
 //!   generate ROOT --sessions N              9 repositories, 45 undecided branches
-//!   fixture ROOT [--sessions N]             `onevcs_testing::recovery::HOST`, aged, with N sessions' streams beside it
+//!   fixture ROOT [--beside HOME]            `onevcs_testing::recovery::HOST`, aged, with HOME's streams beside its own
 //!   measure ROOT [--designs a,b] [--repeat N] [--asks N] [--each SCRIPT] [--binary PATH] [--home DIR] [--delay S] -- landings | <onevcs arguments>
 //!   changes SCRATCH [--designs a,b]         what a process's second read says after another process writes
 //!
@@ -295,6 +295,13 @@ fn main() {
             let root = Path::new(&words[0]);
             let fixture = onevcs_testing::recovery::build_host(root).expect("the recovery fixture");
             onevcs_testing::recovery::age_host(&fixture).expect("an aged fixture");
+            // A host's streams beside it, of repositories this fixture does not register.
+            if let Some(beside) = option(&words, "--beside") {
+                for entry in std::fs::read_dir(Path::new(&beside).join("streams")).expect("the streams") {
+                    let from = entry.expect("a stream").path();
+                    std::fs::copy(&from, fixture.home.join("streams").join(from.file_name().expect("a name"))).expect("a copied stream");
+                }
+            }
             println!("{}", fixture.home.display());
         }
         "measure" => measure(&words, &after),
