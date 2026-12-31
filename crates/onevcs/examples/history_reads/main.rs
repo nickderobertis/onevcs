@@ -8,6 +8,8 @@
 //!   measure ROOT [--designs a,b] [--repeat N] [--asks N] [--threads N] [--each SCRIPT] [--binary PATH] [--home DIR] [--delay S] -- landings | <onevcs arguments>
 //!   changes SCRATCH [--designs a,b]         what a process's second read says after another process writes
 //!
+//! `audit.py HOME` beside this prints the aggregates of a real state root the designs rest on.
+//!
 //! `measure` prints one JSON line a repeat: the profile record, what was opened and
 //! started, the load, and a digest of the answer. `@branch` is an undecided branch.
 //! `--home` measures over a copied state root whose `undecided.json` names the branches.
