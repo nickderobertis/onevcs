@@ -92,8 +92,13 @@
           "projects": [
             "onevcs-recovery",
             "onevcs-export-workload",
-            "onevcs-check-watch",
-            // llmlint: ignore[expensive_tests_stay_behind_their_own_edge,external_service_suite_stays_out_of_the_affected_tier] The boundary question's record is written by one two-second journey of this tier, which every change to the crate already runs for `check` and `coverage`, and the record is stale for any change under crates/onevcs/src, so an edge of its own would rerun as often and compile the same binary again. The tier's one download is a pinned public wheel, fetched once per checkout with no credential, as `compat` resolves a released onevcs from its registry.
+            "onevcs-check-watch"
+          ]
+        },
+        {
+          "//": "llmlint: ignore[expensive_tests_stay_behind_their_own_edge,external_service_suite_stays_out_of_the_affected_tier] The boundary question's record is written by one two-second journey of this tier, which every change to the crate already runs for `check` and `coverage`, and the record is stale for any change under crates/onevcs/src, so an edge of its own would rerun as often and compile the same binary again. The tier's one download is a pinned public wheel, fetched once per checkout with no credential, as `compat` resolves a released onevcs from its registry.",
+          "target": "test",
+          "projects": [
             "onevcs-e2e"
           ]
         }
