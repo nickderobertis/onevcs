@@ -4652,6 +4652,11 @@ fn read_summary(printed: &str) -> Option<Summary> {
 }
 
 fn counted_files(cwd: Asked<'_>, from: &str, to: &str) -> Result<usize> {
+    // Asked of a listing that named nothing, which for a commit and itself is the whole of it:
+    // only this count compares content, and so reads the worktree's attributes to be reused.
+    if from == to && ObjectId::parse(from).is_some() {
+        return Ok(0);
+    }
     Ok(shortstat(cwd, from, to)?.files)
 }
 
