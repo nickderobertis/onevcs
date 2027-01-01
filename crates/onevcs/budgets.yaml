@@ -199,3 +199,23 @@ budgets:
       takes of it. Detail, unbudgeted: polls made, requests a poll, 304 answers, log
       downloads and the requests they took, failed log fetches, executions seen, and
       `change-check` events emitted.
+  # Basis: arithmetic (one question for the first process, none for the three that read
+  # kept answers). Measurement source: telemetry, the record the onevcs-e2e journey
+  # `boundary_questions.rs` writes. Check runtime: about 2 seconds.
+  - id: boundary-question-github-requests
+    measure: reported
+    command: [node, scripts/boundary-question-requests-budget.mjs]
+    unit: requests
+    direction: max
+    threshold: 1
+    description: >-
+      GitHub requests a day to learn about repositories: every GitHub request one host
+      sends in a day to learn about eight repositories, counted over four processes that
+      each call `inspect_repositories` once, one after another over one state root and a
+      stand-in for GitHub: the first asks about all eight, of which nothing is known, with
+      what a merge into each requires, and the next three ask for the visibility of the
+      same eight. Inner measure: it is no part of another budget's figure, onevcs
+      registering no other over these requests. What it holds is the whole day over every
+      process, which no count of a single command can show, in onevcs or in a program that
+      links it: that a process uses the answer an earlier one kept. Detail, unbudgeted:
+      each process's requests.

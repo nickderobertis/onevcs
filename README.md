@@ -280,8 +280,8 @@ history, names or paths — on a local branch, after refusing anything outside t
 directory, a link, a submodule, a binary blob, or a private term. It pushes nothing.
 `onevcs boundary check --destination public --input -` puts any caller's output to the
 same check (exit 0, 1 refused, 2 unavailable), `onevcs boundary inspect --input -
---json` answers a repository's visibility, and `onevcs boundary schema --json` prints
-both commands' versioned schemas. `onevcs rules apply --base FILE --overlay FILE...`
+--json` answers a repository's visibility (up to a day old; `--refresh` asks GitHub now),
+and `onevcs boundary schema --json` prints both commands' versioned schemas. `onevcs rules apply --base FILE --overlay FILE...`
 composes a tracked rules file with overlays kept outside the checkout and installs the
 result where the registry reads rules.
 

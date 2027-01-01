@@ -1,0 +1,4 @@
+api
+graphql
+-f
+query=query { v0: repository(owner: "cli", name: "cli") { visibility } v1: repository(owner: "nickderobertis", name: "no-such-repository") { visibility } v2: repository(owner: "nickderobertis", name: "onevcs") { visibility } v3: repository(owner: "pydantic", name: "pydantic") { visibility } r0: repository(owner: "cli", name: "cli") { ...Required } r1: repository(owner: "nickderobertis", name: "no-such-repository") { ...Required } r2: repository(owner: "nickderobertis", name: "onevcs") { ...Required } r3: repository(owner: "pydantic", name: "pydantic") { ...Required } } fragment Required on Repository { viewerCanAdminister defaultBranchRef { name rules(first: 100) { pageInfo { hasNextPage } nodes { type parameters { ... on RequiredStatusChecksParameters { requiredStatusChecks { context } } } } } branchProtectionRule { requiredStatusCheckContexts } } }

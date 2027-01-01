@@ -1184,7 +1184,7 @@ fn every_way_a_host_does_not_answer_holds_the_publication_and_an_inspection_reco
 
         // An inspection while the host does not answer has no answer to give, and
         // records none over the one it holds.
-        let inspected = host.inspect("openwidget");
+        let inspected = host.refresh("openwidget");
         assert_eq!(inspected.code, 0, "{answer}: {}", inspected.stderr);
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&inspected.stdout).expect("JSON")

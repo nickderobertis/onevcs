@@ -648,8 +648,10 @@ impl TermScopeArgs {
 /// The `onevcs boundary` subcommands.
 #[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 pub enum BoundaryCommand {
-    /// Read `{"repository": ...}` and answer `{"visibility": ...}`, refreshed from the
-    /// host unless a rule overrides it.
+    /// Read `{"repository": ...}` and answer `{"visibility": ...}`: a rule's, else
+    /// GitHub's answer, which may be up to a day old. Until the day ends or somebody passes
+    /// `--refresh`, a repository made private may still be answered public, and one made
+    /// public private.
     Inspect(BoundaryInspectArgs),
     /// Read a boundary input and answer its verdict: exit 0 to pass, 1 to refuse, and
     /// any other non-zero status when the check is unavailable.
@@ -690,6 +692,10 @@ pub struct BoundaryInspectArgs {
     /// Answer as JSON, which is the only answer it gives.
     #[arg(long)]
     pub json: bool,
+    /// Ask GitHub now, whatever answer is kept, and record what it says for every later
+    /// command on this host. A rule's declared visibility still wins.
+    #[arg(long)]
+    pub refresh: bool,
 }
 
 /// Arguments for `onevcs boundary check`.

@@ -694,7 +694,7 @@ What is easy to undo is how `publish.rs` holds the lifecycle's rules.
   The stand-in sends `ETag`s only in a world with `gh-state/etags` and lists every REST
   answer in `conditional.log`; the budget `check-watch-hour-host-requests` is read off it.
   The journey that writes that record runs as its own tier, `onevcs-check-watch`
-  (`check-watch-tier`), so `onevcs:budgets` waits on it and never on all of `onevcs-e2e`.
+  (`check-watch-tier`).
 - **The landing command a `pushed-unverified` reason names is `onevcs status`'s**
   (`status::next_without_the_host`), decided again after the branch is handed back
   (`publish::relanded`): a `recover` that pushed has attested the copy it hands back, so
@@ -1838,7 +1838,7 @@ every time a pass met a session's leftover worker.
 ## The public boundary is one check, and nothing is exempt from it
 
 `boundary.rs` holds the shapes the contract's public-boundary amendment fixes;
-`boundary/` holds the check. Nine things are easy to undo.
+`boundary/` holds the check. Eleven things are easy to undo.
 
 - **One matcher, and it is `privateterms`'.** Normalization, word boundaries, what each
   `TermMode` accepts, the phrase exemption, replacement and locator screening are the
@@ -1890,6 +1890,13 @@ every time a pass met a session's leftover worker.
   The evidence file's own path, printed in every refusal, is a locator too: screened by
   the call's matcher on a refusal and redacted on an unavailable check
   (`evidence::printed_path`).
+- **A kept answer serves reads, never this crate's own writes.** `inspect_repository` and
+  `inspect_repositories` go through `visibility::known`, where `may_use` alone decides what
+  a kept answer is good for; `screening` and `refresh` must never call it. A wrapper around
+  a `Hosting` forwards `ask_together`, or its callers lose the one question.
+- **GitHub hides classic protection without an error.** A credential that does not
+  administer a repository reads `branchProtectionRule: null`, so `boundary/github.rs` asks
+  `viewerCanAdminister` beside it; dropping that reads "not shown" as "nothing required".
 - **A removal never refuses.** Every parent diff is held to the addition rule; text
   added and later removed is refused for its addition, including across a merge.
 - **Terms come from committed trees.** `boundary/manifests.rs` reads the commit `HEAD`

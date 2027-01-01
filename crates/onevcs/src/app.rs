@@ -9,6 +9,7 @@
 use std::io::Write;
 use std::path::Path;
 
+use crate::boundary::visibility::Reuse;
 use crate::boundary::InspectRequest;
 use crate::change::{ChangeDescription, SessionChange};
 use crate::cli::{
@@ -216,12 +217,18 @@ fn boundary_inspect(args: &BoundaryInspectArgs, providers: &Providers<'_>) -> Re
                 "the inspect input is not one this build reads: {e}"
             ))
         })?;
-    let answer = crate::boundary::inspect_repository_with(providers, &request).map_err(|_| {
-        error::invalid(
-            "the repository could not be inspected: it is not one this host has registered, or \
-             its visibility could not be recorded",
-        )
-    })?;
+    let reuse = if args.refresh {
+        Reuse::Nothing
+    } else {
+        Reuse::Kept
+    };
+    let answer =
+        crate::boundary::inspect_repository_with(providers, &request, reuse).map_err(|_| {
+            error::invalid(
+                "the repository could not be inspected: it is not one this host has registered, \
+                 or its visibility could not be recorded",
+            )
+        })?;
     print_json(&answer)
 }
 

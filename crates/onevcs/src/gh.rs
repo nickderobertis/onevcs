@@ -286,6 +286,22 @@ pub fn invoke(args: &[&str]) -> Result<String> {
     Err(refused(args, &answer))
 }
 
+/// What GitHub's GraphQL API answers `query` with: the whole page, `errors` beside `data`.
+///
+/// GitHub answers a query about several things in part, naming what it would not say under
+/// `errors`, and `gh` then exits non-zero having printed the page all the same. So a page
+/// carrying `data` is the answer whatever `gh` exited with, and anything else is none.
+pub(crate) fn graphql_page(query: &str) -> Result<Value> {
+    let answer = attempt(&["api", "graphql", "-f", &format!("query={query}")])?;
+    match serde_json::from_str::<Value>(answer.stdout.trim()) {
+        Ok(page) if page.get("data").is_some_and(Value::is_object) => Ok(page),
+        _ => Err(error::invalid(format!(
+            "GitHub's GraphQL API did not answer the question: {}",
+            answer.detail()
+        ))),
+    }
+}
+
 /// What a `gh` call that did not succeed is reported as, naming what was run — or,
 /// where what `gh` wrote says the host did not answer it at all, that
 /// [`Unanswered`], so a caller that waits on one can tell it from a refusal.

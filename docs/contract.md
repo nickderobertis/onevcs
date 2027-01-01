@@ -5539,8 +5539,8 @@ declare `visibility: public|private` — **the rules file is at version 4**, and
 refused by name at an earlier declared version — which overrides the host outright: the
 host is not asked and the identity records `observation: override`. Otherwise GitHub is
 asked (`gh api repos/{owner}/{name}`: `public`, and `private` or `internal` as private)
-when a checkout is registered, by `onevcs boundary inspect`, and **at every write that
-could reach a public destination**; its answer is recorded as `observation: host`, and a
+when a checkout is registered, by a read that no kept answer serves (below), and **at every
+write that could reach a public destination**; its answer is recorded as `observation: host`, and a
 probe the host refuses (a `404`, a `401`, a `403` that is not a rate limit) is recorded
 as `unknown` — never as the last answer — so a refusal is private wherever terms are
 derived. A REST probe the host **did not answer** — a rate limit (a `403` with no
@@ -5555,9 +5555,7 @@ does the probe say nothing about the repository: it records nothing, so a visibi
 recorded before it stays in the registry, and the write that asked is held as an
 unavailable check with the reason `host-visibility` before any term is derived, while
 `boundary inspect` answers `unknown`. **A recorded observation never stands in for an
-unanswered probe**: a repository made private since it was recorded public would
-otherwise be read as public, so nothing is answered public but on a fresh answer from
-the host. The held write's reason names the REST API that did not answer and why, with
+unanswered probe**, at a write or at a read that asked. The held write's reason names the REST API that did not answer and why, with
 the limit and reset the response's headers supplied as numbers, and never the
 repository; it is retried by publishing again once the host answers, and needs no flag
 or declaration. A local-only identity is never
@@ -6052,7 +6050,40 @@ an interruption before the replacement leave the installed rules unchanged. No h
 is compiled in.
 
 **`boundary inspect`** reads `{"repository": "..."}` and answers `{"visibility": ...}` —
-refreshed, recorded, and nothing else: no term, no echo of the identity, no provenance.
+and nothing else: no term, no echo of the identity, no provenance.
+
+**A read of a visibility may be a day old, in both directions.** `boundary inspect`,
+`inspect_repository` and `inspect_repositories` answer from the registry's record while it
+is GitHub's answer (`observation: host`) less than 24 hours old, for every command and
+every program on the host, and otherwise ask GitHub and record what it says with when. So
+until the day ends or somebody refreshes, **a repository made private may still be treated
+as public, and one made public as private** — and what a caller then writes to the latter
+is not screened for private names. An unknown, a refusal, a request GitHub did not answer
+and a value a rule once set are never reused: each is followed by a new question. A rule's
+`visibility:` still wins over anything kept, and is still recorded as an override.
+`boundary inspect --refresh`, and `refresh` on `InspectManyRequest`, ask GitHub whatever is
+kept and change what every later command answers; one GitHub does not answer says `unknown`
+and leaves the kept answer standing. **No write this crate makes is screened by a kept
+answer**: a publication, an export, a preservation and a description ask GitHub each time,
+as stated above, and the two writes that read the recorded answer instead (a publication
+that defers its checks, and a review reply) are as they were.
+
+**`inspect_repositories`** answers several repositories in the order asked, for at most one
+question to the host: one GraphQL query carries the visibility of each that has no kept
+answer and, where `required_checks` is set, what a merge into each one's default branch
+requires — the active rules GitHub applies to that branch and the one classic protection
+rule, as `required_checks_on` reads them. What a merge requires is never kept. Classic
+protection GitHub does not show this credential is `unconsulted`, never "nothing required":
+GitHub answers a credential that does not administer the repository a null rule and no
+error. `kept` is true exactly where the visibility is the host's kept answer and no question
+was asked about it; it is `false` where no kept answer was used — the host was asked, a rule
+declares it, or there is no host to ask. A repository that cannot be resolved, or that
+GitHub did not answer for, is `Unknown` and `Unreadable` in its own entry and fails no
+other. `Hosting::ask_together` is the question; it is defaulted to `NotImplemented`, and a
+host that does not answer it is asked about each repository in turn, which a line on stderr
+says. **An implementation that wraps another `Hosting` must forward it**, or its callers lose
+the single question.
+
 **`boundary check`** reads a `BoundaryInput` (its `destination` may be omitted and taken
 from `--destination`, and must agree where both are given), prints its verdict, says the
 neutral reason on stderr, and exits 0 to pass, 1 to refuse and 2 when unavailable.
@@ -6067,7 +6098,7 @@ and `replacements` reasons to `Unavailability`; a reader pinned to an earlier ve
 a new reason as no verdict, which stays closed, and must re-pin to read it.
 
 ```
-onevcs boundary inspect --input - [--json]
+onevcs boundary inspect --input - [--json] [--refresh]
 onevcs boundary check --destination <visibility> --input -
 onevcs boundary sanitize --input -
 onevcs boundary terms --input -
@@ -6133,6 +6164,10 @@ pub fn derive_terms(sources: &[TermSource], public: &PublicNames) -> Result<Vec<
 pub fn boundary_schema() -> serde_json::Value;
 pub fn repository_boundary(repository: &str) -> Result<RepositoryBoundary>;
 pub fn inspect_repository(request: &InspectRequest) -> Result<InspectAnswer>;
+pub struct InspectManyRequest { pub repositories: Vec<String>, pub required_checks: bool, pub refresh: bool }   // Default
+pub struct RepositoryInspection { pub repository: String, pub visibility: Visibility, pub kept: bool, pub required_checks: Option<RequiredChecksAnswer> }
+pub fn inspect_repositories(providers: &Providers<'_>, request: &InspectManyRequest) -> Result<Vec<RepositoryInspection>>;
+pub trait Hosting { fn ask_together(&self, visibility_of: &[RepositorySlug], required_checks_of: &[RepositorySlug]) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> { /* NotImplemented */ } }
 pub fn check_public_output(input: BoundaryInput) -> Result<BoundaryVerdict>;
 pub fn check_public_output_with_evidence(input: BoundaryInput, evidence: &mut Vec<Evidence>) -> Result<BoundaryVerdict>;
 pub struct FixedEntries { pub text: Vec<String>, pub paths: Vec<String>, pub metadata: Vec<String> }   // Default

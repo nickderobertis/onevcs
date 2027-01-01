@@ -95,7 +95,6 @@ test("the budget and its producer are wired where the onevcs project's budgets t
   const producer = read("../tests/check-watch/project.json");
   assert.ok(crate.targets.budgets.inputs.includes("{projectRoot}/scripts/check-watch-hour-host-requests-budget*"));
   assert.ok(crate.targets.budgets.dependsOn.some(entry => entry.projects?.includes(producer.name)));
-  assert.ok(!crate.targets.budgets.dependsOn.some(entry => entry.projects?.includes("onevcs-e2e")));
   assert.ok(crate.targets.coverage.dependsOn.some(entry => entry.projects?.includes(producer.name)));
   assert.ok(producer.targets.test.outputs.includes("{workspaceRoot}/target/budget-records/check-watch.json"));
   const budgets = readFileSync(new URL("../budgets.yaml", import.meta.url), "utf8");

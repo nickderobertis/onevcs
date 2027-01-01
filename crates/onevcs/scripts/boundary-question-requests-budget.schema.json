@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Record",
+  "description": "The record `crates/onevcs/scripts/boundary-question-requests-budget.mjs` reads, and\nnothing else writes.",
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "build": {
+      "$ref": "#/$defs/Build"
+    },
+    "repositories": {
+      "description": "Repositories each process asked about.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "requests_by_process": {
+      "description": "The requests GitHub was sent by each process, in the order they ran.",
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "build",
+    "repositories",
+    "requests_by_process"
+  ],
+  "$defs": {
+    "Build": {
+      "description": "What the record was produced from: a digest of every input that decides it.",
+      "type": "object",
+      "properties": {
+        "source_sha256": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "source_sha256"
+      ]
+    }
+  },
+  "x-workload": {
+    "repositories": 8,
+    "processes": 4,
+    "source_inputs": [
+      "crates/onevcs/src",
+      "crates/onevcs/tests/fixtures/gh",
+      "crates/onevcs/tests/e2e/boundary_questions.rs"
+    ]
+  }
+}

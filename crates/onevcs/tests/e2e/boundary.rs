@@ -237,12 +237,13 @@ impl Boundary {
         self.check("public", &input)
     }
 
-    /// `onevcs boundary inspect` of one repository.
-    pub fn inspect(&self, repository: &str) -> Checked {
+    /// `onevcs boundary inspect --refresh` of one repository, which asks the host whatever
+    /// answer is kept; `boundary_questions.rs` is where the kept ones are journeyed.
+    pub fn refresh(&self, repository: &str) -> Checked {
         let output = self
             .world
             .onevcs()
-            .args(["boundary", "inspect", "--input", "-", "--json"])
+            .args(["boundary", "inspect", "--input", "-", "--json", "--refresh"])
             .write_stdin(json!({"repository": repository}).to_string())
             .output()
             .expect("the binary runs");
@@ -913,7 +914,7 @@ fn inspect_answers_visibility_alone_refreshed_recorded_and_overridden() {
     host.private("hiddenco/quietharbor", &[]);
 
     // The public repository, refreshed from the host and recorded with when.
-    let answer = host.inspect("github.com/sample-owner/openwidget");
+    let answer = host.refresh("github.com/sample-owner/openwidget");
     assert_eq!(answer.code, 0, "{}", answer.stderr);
     assert_eq!(answer.stdout.trim(), r#"{"visibility":"public"}"#);
     let recorded = &host.registry()["identities"]["github.com/sample-owner/openwidget"];
@@ -924,14 +925,14 @@ fn inspect_answers_visibility_alone_refreshed_recorded_and_overridden() {
         .is_some_and(|at| at.ends_with('Z')));
 
     // Any spelling of a repository answers the same, and nothing about it is echoed.
-    let answer = host.inspect("https://github.com/hiddenco/quietharbor.git");
+    let answer = host.refresh("https://github.com/hiddenco/quietharbor.git");
     assert_eq!(answer.stdout.trim(), r#"{"visibility":"private"}"#);
 
     // The host changes its answer, and the next refresh records it.
     host.world
         .host_visibility("sample-owner/openwidget", "private");
     assert_eq!(
-        host.inspect("openwidget").stdout.trim(),
+        host.refresh("openwidget").stdout.trim(),
         r#"{"visibility":"private"}"#
     );
     // A refresh that fails records unknown rather than keeping the last answer, and
@@ -939,7 +940,7 @@ fn inspect_answers_visibility_alone_refreshed_recorded_and_overridden() {
     host.world
         .host_visibility("sample-owner/openwidget", "refuse");
     assert_eq!(
-        host.inspect("openwidget").stdout.trim(),
+        host.refresh("openwidget").stdout.trim(),
         r#"{"visibility":"unknown"}"#
     );
     let recorded = &host.registry()["identities"]["github.com/sample-owner/openwidget"];
@@ -954,7 +955,7 @@ fn inspect_answers_visibility_alone_refreshed_recorded_and_overridden() {
     );
     let asked = host.world.host_calls().len();
     assert_eq!(
-        host.inspect("openwidget").stdout.trim(),
+        host.refresh("openwidget").stdout.trim(),
         r#"{"visibility":"public"}"#
     );
     assert_eq!(
@@ -972,11 +973,11 @@ fn inspect_answers_visibility_alone_refreshed_recorded_and_overridden() {
         "version: 3\nrules:\n  - match: {owner: sample-owner}\n    visibility: public\n\
          default: {publication: local-direct, approvals: none}\n",
     );
-    let refused = host.inspect("openwidget");
+    let refused = host.refresh("openwidget");
     assert_eq!(refused.code, 2);
 
     // A repository this host does not know is refused without echoing it.
-    let unknown = host.inspect("hiddenco/harborlight");
+    let unknown = host.refresh("hiddenco/harborlight");
     assert_eq!(unknown.code, 2);
     assert!(unknown.stdout.is_empty());
     assert!(
@@ -1067,7 +1068,7 @@ fn inspect_answers_from_graphql_when_the_rest_quota_is_spent() {
         host.world
             .host_graphql_visibility("sample-owner/openwidget", graphql);
         let asked = graphql_visibility_reads(&host);
-        let answer = host.inspect("github.com/sample-owner/openwidget");
+        let answer = host.refresh("github.com/sample-owner/openwidget");
         assert_eq!(answer.code, 0, "{graphql}: {}", answer.stderr);
         assert_eq!(
             answer.stdout.trim(),
@@ -1109,13 +1110,13 @@ fn inspect_answers_from_graphql_when_the_rest_quota_is_spent() {
         host.world
             .host_graphql_visibility("sample-owner/openwidget", "PUBLIC");
         assert_eq!(
-            host.inspect("openwidget").stdout.trim(),
+            host.refresh("openwidget").stdout.trim(),
             r#"{"visibility":"public"}"#
         );
         host.world
             .host_graphql_visibility("sample-owner/openwidget", refused);
         assert_eq!(
-            host.inspect("openwidget").stdout.trim(),
+            host.refresh("openwidget").stdout.trim(),
             r#"{"visibility":"unknown"}"#,
             "{refused}"
         );
@@ -1130,7 +1131,7 @@ fn inspect_answers_unknown_and_records_nothing_when_neither_api_answers() {
     let host = Boundary::new("{publication: local-direct, approvals: none}");
     // The host said public, and that observation is recorded.
     assert_eq!(
-        host.inspect("github.com/sample-owner/openwidget")
+        host.refresh("github.com/sample-owner/openwidget")
             .stdout
             .trim(),
         r#"{"visibility":"public"}"#
@@ -1145,7 +1146,7 @@ fn inspect_answers_unknown_and_records_nothing_when_neither_api_answers() {
         .host_visibility("sample-owner/openwidget", "rate-limited:1792285566");
     host.world
         .host_graphql_visibility("sample-owner/openwidget", "rate-limited");
-    let answer = host.inspect("openwidget");
+    let answer = host.refresh("openwidget");
     assert_eq!(answer.code, 0, "{}", answer.stderr);
     assert_eq!(answer.stdout.trim(), r#"{"visibility":"unknown"}"#);
     assert_eq!(graphql_visibility_reads(&host), 1);
@@ -1160,7 +1161,7 @@ fn inspect_answers_unknown_and_records_nothing_when_neither_api_answers() {
 fn inspect_takes_a_rest_refusal_as_the_answer_and_asks_graphql_nothing() {
     let host = Boundary::new("{publication: local-direct, approvals: none}");
     assert_eq!(
-        host.inspect("github.com/sample-owner/openwidget")
+        host.refresh("github.com/sample-owner/openwidget")
             .stdout
             .trim(),
         r#"{"visibility":"public"}"#
@@ -1171,7 +1172,7 @@ fn inspect_takes_a_rest_refusal_as_the_answer_and_asks_graphql_nothing() {
     for refusal in ["refuse", "forbidden"] {
         host.world
             .host_visibility("sample-owner/openwidget", refusal);
-        let answer = host.inspect("openwidget");
+        let answer = host.refresh("openwidget");
         assert_eq!(answer.code, 0, "{refusal}: {}", answer.stderr);
         assert_eq!(
             answer.stdout.trim(),

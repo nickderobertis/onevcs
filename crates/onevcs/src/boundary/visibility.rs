@@ -12,8 +12,13 @@
 //!
 //! A local-only repository has no host to ask, so it is never probed and stays
 //! unknown unless a rule says otherwise.
+//!
+//! A caller that only *reads* a visibility is answered from the host's recorded answer
+//! for a day ([`may_use`]). No write is: what this crate itself publishes, exports or
+//! posts is screened by [`screening`] and [`refresh`], which ask.
 
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 use super::{Observation, Visibility};
 use crate::error::Result;
@@ -23,6 +28,122 @@ use crate::policy::{self, RulesSource};
 use crate::registry::{Identity, Registry};
 use crate::rules::RulesFile;
 use crate::store;
+
+/// How long a host's answer is used again by every command sharing this state root: one
+/// day, by the user's ruling.
+const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether an answer the host gave `age` ago, that a repository is `visibility`, may be
+/// used without asking again.
+///
+/// The one place this is decided. The day holds in both directions; a rule that held
+/// them apart — a private answer asked again sooner, because what is written to a
+/// repository made public since is not screened — would be one arm here.
+fn may_use(visibility: Visibility, age: Duration) -> bool {
+    match visibility {
+        Visibility::Public | Visibility::Private => age < KEPT_FOR,
+        Visibility::Unknown => false,
+    }
+}
+
+/// The answer the host gave about `identity` that may still be used at `now`. Only a
+/// host's answer is one: never what a rule set, and never one dated after `now`, whose age
+/// nobody can say.
+fn kept(identity: &Identity, now: SystemTime) -> Option<Visibility> {
+    if identity.observation != Observation::Host {
+        return None;
+    }
+    let given = crate::ids::instant_of(identity.observed_at.as_deref()?)?;
+    let age = now.duration_since(given).ok()?;
+    may_use(identity.visibility, age).then_some(identity.visibility)
+}
+
+/// Whether a read may be answered from what this host already holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reuse {
+    /// From the host's kept answer, where [`may_use`] allows it.
+    Kept,
+    /// Never: the host is asked whatever is kept.
+    Nothing,
+}
+
+/// What is known of one identity's visibility.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Known {
+    /// A rule declares it.
+    Declared(Visibility),
+    /// The host's kept answer.
+    Kept(Visibility),
+    /// What the host just said.
+    Asked(Visibility),
+    /// There is no host to ask, and no rule.
+    Unhosted,
+    /// The host has not answered: not asked yet, or asked and silent.
+    Unasked,
+}
+
+impl Known {
+    pub fn visibility(self) -> Visibility {
+        match self {
+            Known::Declared(visibility) | Known::Kept(visibility) | Known::Asked(visibility) => {
+                visibility
+            }
+            Known::Unhosted | Known::Unasked => Visibility::Unknown,
+        }
+    }
+}
+
+/// A visibility to record, and where it came from.
+pub type Learned = (Visibility, Observation);
+
+/// What is known of `key` without asking anybody, and what of it is still to be recorded:
+/// a declared visibility the registry does not hold as an override yet.
+pub fn known(
+    registry: &Registry,
+    file: &RulesFile,
+    source: &RulesSource,
+    key: &str,
+    reuse: Reuse,
+) -> (Known, Option<Learned>) {
+    let identity = registry.identities.get(key);
+    let checkout = checkout_of(registry, key).unwrap_or(Path::new(""));
+    if let Some(declared) = declared(file, source, key, checkout) {
+        let override_ = (declared, Observation::Override);
+        let held = identity.map(|identity| (identity.visibility, identity.observation));
+        return (
+            Known::Declared(declared),
+            (held != Some(override_)).then_some(override_),
+        );
+    }
+    if crate::gh::slug(key).is_none() {
+        return (Known::Unhosted, None);
+    }
+    let kept = match reuse {
+        Reuse::Kept => identity.and_then(|identity| kept(identity, SystemTime::now())),
+        Reuse::Nothing => None,
+    };
+    (kept.map_or(Known::Unasked, Known::Kept), None)
+}
+
+/// The visibility of the repository `repo` names — an identity key, alias, origin URL or
+/// path — for a caller that only reads it: a rule's, else the host's kept answer where
+/// `reuse` admits one, else the host's, asked now and recorded.
+pub fn inspect_named(hosting: &dyn Hosting, repo: &str, reuse: Reuse) -> Result<Visibility> {
+    let registry = store::load()?;
+    let key = store::resolve(&registry, repo)?.key;
+    let (file, source) = policy::load(&registry)?;
+    let (known, learned) = known(&registry, &file, &source, &key, reuse);
+    if known == Known::Unasked {
+        return refresh(hosting, &key);
+    }
+    record(
+        &learned
+            .map(|learned| (key, learned))
+            .into_iter()
+            .collect::<Vec<_>>(),
+    )?;
+    Ok(known.visibility())
+}
 
 /// The visibility a rule declares for one identity, where one does.
 pub fn declared(
@@ -68,10 +189,7 @@ pub fn refresh_named(hosting: &dyn Hosting, repo: &str) -> Result<Visibility> {
 /// records nothing, so what it last said stands. A local-only identity is left as it
 /// is.
 pub fn refresh(hosting: &dyn Hosting, key: &str) -> Result<Visibility> {
-    Ok(match refreshed(hosting, key)? {
-        Refreshed::Answered(visibility) | Refreshed::Unconfirmed(visibility) => visibility,
-        Refreshed::Unanswered(_) => Visibility::Unknown,
-    })
+    Ok(refreshed(hosting, key)?.visibility())
 }
 
 /// What a write to one destination is owed before it goes ahead.
@@ -165,7 +283,7 @@ fn screens_writes_as_recorded(key: &str) -> Result<Option<bool>> {
 }
 
 /// What refreshing one identity's visibility came to.
-enum Refreshed {
+pub enum Refreshed {
     /// A rule or the host answered it.
     Answered(Visibility),
     /// Nothing confirmed it — no host to ask, a host this build cannot ask, or one
@@ -173,6 +291,44 @@ enum Refreshed {
     Unconfirmed(Visibility),
     /// The host did not answer, and what was recorded is left as it was.
     Unanswered(Unanswered),
+}
+
+impl Refreshed {
+    pub fn visibility(&self) -> Visibility {
+        match self {
+            Refreshed::Answered(visibility) | Refreshed::Unconfirmed(visibility) => *visibility,
+            Refreshed::Unanswered(_) => Visibility::Unknown,
+        }
+    }
+
+    /// What a host's answer leaves to record: nothing where it did not answer.
+    pub fn recorded(&self) -> Option<Learned> {
+        match self {
+            Refreshed::Answered(visibility) => Some((*visibility, Observation::Host)),
+            Refreshed::Unconfirmed(_) => Some((Visibility::Unknown, Observation::Unknown)),
+            Refreshed::Unanswered(_) => None,
+        }
+    }
+}
+
+/// What a host answered about one repository, read: an answer, a refusal, or no answer.
+pub fn heard(answered: Result<Visibility>) -> Refreshed {
+    if let Some(unanswered) = answered.as_ref().err().and_then(Unanswered::of) {
+        return Refreshed::Unanswered(unanswered);
+    }
+    match answered {
+        Ok(visibility) if !visibility.is_unknown() => Refreshed::Answered(visibility),
+        _ => Refreshed::Unconfirmed(Visibility::Unknown),
+    }
+}
+
+/// Ask the host that answers for `key` whether it is public. An identity it cannot be
+/// asked about is refused.
+pub fn asked_of(hosting: &dyn Hosting, key: &str) -> Result<Visibility> {
+    let slug = crate::gh::slug(key)
+        .ok_or_else(|| crate::error::invalid(format!("{key:?} has no host to ask")))?;
+    let _about = crate::usage::about(key, None);
+    hosting.for_repo(&slug)?.visibility()
 }
 
 /// Refresh one identity's visibility, and record what was learned.
@@ -183,55 +339,56 @@ fn refreshed(hosting: &dyn Hosting, key: &str) -> Result<Refreshed> {
         .map(Path::to_path_buf)
         .unwrap_or_default();
     if let Some(declared) = declared(&file, &source, key, &checkout) {
-        record(key, declared, Observation::Override)?;
+        record(&[(key.to_owned(), (declared, Observation::Override))])?;
         return Ok(Refreshed::Answered(declared));
     }
-    let Some(slug) = crate::gh::slug(key) else {
+    if crate::gh::slug(key).is_none() {
         let recorded = registry
             .identities
             .get(key)
             .map(|identity| identity.visibility)
             .unwrap_or_default();
         return Ok(Refreshed::Unconfirmed(recorded));
-    };
-    let _about = crate::usage::about(key, None);
-    let answered = hosting.for_repo(&slug).and_then(|host| host.visibility());
-    if let Some(unanswered) = answered.as_ref().err().and_then(Unanswered::of) {
-        return Ok(Refreshed::Unanswered(unanswered));
     }
-    match answered {
-        Ok(visibility) if !visibility.is_unknown() => {
-            record(key, visibility, Observation::Host)?;
-            Ok(Refreshed::Answered(visibility))
-        }
-        _ => {
-            let unchanged = registry.identities.get(key).is_some_and(|identity| {
-                identity.visibility.is_unknown() && identity.observation.is_unknown()
-            });
-            if !unchanged {
-                record(key, Visibility::Unknown, Observation::Unknown)?;
-            }
-            Ok(Refreshed::Unconfirmed(Visibility::Unknown))
-        }
+    let heard = heard(asked_of(hosting, key));
+    if let Some(learned) = heard.recorded() {
+        record(&[(key.to_owned(), learned)])?;
     }
+    Ok(heard)
 }
 
-/// Write one identity's visibility and where it came from, stamped now — or, for an
-/// unknown one, with no moment, since nothing was observed.
-fn record(key: &str, visibility: Visibility, observation: Observation) -> Result<()> {
-    if !store::load()?.identities.contains_key(key) {
-        // An identity a supplied implementation knows and this host never registered
-        // has nowhere to be recorded, and is answered without one.
+/// Write each identity's visibility and where it came from, stamped now — or, for an
+/// unknown one, with no moment, since nothing was observed — in one write, and none where
+/// nothing would change.
+///
+/// An identity a supplied implementation knows and this host never registered has nowhere
+/// to be recorded, and is passed over.
+pub fn record(learned: &[(String, Learned)]) -> Result<()> {
+    if learned.is_empty() {
+        return Ok(());
+    }
+    let registry = store::load()?;
+    let moves = |(key, (_, observation)): &&(String, Learned)| {
+        registry.identities.get(key).is_some_and(|identity| {
+            !(observation.is_unknown()
+                && identity.visibility.is_unknown()
+                && identity.observation.is_unknown())
+        })
+    };
+    let learned: Vec<_> = learned.iter().filter(moves).collect();
+    if learned.is_empty() {
         return Ok(());
     }
     store::update(|registry| {
-        if let Some(identity) = registry.identities.get_mut(key) {
-            identity.visibility = visibility;
-            identity.observation = observation;
-            identity.observed_at = match observation {
-                Observation::Unknown => None,
-                Observation::Host | Observation::Override => Some(crate::ids::timestamp()),
-            };
+        for (key, (visibility, observation)) in learned {
+            if let Some(identity) = registry.identities.get_mut(key) {
+                identity.visibility = *visibility;
+                identity.observation = *observation;
+                identity.observed_at = match observation {
+                    Observation::Unknown => None,
+                    Observation::Host | Observation::Override => Some(crate::ids::timestamp()),
+                };
+            }
         }
         Ok(())
     })

@@ -8478,6 +8478,8 @@ fn each_library_operation_labels_its_requests_as_the_command_that_renders_it() {
             function != label
                 // What `onevcs change standings --reviews` renders beside the standings.
                 && function != "review_standings"
+                // `boundary inspect`'s answer about several repositories at once.
+                && function != "inspect_repositories"
                 && !operations
                     .iter()
                     .any(|(command, name)| command == label && function.starts_with(name))
@@ -11054,7 +11056,10 @@ fn the_boundary_amendment_declares_the_surface_it_added_and_the_code_has_exactly
         Visibility,
     };
     use onevcs::rules::DeclaredVisibility;
-    use onevcs::{ExportRequest, Exported, RulesApplied, RulesApplyRequest};
+    use onevcs::{
+        ExportRequest, Exported, InspectManyRequest, RepositoryInspection, RulesApplied,
+        RulesApplyRequest,
+    };
 
     let declared = boundary_declarations();
     for line in [
@@ -11093,6 +11098,10 @@ fn the_boundary_amendment_declares_the_surface_it_added_and_the_code_has_exactly
         "pub fn check_public_output(input: BoundaryInput) -> Result<BoundaryVerdict>;",
         "pub fn check_public_output_with_evidence(input: BoundaryInput, evidence: &mut Vec<Evidence>) -> Result<BoundaryVerdict>;",
         "pub fn inspect_repository(request: &InspectRequest) -> Result<InspectAnswer>;",
+        "pub struct InspectManyRequest { pub repositories: Vec<String>, pub required_checks: bool, pub refresh: bool }",
+        "pub struct RepositoryInspection { pub repository: String, pub visibility: Visibility, pub kept: bool, pub required_checks: Option<RequiredChecksAnswer> }",
+        "pub fn inspect_repositories(providers: &Providers<'_>, request: &InspectManyRequest) -> Result<Vec<RepositoryInspection>>;",
+        "fn ask_together(&self, visibility_of: &[RepositorySlug], required_checks_of: &[RepositorySlug]) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)>",
         "pub fn derive_terms(sources: &[TermSource], public: &PublicNames) -> Result<Vec<TermRule>>;",
         "pub fn export(providers: &Providers<'_>, request: &ExportRequest) -> Result<Exported>;",
         "pub fn validate_accepted_opaque(patterns: &[String]) -> Result<(), Error>;",
@@ -11188,6 +11197,19 @@ fn the_boundary_amendment_declares_the_surface_it_added_and_the_code_has_exactly
     let _: fn(&str) -> onevcs::Result<RepositoryBoundary> = onevcs::repository_boundary;
     let _: fn(BoundaryInput) -> onevcs::Result<BoundaryVerdict> = onevcs::check_public_output;
     let _: fn(&InspectRequest) -> onevcs::Result<InspectAnswer> = onevcs::inspect_repository;
+    let _: fn(&Providers<'_>, &InspectManyRequest) -> onevcs::Result<Vec<RepositoryInspection>> =
+        onevcs::inspect_repositories;
+    let _ = InspectManyRequest {
+        repositories: Vec::new(),
+        required_checks: false,
+        refresh: false,
+    };
+    let _ = RepositoryInspection {
+        repository: "github.com/sample-owner/openwidget".to_owned(),
+        visibility: Visibility::Unknown,
+        kept: false,
+        required_checks: None,
+    };
     let _: fn(&[TermSource], &PublicNames) -> onevcs::Result<Vec<TermRule>> =
         onevcs::boundary::derive_terms;
     let _: fn(&Providers<'_>, &ExportRequest) -> onevcs::Result<Exported> = onevcs::export;

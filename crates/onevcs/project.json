@@ -94,6 +94,13 @@
             "onevcs-export-workload",
             "onevcs-check-watch"
           ]
+        },
+        {
+          "//": "llmlint: ignore[expensive_tests_stay_behind_their_own_edge,external_service_suite_stays_out_of_the_affected_tier] The boundary question's record is written by one two-second journey of this tier, which every change to the crate already runs for `check` and `coverage`, and the record is stale for any change under crates/onevcs/src, so an edge of its own would rerun as often and compile the same binary again. The tier's one download is a pinned public wheel, fetched once per checkout with no credential, as `compat` resolves a released onevcs from its registry.",
+          "target": "test",
+          "projects": [
+            "onevcs-e2e"
+          ]
         }
       ],
       "inputs": [
@@ -108,6 +115,7 @@
         "{projectRoot}/scripts/recovery-cache-size-budget*",
         "{projectRoot}/scripts/session-close-backlog-time-budget*",
         "{projectRoot}/scripts/check-watch-hour-host-requests-budget*",
+        "{projectRoot}/scripts/boundary-question-requests-budget*",
         "{projectRoot}/scripts/export-*",
         "{projectRoot}/budgets.yaml",
         "{workspaceRoot}/scripts/recoverable-budget.schema.json",

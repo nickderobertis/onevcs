@@ -11,6 +11,8 @@ use url::Url;
 use crate::boundary::Visibility;
 use crate::error::{invalid, Error, Result};
 use crate::event::ArtifactId;
+use crate::host_query::RepositorySlug;
+use crate::ops::RequiredChecksAnswer;
 use crate::publish::DraftReason;
 use crate::review::{CommentId, PostedReply, ReadCost, ReadMarker, ReviewRead};
 use crate::rules::MergePolicy;
@@ -752,6 +754,28 @@ pub trait Hosting {
     // refuses anything that does not name one repository as `owner/name`, before the slug is
     // interpolated into a single `gh --repo`. A caller cannot reach a host any other way.
     fn for_repo(&self, slug: &str) -> Result<Box<dyn RemoteHost>>;
+
+    /// What the host says about several repositories, asked as **one question**: whether
+    /// each of `visibility_of` is public, and what a merge into the default branch of each
+    /// of `required_checks_of` requires. Each answer is in the order asked, one per repository.
+    ///
+    /// An `Err` is a question that got no answer at all; what the host would not say about
+    /// one repository is that repository's own `Err` or
+    /// [`Unreadable`](RequiredChecksAnswer::Unreadable). [`crate::inspect_repositories`] is
+    /// what asks it, and decides what of an answer is kept.
+    ///
+    /// Defaulted to the refusal, so the seam stays additive: a caller asks such a host about
+    /// each repository in turn, and says so on stderr. An implementation that wraps another
+    /// must forward this, or its callers lose the single question.
+    fn ask_together(
+        &self,
+        _visibility_of: &[RepositorySlug],
+        _required_checks_of: &[RepositorySlug],
+    ) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> {
+        Err(Error::NotImplemented {
+            operation: "Hosting::ask_together",
+        })
+    }
 }
 
 /// The factory that produces [`GitHub`] hosts, which is what a real run uses.
@@ -765,6 +789,14 @@ pub(crate) struct GitHubHosting;
 impl Hosting for GitHubHosting {
     fn for_repo(&self, slug: &str) -> Result<Box<dyn RemoteHost>> {
         Ok(Box::new(GitHub::new(slug)?))
+    }
+
+    fn ask_together(
+        &self,
+        visibility_of: &[RepositorySlug],
+        required_checks_of: &[RepositorySlug],
+    ) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> {
+        crate::boundary::github::ask(visibility_of, required_checks_of)
     }
 }
 
