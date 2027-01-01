@@ -12,7 +12,7 @@ into="$root/target/tools/onevcs-$version"
 [ ! -x "$into/onevcs" ] || exit 0
 
 fail() {
-  printf 'onevcs %s cannot be provisioned: %s\n' "$version" "$1" >&2
+  printf 'onevcs-cli %s cannot be provisioned: %s\n' "$version" "$1" >&2
   printf 'next: %s\n' "$2" >&2
   exit 1
 }

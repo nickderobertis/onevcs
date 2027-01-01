@@ -1096,6 +1096,38 @@ implementation and changes no default-build interface. Manager ruling
 `c-8c93437fae9b6ae18b6a1387e3f29280` approved this bridge so the producer and
 onepipeline can generate the same complete workloads in process.
 
+`onevcs-testing`'s `history` module is the second generator, and its one source: a
+consumer that measures what it asks of onevcs over a host's history imports it and never
+restates how a stream is stored. The plan that asked for it fixed this surface.
+
+```rust
+pub struct HistoryShape {
+    pub repositories: usize,        // registered identities, each a real local git repository
+    pub sessions: usize,            // closed sessions with a recorded event stream
+    pub bytes_per_session: usize,   // mean recorded bytes; the spread is the generator's own
+    pub undecided_branches: usize,  // recorded branches whose landing no record settles
+    pub seed: u64,                  // same shape and seed: same recorded facts
+}
+pub struct HistoryBranch {
+    pub repository: String,   // the identity, hosted in form: github.com/synthetic/...
+    pub branch: String,
+    pub head: String,         // the branch's commit
+    pub change_url: String,   // its open change request's address
+    pub session: String,      // the session that opened it
+}
+pub struct History {
+    pub home: PathBuf,        // a complete ONEVCS_HOME, used where it was written
+    pub git_config: PathBuf,  // routes the synthetic addresses to the local repositories
+    pub undecided: Vec<HistoryBranch>,
+}
+pub fn write(root: &Path, shape: &HistoryShape) -> onevcs::Result<History>;
+```
+
+Inferred beyond it: the three types derive `Debug`, `Clone`, `PartialEq` and `Eq`; `write`
+refuses a root that holds anything, a shape of no repository, and one with more undecided
+branches than sessions; and the hidden bridge gained `write_release`, which records a
+release where a session's reader looks for one.
+
 
 ## Repository-declared pool maintenance
 

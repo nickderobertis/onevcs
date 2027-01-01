@@ -299,7 +299,7 @@ fn what_asks_about_a_branch_already_published_is_recorded_under_it() {
     desk.labels(
         &["status", BRANCH],
         ("status", Some(BRANCH)),
-        &["pr view", "/pulls?"],
+        &["pr view", "headRefName: $head"],
         0,
     );
     // And once the host has merged it, the read that finds so.
