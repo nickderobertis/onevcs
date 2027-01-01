@@ -149,6 +149,19 @@ fn a_branch_with_an_open_change_request_is_reported_from_one_request() {
         assert_eq!(now["checks"]["checks"].as_array().expect("checks").len(), 6);
     }
 
+    // An answer that is a part of it is no answer: more change requests than its page holds, or
+    // more rulesets, so that what the base requires is not all there. Each is read the old way.
+    for pages in ["pullRequests", "rulesets"] {
+        let asked_for = format!("open from {branch}");
+        let more = format!("/data/repository/{pages}/pageInfo/hasNextPage");
+        let whole = host.github.amends(&asked_for, &more, json!(true));
+        let now = host.json(host.home(), &["status", &branch]);
+        assert_eq!(now, before, "{pages}: what the REST reads answer");
+        let asked = host.github.asked();
+        assert_eq!(asked.len(), 7, "{pages}: one in part, and six: {asked:?}");
+        host.github.amends(&asked_for, &more, whole);
+    }
+
     // A branch with nothing open is still one request, and says so.
     let other = &host.history.undecided[1];
     let none = host.json(host.home(), &["status", &other.branch]);

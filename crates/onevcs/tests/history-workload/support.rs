@@ -421,16 +421,31 @@ impl GitHub {
         }
     }
 
-    /// Answer the request `name` is for with `body`.
-    pub fn says(&self, name: &str, body: &Value) {
-        let named: String = name
+    /// Where the answer to the request `name` is kept.
+    fn answer_to(&self, name: &str) -> PathBuf {
+        let named = name
             .chars()
             .map(|letter| match letter.is_ascii_alphanumeric() {
                 true => letter,
                 false => '_',
-            })
-            .collect();
-        std::fs::write(self.here.join(named), body.to_string()).expect("an answer");
+            });
+        self.here.join(named.collect::<String>())
+    }
+
+    /// Answer the request `name` is for with `body`.
+    pub fn says(&self, name: &str, body: &Value) {
+        std::fs::write(self.answer_to(name), body.to_string()).expect("an answer");
+    }
+
+    /// Change the one value at `pointer` of what is answered to `name`, and hand back what
+    /// it was.
+    pub fn amends(&self, name: &str, pointer: &str, value: Value) -> Value {
+        let text = std::fs::read(self.answer_to(name)).expect("an answer");
+        let mut body: Value = serde_json::from_slice(&text).expect("JSON");
+        let at = body.pointer_mut(pointer).expect("a value there");
+        let was = std::mem::replace(at, value);
+        self.says(name, &body);
+        was
     }
 
     /// Every request since this was last asked.
