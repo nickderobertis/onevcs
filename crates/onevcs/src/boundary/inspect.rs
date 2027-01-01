@@ -6,13 +6,15 @@ use std::path::PathBuf;
 use super::visibility::{self, Known, Learned, Reuse};
 use super::{InspectManyRequest, RepositoryInspection, Visibility};
 use crate::error::{Error, Result};
+use crate::host_query::RepositorySlug;
 use crate::ops::{self, RequiredChecksAnswer};
 use crate::providers::Providers;
 use crate::{gh, policy, store};
 
 /// One identity the request names, however many of its spellings it was named by.
 struct Asked {
-    slug: Option<String>,
+    /// None where no host can be asked about it.
+    slug: Option<RepositorySlug>,
     /// The checkout the fallback reads the default branch's name from.
     checkout: PathBuf,
     known: Known,
@@ -41,13 +43,22 @@ pub(super) fn inspect_many(
                 let (known, recorded) =
                     visibility::known(&registry, &file, &source, &resolution.key, reuse);
                 learned.extend(recorded.map(|recorded| (resolution.key.clone(), recorded)));
+                // A name GitHub could not hold is asked about by nobody, which is not an
+                // answer that a merge into it requires nothing.
+                let (slug, required_checks) = match gh::slug(&resolution.key)
+                    .map(|slug| slug.parse())
+                    .transpose()
+                {
+                    Ok(slug) => (slug, None),
+                    Err(reason) => (None, Some(RequiredChecksAnswer::Unreadable { reason })),
+                };
                 asked.insert(
                     resolution.key.clone(),
                     Asked {
-                        slug: gh::slug(&resolution.key),
+                        slug,
                         checkout: resolution.publication.clone(),
                         known,
-                        required_checks: None,
+                        required_checks,
                     },
                 );
             }
@@ -102,7 +113,7 @@ fn question(
     asked: &mut BTreeMap<String, Asked>,
     required_checks: bool,
 ) -> Vec<(String, Learned)> {
-    let slugs_of = |wanted: &dyn Fn(&Asked) -> bool| -> Vec<(String, String)> {
+    let slugs_of = |wanted: &dyn Fn(&Asked) -> bool| -> Vec<(String, RepositorySlug)> {
         let hosted = asked.iter().filter(|(_, one)| wanted(one));
         hosted
             .filter_map(|(key, one)| Some((key.clone(), one.slug.clone()?)))

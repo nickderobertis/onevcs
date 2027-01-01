@@ -21,6 +21,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use onevcs::host_query::RepositorySlug;
 use onevcs::{
     InspectManyRequest, Providers, RepositoryInspection, RequiredChecksAnswer, Visibility,
 };
@@ -533,8 +534,12 @@ fn each_repository_is_answered_as_it_was_asked_and_none_fails_another() {
     let local = host.world.clone_of(&host.origin, "unhosted");
     onevcs::register_checkout(&local, None).expect("a repository with no host");
 
+    // A name registration takes and GitHub could not hold.
+    let unusable = host.world.clone_of(&host.origin, "unusable");
+    crate::boundary::register(&host.world, &unusable, "sample-owner/wid+get");
+
     // The same repository by key, alias, URL and path; one with no host; one never
-    // registered.
+    // registered; the unusable name.
     let asked: Vec<String> = [
         identity(slug),
         "widget".to_owned(),
@@ -542,6 +547,7 @@ fn each_repository_is_answered_as_it_was_asked_and_none_fails_another() {
         host.world.path("widget").to_string_lossy().into_owned(),
         "unhosted".to_owned(),
         "never-registered".to_owned(),
+        identity("sample-owner/wid+get"),
     ]
     .to_vec();
     let seen = host.world.host_calls().len();
@@ -565,7 +571,10 @@ fn each_repository_is_answered_as_it_was_asked_and_none_fails_another() {
             Some("main: {\"gate\"} without []")
         );
     }
-    for (answer, required) in answers[4..].iter().zip(["not hosted", "unreadable"]) {
+    for (answer, required) in answers[4..]
+        .iter()
+        .zip(["not hosted", "unreadable", "unreadable"])
+    {
         assert_eq!(answer.visibility, Visibility::Unknown);
         assert_eq!(answer.required.as_deref(), Some(required));
         assert!(!answer.kept);
@@ -701,8 +710,8 @@ impl onevcs::Hosting for Miscounting<'_> {
 
     fn ask_together(
         &self,
-        visibility_of: &[String],
-        required_checks_of: &[String],
+        visibility_of: &[RepositorySlug],
+        required_checks_of: &[RepositorySlug],
     ) -> onevcs::Result<(Vec<onevcs::Result<Visibility>>, Vec<RequiredChecksAnswer>)> {
         self.0.ask_together(&visibility_of[1..], required_checks_of)
     }

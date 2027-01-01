@@ -11101,7 +11101,7 @@ fn the_boundary_amendment_declares_the_surface_it_added_and_the_code_has_exactly
         "pub struct InspectManyRequest { pub repositories: Vec<String>, pub required_checks: bool, pub refresh: bool }",
         "pub struct RepositoryInspection { pub repository: String, pub visibility: Visibility, pub kept: bool, pub required_checks: Option<RequiredChecksAnswer> }",
         "pub fn inspect_repositories(providers: &Providers<'_>, request: &InspectManyRequest) -> Result<Vec<RepositoryInspection>>;",
-        "fn ask_together(&self, visibility_of: &[String], required_checks_of: &[String]) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)>",
+        "fn ask_together(&self, visibility_of: &[RepositorySlug], required_checks_of: &[RepositorySlug]) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)>",
         "pub fn derive_terms(sources: &[TermSource], public: &PublicNames) -> Result<Vec<TermRule>>;",
         "pub fn export(providers: &Providers<'_>, request: &ExportRequest) -> Result<Exported>;",
         "pub fn validate_accepted_opaque(patterns: &[String]) -> Result<(), Error>;",

@@ -6167,7 +6167,7 @@ pub fn inspect_repository(request: &InspectRequest) -> Result<InspectAnswer>;
 pub struct InspectManyRequest { pub repositories: Vec<String>, pub required_checks: bool, pub refresh: bool }   // Default
 pub struct RepositoryInspection { pub repository: String, pub visibility: Visibility, pub kept: bool, pub required_checks: Option<RequiredChecksAnswer> }
 pub fn inspect_repositories(providers: &Providers<'_>, request: &InspectManyRequest) -> Result<Vec<RepositoryInspection>>;
-pub trait Hosting { fn ask_together(&self, visibility_of: &[String], required_checks_of: &[String]) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> { /* NotImplemented */ } }
+pub trait Hosting { fn ask_together(&self, visibility_of: &[RepositorySlug], required_checks_of: &[RepositorySlug]) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> { /* NotImplemented */ } }
 pub fn check_public_output(input: BoundaryInput) -> Result<BoundaryVerdict>;
 pub fn check_public_output_with_evidence(input: BoundaryInput, evidence: &mut Vec<Evidence>) -> Result<BoundaryVerdict>;
 pub struct FixedEntries { pub text: Vec<String>, pub paths: Vec<String>, pub metadata: Vec<String> }   // Default

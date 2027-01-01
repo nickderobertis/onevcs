@@ -11,6 +11,7 @@ use url::Url;
 use crate::boundary::Visibility;
 use crate::error::{invalid, Error, Result};
 use crate::event::ArtifactId;
+use crate::host_query::RepositorySlug;
 use crate::ops::RequiredChecksAnswer;
 use crate::publish::DraftReason;
 use crate::review::{CommentId, PostedReply, ReadCost, ReadMarker, ReviewRead};
@@ -756,8 +757,7 @@ pub trait Hosting {
 
     /// What the host says about several repositories, asked as **one question**: whether
     /// each of `visibility_of` is public, and what a merge into the default branch of each
-    /// of `required_checks_of` requires. Both name repositories as `owner/name`, and each
-    /// answer is in the order asked, one per repository.
+    /// of `required_checks_of` requires. Each answer is in the order asked, one per repository.
     ///
     /// An `Err` is a question that got no answer at all; what the host would not say about
     /// one repository is that repository's own `Err` or
@@ -769,8 +769,8 @@ pub trait Hosting {
     /// must forward this, or its callers lose the single question.
     fn ask_together(
         &self,
-        _visibility_of: &[String],
-        _required_checks_of: &[String],
+        _visibility_of: &[RepositorySlug],
+        _required_checks_of: &[RepositorySlug],
     ) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> {
         Err(Error::NotImplemented {
             operation: "Hosting::ask_together",
@@ -793,8 +793,8 @@ impl Hosting for GitHubHosting {
 
     fn ask_together(
         &self,
-        visibility_of: &[String],
-        required_checks_of: &[String],
+        visibility_of: &[RepositorySlug],
+        required_checks_of: &[RepositorySlug],
     ) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> {
         crate::boundary::github::ask(visibility_of, required_checks_of)
     }

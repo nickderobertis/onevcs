@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::error::{invalid, Result};
 use crate::gh;
 use crate::host::{ProtectionSource, RequiredChecks};
+use crate::host_query::RepositorySlug;
 use crate::ops::RequiredChecksAnswer;
 use crate::standings::github::{nodes, ruled_contexts, texts};
 
@@ -28,8 +29,8 @@ branchProtectionRule { requiredStatusCheckContexts } } }";
 /// What GitHub says of each repository, in the order asked. An `Err` is a question that
 /// got no answer about any of them; one repository's own failure is its own entry.
 pub(crate) fn ask(
-    visibility_of: &[String],
-    required_checks_of: &[String],
+    visibility_of: &[RepositorySlug],
+    required_checks_of: &[RepositorySlug],
 ) -> Result<(Vec<Result<Visibility>>, Vec<RequiredChecksAnswer>)> {
     let page = gh::graphql_page(&query(visibility_of, required_checks_of)?)?;
     let visibilities = (0..visibility_of.len())
@@ -47,7 +48,10 @@ pub(crate) fn ask(
     Ok((visibilities, required))
 }
 
-fn query(visibility_of: &[String], required_checks_of: &[String]) -> Result<String> {
+fn query(
+    visibility_of: &[RepositorySlug],
+    required_checks_of: &[RepositorySlug],
+) -> Result<String> {
     let mut text = String::from("query {");
     let asked = [
         ("v", visibility_of, "visibility"),
@@ -56,6 +60,7 @@ fn query(visibility_of: &[String], required_checks_of: &[String]) -> Result<Stri
     for (alias, slugs, selection) in asked {
         for (at, slug) in slugs.iter().enumerate() {
             let (owner, name) = slug
+                .as_str()
                 .split_once('/')
                 .ok_or_else(|| invalid(format!("{slug:?} does not name one repository")))?;
             // A JSON string is a GraphQL string literal, so no slug can reach outside its own.

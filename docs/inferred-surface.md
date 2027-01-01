@@ -1293,7 +1293,10 @@ the contract's boundary amendment states each as built:
   `Providers`, whose `Hosting` otherwise only hands out a host for one repository. It is
   defaulted to `NotImplemented`, so an implementation without it still works, asked about
   each repository in turn; a warning on stderr says so, because a wrapper that forgets to
-  forward it otherwise costs its callers the single question in silence.
+  forward it otherwise costs its callers the single question in silence. It names each
+  repository by `host_query::RepositorySlug`, so a malformed name cannot reach a question
+  about several; `inspect_repositories` answers such a repository itself, as `Unknown` and
+  `Unreadable`.
 - **`kept` is false where no kept answer was used**, a rule's declared visibility, a
   repository with no host and one that cannot be resolved included: nobody was asked, and
   asking again could not change it. It is true where what a merge requires was asked and
