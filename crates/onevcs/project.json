@@ -92,7 +92,8 @@
           "projects": [
             "onevcs-recovery",
             "onevcs-export-workload",
-            "onevcs-check-watch"
+            "onevcs-check-watch",
+            "onevcs-e2e"
           ]
         }
       ],
@@ -108,6 +109,7 @@
         "{projectRoot}/scripts/recovery-cache-size-budget*",
         "{projectRoot}/scripts/session-close-backlog-time-budget*",
         "{projectRoot}/scripts/check-watch-hour-host-requests-budget*",
+        "{projectRoot}/scripts/boundary-question-requests-budget*",
         "{projectRoot}/scripts/export-*",
         "{projectRoot}/budgets.yaml",
         "{workspaceRoot}/scripts/recoverable-budget.schema.json",

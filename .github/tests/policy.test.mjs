@@ -318,6 +318,7 @@ const BUDGET_FILES = {
             "export-wall-time",
             "export-source-lfs-download",
             "check-watch-hour-host-requests",
+            "boundary-question-github-requests",
         ],
         target: "onevcs:budgets",
         recipe: "budgets",
