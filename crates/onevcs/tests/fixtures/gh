@@ -2,6 +2,7 @@
 set -euo pipefail
 
 STATE="${ONEVCS_FAKE_GH_STATE:?the substituted host needs a state directory}"
+WORLD="$STATE"
 mkdir -p "$STATE"
 
 # A journey moves this host's state while calls are being answered, so what a file says
@@ -50,10 +51,14 @@ done
 # answered from the same kind of world file.
 repository_read=0
 visibility_read=0
+# The one GraphQL question about several repositories at once (`onevcs`'s
+# `inspect_repositories`), each under an alias of its own, answered below by `together`.
+together_read=0
 if [ "${1:-}" = "api" ] && [ "${2:-}" = "graphql" ]; then
   read_owner=""; read_name=""
   for argument in "$@"; do
     case "$argument" in
+      "query=query { "*) together_read=1 ;;
       query=*autoMergeAllowed*) repository_read=1 ;;
       query=*"{ visibility }"*) repository_read=1; visibility_read=1 ;;
       owner=*) read_owner="${argument#owner=}" ;;
@@ -254,7 +259,7 @@ fi
 # other call is written here. `gh pr` subcommands are GraphQL on the real host, one point
 # each; `gh api` paths and `gh run` are REST requests, one each.
 delegated=0
-if [ "${1:-}" = "api" ] && [ -z "$rest_call" ] && [ "$repository_read" = 0 ]; then
+if [ "${1:-}" = "api" ] && [ -z "$rest_call" ] && [ "$repository_read$together_read" = 00 ]; then
   case "${2:-}" in
     graphql|repos/*/*/pulls/*|repos/*/*/issues/*/comments) delegated=1 ;;
   esac
@@ -280,7 +285,7 @@ if [ "$delegated" = "0" ] && [ -z "${ONEVCS_FAKE_GH_ANSWERING:-}" ]; then
     pr|repo) ledger_points=1; ledger_rest=0 ;;
     *) ledger_points=0; ledger_rest=1 ;;
   esac
-  [ "$repository_read" = 0 ] || { ledger_points=1; ledger_rest=0; }
+  [ "$repository_read$together_read" = 00 ] || { ledger_points=1; ledger_rest=0; }
   printf '{"method":"%s %s","changes":%s,"graphql_points":%s,"rest_requests":%s}\n' \
     "${1:-}" "${2:-}" "$ledger_changes" "$ledger_points" "$ledger_rest" >>"$STATE/ledger.ndjson"
 fi
@@ -347,6 +352,91 @@ strict_in() {
   else
     printf 'false'
   fi
+}
+# What a merge into the default branch of `<owner>/<name>` requires, for a repository a
+# journey stated it of: `merge-requires/<slug>/rulesets` and `classic` name one context a
+# line, and `how` says what this credential is not told — `classic-hidden`, classic
+# protection shown only to an administrator; `classic-forbidden`, refused by name;
+# `rulesets-refused`; `rulesets-unnamed`, a ruleset that will not say which checks; and, on
+# the one question alone, `more-rules`, `no-default-branch`, `nameless-branch` and `ruleless-branch`.
+# The REST reads and the one question are answered from these same files.
+#
+# `stated <slug>` leaves them in `RULESETS`, `CLASSIC` and `HOW`, and fails where nothing
+# was stated.
+stated() {
+  RULESETS=""; CLASSIC=""; HOW=""
+  [ -d "$WORLD/merge-requires/$1" ] || return 1
+  if held "$WORLD/merge-requires/$1/rulesets"; then RULESETS="$HELD"; fi
+  if held "$WORLD/merge-requires/$1/classic"; then CLASSIC="$HELD"; fi
+  if held "$WORLD/merge-requires/$1/how"; then HOW="$HELD"; fi
+}
+# The lines of `$1`, each written by the format `$2`, comma-separated.
+listed() {
+  listed_as=""
+  while IFS= read -r context; do
+    [ -n "$context" ] || continue
+    # shellcheck disable=SC2059 # the format is this script's own, one of the two below.
+    listed_as="$listed_as${listed_as:+,}$(printf "$2" "$context")"
+  done <<<"$1"
+  printf '%s' "$listed_as"
+}
+together() {
+  data=""; errors=""; said=""
+  refuse() {
+    errors="$errors${errors:+,}{$1\"path\":[$2],\"locations\":[{\"line\":1,\"column\":9}],\"message\":\"$3\"}"
+    said="$said${said:+
+}gh: $3"
+  }
+  rest="$1"
+  while [[ "$rest" =~ ([vr][0-9]+):\ repository\(owner:\ \"([A-Za-z0-9_.-]+)\",\ name:\ \"([A-Za-z0-9_.-]+)\"\)(.*) ]]; do
+    alias="${BASH_REMATCH[1]}"; slug="${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"; rest="${BASH_REMATCH[4]}"
+    answer=null; word=missing
+    if held "$WORLD/visibility/$slug"; then word="$HELD"; fi
+    if held "$WORLD/graphql-visibility/$slug"; then word="$HELD"; fi
+    case "$alias:$word" in
+      *:missing|*:refuse)
+        refuse '"type":"NOT_FOUND",' "\"$alias\"" "Could not resolve to a Repository with the name '$slug'." ;;
+      *:forbidden)
+        refuse '"type":"FORBIDDEN",' "\"$alias\"" 'Resource not accessible by personal access token' ;;
+      v*:fieldless) answer='{}' ;;
+      v*:public|v*:PUBLIC) answer='{"visibility":"PUBLIC"}' ;;
+      v*:private|v*:PRIVATE) answer='{"visibility":"PRIVATE"}' ;;
+      v*:internal|v*:INTERNAL) answer='{"visibility":"INTERNAL"}' ;;
+      v*)
+        refuse '' "\"$alias\"" 'Something went wrong while executing your query.' ;;
+      r*)
+        stated "$slug" || true
+        administers=true; classic=null; more=false
+        parameters="$(listed "$RULESETS" '{"context":"%s"}')"
+        rules='{"type":"DELETION","parameters":null}'
+        [ -z "$parameters" ] || rules="$rules,{\"type\":\"REQUIRED_STATUS_CHECKS\",\"parameters\":{\"requiredStatusChecks\":[$parameters]}}"
+        rules="[$rules]"
+        [ -z "$CLASSIC" ] || classic="{\"requiredStatusCheckContexts\":[$(listed "$CLASSIC" '"%s"')]}"
+        case "$HOW" in
+          classic-hidden) administers=false; classic=null ;;
+          classic-forbidden)
+            classic=null
+            refuse '"type":"FORBIDDEN",' "\"$alias\",\"defaultBranchRef\",\"branchProtectionRule\"" 'Resource not accessible by personal access token' ;;
+          rulesets-unnamed) rules='[{"type":"REQUIRED_STATUS_CHECKS","parameters":{}}]' ;;
+          more-rules) more=true ;;
+        esac
+        branch="{\"name\":\"main\",\"rules\":{\"pageInfo\":{\"hasNextPage\":$more},\"nodes\":$rules},\"branchProtectionRule\":$classic}"
+        case "$HOW" in
+          no-default-branch) branch=null ;;
+          nameless-branch) branch="{${branch#*,}" ;;
+          ruleless-branch) branch="{\"name\":\"main\",\"branchProtectionRule\":$classic}" ;;
+        esac
+        answer="{\"viewerCanAdminister\":$administers,\"defaultBranchRef\":$branch}"
+        if [ "$HOW" = rulesets-refused ]; then
+          answer='{"viewerCanAdminister":true,"defaultBranchRef":null}'
+          refuse '"type":"FORBIDDEN",' "\"$alias\",\"defaultBranchRef\",\"rules\"" 'Resource not accessible by personal access token'
+        fi ;;
+    esac
+    data="$data${data:+,}\"$alias\":$answer"
+  done
+  printf '{"data":{%s}%s}\n' "$data" "${errors:+,\"errors\":[$errors]}"
+  [ -z "$errors" ] || { printf '%s\n' "$said" >&2; exit 1; }
+  exit 0
 }
 # Whether any change request here has been lifted out of its draft, asked once so that
 # everything a lift moves is answered from one side of it.
@@ -689,6 +779,11 @@ case "$command" in
     # arming itself refused says no here, so the two answers cannot disagree;
     # `refuse-auto-merge-read` is a credential GitHub will not show the repository to,
     # and `auto-merge-read-fieldless` an answer that does not carry the field.
+    if [ "$together_read" = 1 ]; then
+      for argument in "$@"; do
+        case "$argument" in query=*) together "${argument#query=}" ;; esac
+      done
+    fi
     # A repository's visibility, as GitHub's GraphQL API answers it, from
     # `graphql-visibility/<slug>`: `PUBLIC`, `PRIVATE` or `INTERNAL`; `fieldless`, an
     # answer that does not carry it; `refuse`, a repository this credential cannot see;
@@ -807,7 +902,8 @@ X-Ratelimit-Resource: core'
         held "$STATE/visibility/$slug" || not_found
         visibility="$HELD"
         case "$visibility" in
-          refuse) not_found ;;
+          refuse|missing) not_found ;;
+          fieldless) respond '200 OK' "$quota" "{\"full_name\":\"$slug\"}" ;;
           forbidden)
             respond '403 Forbidden' "$quota" \
               '{"message":"Resource not accessible by personal access token","status":"403"}' \
@@ -998,6 +1094,18 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
         # Classic branch protection, the second way GitHub protects a branch and the
         # one a credential without administration rights is refused. Unset, the
         # branch has none, which GitHub says as a 404 that is an answer.
+        slug="${path#repos/}"; slug="${slug%%/branches/*}"
+        if stated "$slug"; then
+          case "$HOW" in
+            classic-hidden|missing) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
+            classic-forbidden)
+              printf 'gh: Resource not accessible by personal access token (HTTP 403)\n' >&2
+              exit 1 ;;
+          esac
+          [ -n "$CLASSIC" ] || { printf 'gh: Branch not protected (HTTP 404)\n' >&2; exit 1; }
+          printf '{"strict":false,"contexts":[%s],"checks":[]}\n' "$(listed "$CLASSIC" '"%s"')"
+          exit 0
+        fi
         if [ "$malformed" = "classic-protection-refused" ]; then
           printf 'gh: Resource not accessible by personal access token (HTTP 403)\n' >&2
           exit 1
@@ -1017,6 +1125,21 @@ Retry-After: Wed, 21 Oct 2026 07:28:00 GMT' "{\"message\":\"$message\",\"status\
       */rules/branches/*)
         # A base whose requirement a journey stated names exactly that, which may be
         # nothing at all; every other base requires what the repository's rows mark.
+        slug="${path#repos/}"; slug="${slug%%/rules/*}"
+        if stated "$slug"; then
+          case "$HOW" in
+            missing) printf 'gh: Not Found (HTTP 404)\n' >&2; exit 1 ;;
+            rulesets-refused)
+              printf 'gh: Resource not accessible by personal access token (HTTP 403)\n' >&2
+              exit 1 ;;
+            rulesets-unnamed)
+              printf '[{"type":"required_status_checks","parameters":{}}]\n'; exit 0 ;;
+          esac
+          contexts="$(listed "$RULESETS" '{"context":"%s","integration_id":15368}')"
+          [ -n "$contexts" ] || { printf '[{"type":"deletion"}]\n'; exit 0; }
+          printf '[{"type":"deletion"},{"type":"required_status_checks","ruleset_source_type":"Repository","parameters":{"strict_required_status_checks_policy":false,"required_status_checks":[%s]}}]\n' "$contexts"
+          exit 0
+        fi
         ruled="${path##*/rules/branches/}"
         if held "$STATE/required/$ruled"; then
           contexts=""; separator=""

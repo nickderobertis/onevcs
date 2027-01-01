@@ -1,4 +1,4 @@
-# Recorded GitHub GraphQL responses for `follow_checks`, `release_holdup`, `allows_auto_merge` and `visibility_by_graphql`
+# Recorded GitHub GraphQL responses for `follow_checks`, `release_holdup`, `allows_auto_merge`, `visibility_by_graphql` and `inspect_repositories`
 
 Nothing here is hand-written. Each `<name>.json` is exactly what `gh api graphql`
 printed for GitHub's answer, and `<name>.args` is the argument vector the `onevcs`
@@ -49,6 +49,13 @@ registered from a scratch checkout whose `origin` names it.
   the argument vector the binary's `visibility_by_graphql` sends, owner and name swapped
   in, handed to the real `gh`, because the binary asks it only once the REST read of the
   repository went unanswered, which a read-only recording cannot bring about.
+- `several-repositories` — the one question `inspect_repositories` asks, with what a merge
+  requires, about `cli/cli`, `pydantic/pydantic`, `nickderobertis/onevcs` and a name nobody
+  has, recorded on 2027-01-01 by handing the real `gh` the argument vector the library
+  sends. It is an answer in part, so `gh` exited 1 having printed it: `data` with the
+  missing repository `null` and `errors` naming it. The credential administers only
+  `onevcs`; GitHub answers the classic protection of the other two as `null`, with no
+  error, though its REST API reports `cli/cli`'s default branch as protected.
 - `introspection.json` — GitHub's own introspection of each type those queries select
   (`__type(name:)` with every field's type), one request a type, keyed by type name. It
   is what says which fields GitHub's schema lets be `null`. `PullRequestCommitConnection`
@@ -72,7 +79,9 @@ registered from a scratch checkout whose `origin` names it.
   `null` only where `introspection.json` says the field is nullable, and an enum it
   holds answers one of its values. `tests/e2e/boundary.rs` holds the visibility read the
   binary sends to the recorded argument vector, and the stand-in's answers to the
-  recording's shape.
+  recording's shape. `tests/e2e/boundary_questions.rs` serves `several-repositories` to
+  the question the library sends, held to the recorded argument vector, and holds the
+  stand-in's answer to its shape.
 
 ## Re-recording
 

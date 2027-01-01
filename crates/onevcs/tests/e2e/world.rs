@@ -595,6 +595,16 @@ impl World {
         self.host_holds(format!("gh-state/visibility/{slug}"), visibility);
     }
 
+    /// What the substituted host says a merge into `slug`'s default branch requires: the
+    /// contexts its rulesets name, those classic protection names, and what this credential
+    /// is not told (`how`, one of the words `fixtures/gh` lists; empty for nothing).
+    pub fn host_merge_requires(&self, slug: &str, rulesets: &[&str], classic: &[&str], how: &str) {
+        let at = |file: &str| format!("gh-state/merge-requires/{slug}/{file}");
+        self.host_holds(at("rulesets"), rulesets.join("\n"));
+        self.host_holds(at("classic"), classic.join("\n"));
+        self.host_holds(at("how"), how);
+    }
+
     /// What the substituted host's GraphQL API says one repository's visibility is,
     /// once its REST read went unanswered: `PUBLIC`, `PRIVATE`, `INTERNAL`, `fieldless`
     /// for an answer without it, `refuse` for a repository the credential cannot see,

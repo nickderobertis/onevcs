@@ -592,7 +592,11 @@ fn listing(registry: &Registry) -> Vec<RegisteredRepository> {
 }
 
 /// What one identity's host requires on the base its first checkout tracks.
-fn required_checks(key: &str, checkout: &Path, providers: &Providers<'_>) -> RequiredChecksAnswer {
+pub(crate) fn required_checks(
+    key: &str,
+    checkout: &Path,
+    providers: &Providers<'_>,
+) -> RequiredChecksAnswer {
     let Some(slug) = crate::gh::slug(key) else {
         return RequiredChecksAnswer::NotHosted;
     };

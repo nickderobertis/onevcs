@@ -64,6 +64,8 @@ could:
   invocation carries a slug, and `RemoteHost`'s own methods carry none. So what a
   caller supplies is the factory rather than one host, and `GitHub::new` stays the
   only way a `GitHub` is constructed.
+  It gained one defaulted method, `ask_together`, with the section on several
+  repositories at the end of this record.
 - **`Providers<'a>`** — `{ vcs: &'a dyn Vcs, hosting: &'a dyn Hosting }`, plus
   `Providers::real()` for `Git` + GitHub. Borrowed rather than owned, because what
   a supplied implementation recorded is what a caller wants to read afterwards.
@@ -1280,3 +1282,26 @@ built:
   commit different bytes on two checkouts, and a text file marked `-diff` no patch at all.
 - **Object ids are written in full**, because git's abbreviation grows with the repository.
 - **An object a partial clone lacks is an `Err`**, since fetching it would contact a host.
+
+## What a host says about several repositories, and what its statement left to inference
+
+The plan fixed `InspectManyRequest`, `RepositoryInspection`, `inspect_repositories` and
+`boundary inspect --refresh`. These were inferred, the first two approved by the manager, and
+the contract's boundary amendment states each as built:
+
+- **`Hosting::ask_together` is a public addition**, because `inspect_repositories` takes
+  `Providers`, whose `Hosting` otherwise only hands out a host for one repository. It is
+  defaulted to `NotImplemented`, so an implementation without it still works, asked about
+  each repository in turn; a warning on stderr says so, because a wrapper that forgets to
+  forward it otherwise costs its callers the single question in silence.
+- **`kept` is false where no kept answer was used**, a rule's declared visibility, a
+  repository with no host and one that cannot be resolved included: nobody was asked, and
+  asking again could not change it. It is true where what a merge requires was asked and
+  the visibility was not.
+- **A kept visibility is not asked about while what a merge requires is**, so two processes
+  within a day answer alike whichever of them asks for the checks.
+- **Unhosted is `Unknown`**, even where a rule since removed left an override recorded: what
+  a rule once set is never an answer.
+- **A question GitHub did not answer leaves a kept answer standing**, a refresh's included.
+- **`inspect_repository` still asks GitHub's REST API, and GraphQL once that goes
+  unanswered**; `inspect_repositories` sends its one GraphQL query and no second request.

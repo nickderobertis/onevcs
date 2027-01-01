@@ -75,6 +75,11 @@ mod borrower_config;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod boundary;
+// Unix only: what `inspect_repositories` and `boundary inspect` answer and keep, over the
+// same substituted `gh` as `boundary`. Its own header carries the reason in full.
+#[cfg(unix)]
+// llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
+mod boundary_questions;
 mod cli;
 // Unix only: one journey makes the state root unwritable by mode, to hold that a
 // write which cannot complete installs nothing.
@@ -409,6 +414,9 @@ mod resumption;
 #[cfg(unix)]
 // llmlint: ignore[e2e_not_mocked] see the note above this module's declaration.
 mod released;
+// Unix only, like the one journey that runs the released binary it fetches.
+#[cfg(unix)]
+mod released_binary;
 // Unix only: a git hook the step runs is what opens the retry inside it, and its hooks
 // are POSIX shell. Everything is local: real bare origin, real clones and slots, the
 // compiled binary on both sides of the race.

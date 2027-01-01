@@ -1,5 +1,5 @@
-//! The shape GitHub answers the standings, open-listing, auto-merge-setting and visibility queries in, read off the
-//! recordings under `tests/fixtures/graphql-recordings/`, and the check every answer
+//! The shape GitHub answers the standings, open-listing, auto-merge-setting and visibility
+//! queries, and the one question about several repositories, in, read off the recordings under `tests/fixtures/graphql-recordings/`, and the check every answer
 //! the substituted host serves to those queries is held to.
 //!
 //! A scenario the recorded repository was never in — a check still running, a head
@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use serde_json::Value;
 
 /// The recordings whose shape an answer is held to.
-const RECORDINGS: [&str; 11] = [
+const RECORDINGS: [&str; 12] = [
     "printobserver-holdup-listing",
     "printobserver-auto-merge-allowed",
     "printobserver-visibility",
@@ -34,6 +34,7 @@ const RECORDINGS: [&str; 11] = [
     "pydantic-standings-status-context",
     "pydantic-fork-listing",
     "pydantic-fork-standings",
+    "several-repositories",
 ];
 
 /// What the recordings say: each place's admitted key sets, and the schema's types.
@@ -70,30 +71,38 @@ fn recorded() -> &'static Recorded {
     })
 }
 
-/// An alias of the standings query: `c` and its index.
-fn alias(key: &str) -> bool {
-    key.len() > 1 && key.starts_with('c') && key[1..].bytes().all(|b| b.is_ascii_digit())
+/// What an alias — a letter and its index — is spelled as here, and the field it is of:
+/// `c` a change request of the standings query, `v` and `r` a repository of the question
+/// about several.
+fn alias(key: &str) -> Option<(&'static str, &'static str)> {
+    if key.len() < 2 || !key[1..].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match &key[..1] {
+        "c" => Some(("c*", "pullRequest")),
+        "v" => Some(("v*", "repository")),
+        "r" => Some(("r*", "repository")),
+        _ => None,
+    }
 }
 
-/// One object's key set, every alias spelled `c*` once.
+/// One object's key set, every alias of one letter spelled once.
 fn key_set(object: &serde_json::Map<String, Value>) -> Vec<String> {
     let set: BTreeSet<String> = object
         .keys()
         .map(|key| {
-            if alias(key) {
-                "c*".to_owned()
-            } else {
-                key.clone()
-            }
+            alias(key)
+                .map_or(key.as_str(), |(spelled, _)| spelled)
+                .to_owned()
         })
         .collect();
     set.into_iter().collect()
 }
 
-/// Where a value sits: the keys leading to it, aliases as `c*`, array elements as
+/// Where a value sits: the keys leading to it, aliases as [`alias`] spells them, array elements as
 /// `[]`, and an object naming its `__typename` suffixed with it.
 fn place(at: &str, key: &str) -> String {
-    format!("{at}/{}", if alias(key) { "c*" } else { key })
+    format!("{at}/{}", alias(key).map_or(key, |(spelled, _)| spelled))
 }
 
 fn typed(at: &str, object: &serde_json::Map<String, Value>) -> String {
@@ -207,7 +216,7 @@ impl Recorded {
                 }
                 continue;
             }
-            let field = if alias(key) { "pullRequest" } else { key };
+            let field = alias(key).map_or(key.as_str(), |(_, field)| field);
             let kind = self.field(owner, typename, field)?;
             self.value(inner, &shape_of(kind), &at)?;
         }
@@ -274,14 +283,16 @@ pub fn enum_values(name: &str) -> Option<BTreeSet<String>> {
 }
 
 /// Whether `answer` — a whole `gh api graphql` answer to the standings, the
-/// open-listing, the auto-merge-setting or the visibility query — is in the shape GitHub answers those queries in; why not if not.
+/// open-listing, the auto-merge-setting or the visibility query, or to the question about
+/// several repositories, which GitHub answers in part with `errors` beside `data` — is in the shape GitHub answers those queries in; why not if not.
 pub fn conforms(answer: &Value) -> Result<(), String> {
     let recorded = recorded();
     let object = answer
         .as_object()
         .ok_or_else(|| "an answer is an object".to_owned())?;
     let keys = key_set(object);
-    if keys != ["data"] {
+    let several = object["data"].get("v0").is_some() || object["data"].get("r0").is_some();
+    if keys != ["data"] && !(several && keys == ["data", "errors"]) {
         return Err(format!(
             "GitHub answered these queries with `data` alone, not {keys:?}"
         ));

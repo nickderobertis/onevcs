@@ -682,27 +682,7 @@ impl Declarations {
             }
             let mut checks = Vec::new();
             for rule in nodes(rules, "rules")? {
-                if rule.get("type").and_then(Value::as_str) != Some("REQUIRED_STATUS_CHECKS") {
-                    continue;
-                }
-                let required = rule
-                    .pointer("/parameters/requiredStatusChecks")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| {
-                        invalid("a ruleset requires status checks and does not say which")
-                    })?;
-                for check in required {
-                    let context =
-                        check
-                            .get("context")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| {
-                                invalid(format!(
-                            "a ruleset requires a status check GitHub did not name: {check}"
-                        ))
-                            })?;
-                    checks.push(context.to_owned());
-                }
+                checks.extend(ruled_contexts(rule)?);
             }
             let patterns = |key: &str| {
                 texts(
@@ -823,10 +803,31 @@ impl Declarations {
     }
 }
 
+/// The checks one rule of a ruleset requires: none where it requires something else, and
+/// refused where it requires checks and will not say which.
+pub(crate) fn ruled_contexts(rule: &Value) -> Result<Vec<String>> {
+    if rule.get("type").and_then(Value::as_str) != Some("REQUIRED_STATUS_CHECKS") {
+        return Ok(Vec::new());
+    }
+    rule.pointer("/parameters/requiredStatusChecks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| invalid("a ruleset requires status checks and does not say which"))?
+        .iter()
+        .map(|check| {
+            let context = check.get("context").and_then(Value::as_str);
+            context.map(str::to_owned).ok_or_else(|| {
+                invalid(format!(
+                    "a ruleset requires a status check GitHub did not name: {check}"
+                ))
+            })
+        })
+        .collect()
+}
+
 /// A list of strings GitHub answered — absent or `null` being none — refused where it
 /// is anything else or holds anything else, because a required context or a ref pattern
 /// dropped here is a requirement nothing then waits on.
-fn texts(listed: Option<&Value>, what: &str) -> Result<Vec<String>> {
+pub(crate) fn texts(listed: Option<&Value>, what: &str) -> Result<Vec<String>> {
     let entries = match listed {
         None | Some(Value::Null) => return Ok(Vec::new()),
         Some(Value::Array(entries)) => entries,
@@ -848,7 +849,7 @@ fn texts(listed: Option<&Value>, what: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-fn nodes<'a>(connection: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
+pub(crate) fn nodes<'a>(connection: &'a Value, what: &str) -> Result<&'a Vec<Value>> {
     connection
         .get("nodes")
         .and_then(Value::as_array)

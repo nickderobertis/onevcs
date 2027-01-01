@@ -22,6 +22,12 @@
 //! probed and recorded in the registry; a rule's `visibility:` overrides it and is
 //! never probed over.
 //!
+//! [`inspect_repository`] and [`inspect_repositories`] answer from GitHub's recorded
+//! answer for a day, for every command on the host, so **what they say may be a day old,
+//! in both directions**: a repository made private may still be answered public, and one
+//! made public private, until the day ends or somebody refreshes. A write this crate makes
+//! itself asks GitHub every time.
+//!
 //! # Terms
 //!
 //! A private repository's terms are derived from its **committed** tree — never a
@@ -79,11 +85,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::error::{Error, Result};
+use crate::ops::RequiredChecksAnswer;
 use crate::providers::Providers;
 
 mod derive;
 pub(crate) mod diagnostics;
 pub(crate) mod evidence;
+pub(crate) mod github;
+mod inspect;
 mod keys;
 mod manifests;
 pub(crate) mod phrases;
@@ -569,9 +578,42 @@ pub struct InspectRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InspectAnswer {
-    /// Its visibility, refreshed from the host unless a rule overrides it.
+    /// Its visibility: a rule's, else the host's answer, up to a day old.
+    #[schemars(
+        description = "Its visibility, refreshed from the host unless a rule overrides it."
+    )]
     pub visibility: Visibility,
 }
+
+// llmlint: ignore-block[invalid_states_unrepresentable] this plan's contract fixes both
+// shapes, which onepipeline imports, flags and spellings included.
+/// What [`inspect_repositories`] reads: several repositories, and what to ask of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InspectManyRequest {
+    /// Each an identity key, a registered alias, an origin URL, or a path.
+    pub repositories: Vec<String>,
+    /// Also ask what a merge into each default branch requires, which is never kept.
+    pub required_checks: bool,
+    /// Ask the host whatever is kept, and record what it says for every later command.
+    pub refresh: bool,
+}
+
+/// What [`inspect_repositories`] answers about one repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryInspection {
+    /// The repository, as asked.
+    pub repository: String,
+    /// Its visibility: [`Visibility::Unknown`] where nobody answered, which every caller
+    /// treats as private.
+    pub visibility: Visibility,
+    /// Whether that visibility is the host's kept answer, which nobody was asked about and
+    /// which `refresh` may change. `false` where no kept answer was used: the host was
+    /// asked, a rule declares it, or there is nobody to ask.
+    pub kept: bool,
+    /// What a merge into its default branch requires; `None` unless asked for.
+    pub required_checks: Option<RequiredChecksAnswer>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 /// The JSON schemas of the boundary commands, generated from the types above.
 pub fn boundary_schema() -> serde_json::Value {
@@ -998,21 +1040,49 @@ pub(crate) fn repository_boundary_with(
     }
 }
 
-/// The visibility of one repository, refreshed and recorded: what `onevcs boundary
-/// inspect` answers.
+/// The visibility of one repository: what `onevcs boundary inspect` answers.
+///
+/// A rule's declared visibility, else GitHub's answer — the one this host kept, where it is
+/// less than a day old, and otherwise asked now and recorded. So it **may be a day old, in
+/// both directions**; `onevcs boundary inspect --refresh`, or [`inspect_repositories`] with
+/// `refresh`, asks whatever is kept.
 pub fn inspect_repository(request: &InspectRequest) -> Result<InspectAnswer> {
     let _running = crate::usage::running("boundary inspect");
-    inspect_repository_with(&Providers::real(), request)
+    inspect_repository_with(&Providers::real(), request, visibility::Reuse::Kept)
 }
 
-/// [`inspect_repository`] through supplied implementations.
+/// [`inspect_repository`] through supplied implementations, using what is kept as `reuse`
+/// says.
 pub(crate) fn inspect_repository_with(
     providers: &Providers<'_>,
     request: &InspectRequest,
+    reuse: visibility::Reuse,
 ) -> Result<InspectAnswer> {
     Ok(InspectAnswer {
-        visibility: visibility::refresh_named(providers.hosting, &request.repository)?,
+        visibility: visibility::inspect_named(providers.hosting, &request.repository, reuse)?,
     })
+}
+
+/// The visibility of several repositories and, where `request` asks, what a merge into each
+/// one's default branch requires: one answer per repository, in the order asked, for at
+/// most one question to the host.
+///
+/// Each visibility is [`inspect_repository`]'s, from the same kept answers, so it **may be
+/// a day old, in both directions**, unless `request.refresh` asks the host whatever is
+/// kept. What a merge requires is never kept. A repository that cannot be resolved, or that
+/// the host did not answer for, is its own entry's [`Visibility::Unknown`] and
+/// [`RequiredChecksAnswer::Unreadable`], and fails no other; an `Err` is a registry or a
+/// rules file this host cannot read, or a registry it cannot write.
+///
+/// A supplied [`Hosting`](crate::Hosting) that does not answer
+/// [`ask_together`](crate::Hosting::ask_together) is asked about each repository in turn,
+/// and a line on stderr says so.
+pub fn inspect_repositories(
+    providers: &Providers<'_>,
+    request: &InspectManyRequest,
+) -> Result<Vec<RepositoryInspection>> {
+    let _running = crate::usage::running("boundary inspect");
+    inspect::inspect_many(providers, request)
 }
 
 /// Decide whether `input` may be written to its destination.
