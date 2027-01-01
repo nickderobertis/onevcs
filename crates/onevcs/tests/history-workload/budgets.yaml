@@ -33,5 +33,7 @@ budgets:
       onevcs reading added by unrelated history: megabytes more that the worst of the same six
       reads takes when 5,400 finished sessions unrelated to its question are added and nothing
       else changes. Workload: 600 closed sessions of 10 MB against 6,000 of 100 MB, so 90 MB
-      of unrelated history added, the 45 branches asked about being the same in both. Detail
-      gives bytes and opens per read at both sizes.
+      of unrelated history added, the 45 branches asked about being the same in both. Both are
+      one generated history: the 5,400 sessions are held aside for the first measurement and
+      put back for the second, over the same repositories, refs and queried streams, which the
+      workload asserts. Detail gives bytes and opens per read at both sizes.

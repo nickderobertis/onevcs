@@ -2,18 +2,23 @@
 //! over a host's full history, and how much more each reads when history that has nothing to
 //! do with its question is added.
 //!
+//! Both sizes are one history: 5,400 of its sessions, none of which any read asks about, are
+//! held aside while the first is measured and put back, untouched, for the second. So the
+//! repositories, their refs and every stream a read asks about are the same in both, which is
+//! asserted, as is that each read gives the same answer.
+//!
 //! The set is taken once. Every process run is kept, and nothing here looks at a threshold.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use onevcs_testing::history::HistoryShape;
+use onevcs_testing::history::{HistoryBranch, HistoryShape};
 use onevcs_testing::recovery::{age_host, build_host, Fixture};
 use serde_json::{json, Value};
 
 use crate::status;
-use crate::support::{copied, said, settle, traced, Host};
+use crate::support::{said, settle, traced, Host};
 
 /// Fresh processes of each read.
 const RUNS: usize = 10;
@@ -22,14 +27,157 @@ const GITHUB_MS: u64 = 570;
 /// The asks the landings of 45 branches over 9 repositories are split into.
 const ASKS: usize = 26;
 
-fn history(sessions: usize) -> Host {
+/// The closed sessions of the whole history, and of it with the unrelated ones held aside.
+const SESSIONS: usize = 6_000;
+const FEWER: usize = 600;
+
+fn history() -> Host {
     Host::of(&HistoryShape {
         repositories: 20,
-        sessions,
+        sessions: SESSIONS,
         bytes_per_session: 17_000,
         undecided_branches: 45,
         seed: 20_261_231,
     })
+}
+
+/// The commit `onevcs status` is asked about, landed by a session of the first repository.
+fn landed(host: &Host) -> String {
+    let base = host.checkout("github.com/synthetic/r0");
+    host.git(&base, &["rev-parse", "main~3"])
+}
+
+/// History no read here asks about, held out of a state root until it is put back.
+struct Aside {
+    /// Where each file belongs, and where it is held.
+    held: Vec<(PathBuf, PathBuf)>,
+}
+
+impl Aside {
+    /// Hold aside all but [`FEWER`] of the host's sessions, and as large a share of the
+    /// streams that name no branch. A session a read asks about always stays; of the rest,
+    /// every so many by size does, so what stays is spread as the whole is.
+    fn of(host: &Host) -> Self {
+        let commit = landed(host);
+        let asked: BTreeSet<&str> = host
+            .history
+            .undecided
+            .iter()
+            .map(|branch| branch.session.as_str())
+            .collect();
+        let (mut unrelated, mut unnamed, mut staying) = (Vec::new(), Vec::new(), 0);
+        for stream in streams(host.home()) {
+            let token = token(&stream);
+            let text = std::fs::read_to_string(&stream).expect("a stream");
+            if token.starts_with("probes-") {
+                unnamed.push((text.len(), stream));
+            } else if asked.contains(&*token) || text.contains(&commit) {
+                staying += usize::from(token.starts_with("s-"));
+            } else if token.starts_with("s-") {
+                unrelated.push((text.len(), stream));
+            }
+        }
+        assert_eq!(
+            staying,
+            asked.len() + 1,
+            "one session landed the commit asked about"
+        );
+        let named = all_but(unrelated, FEWER - staying);
+        assert_eq!(
+            named.len(),
+            SESSIONS - FEWER,
+            "the unrelated sessions held aside"
+        );
+        let share = unnamed.len() * FEWER / SESSIONS;
+        let place = host.root.join("aside");
+        let mut held = Vec::new();
+        for stream in named.into_iter().chain(all_but(unnamed, share)) {
+            let record = host
+                .home()
+                .join(format!("sessions/{}.json", token(&stream)));
+            for file in [stream, record] {
+                // Most sessions of a history left no record.
+                if file.exists() {
+                    let under = file
+                        .strip_prefix(host.home())
+                        .expect("a file of the state root");
+                    held.push((file.clone(), place.join(under)));
+                }
+            }
+        }
+        for name in ["streams", "sessions"] {
+            std::fs::create_dir_all(place.join(name)).expect("a directory");
+        }
+        for (home, aside) in &held {
+            std::fs::rename(home, aside).expect("a file held aside");
+        }
+        Aside { held }
+    }
+
+    /// Put it all back, and answer the streams among it.
+    fn put_back(self) -> Vec<PathBuf> {
+        for (home, aside) in &self.held {
+            std::fs::rename(aside, home).expect("a file put back");
+        }
+        let homes = self.held.into_iter().map(|(home, _)| home);
+        homes
+            .filter(|home| home.extension().is_some_and(|kind| kind == "ndjson"))
+            .collect()
+    }
+}
+
+/// All of `sized` but `stay` of them, taken evenly over their sizes.
+fn all_but(mut sized: Vec<(usize, PathBuf)>, stay: usize) -> Vec<PathBuf> {
+    sized.sort();
+    let all = sized.len();
+    let stays = |at: usize| (at + 1) * stay / all > at * stay / all;
+    let apart = sized.into_iter().enumerate().filter(|(at, _)| !stays(*at));
+    apart.map(|(_, (_, path))| path).collect()
+}
+
+fn token(stream: &Path) -> String {
+    let name = stream.file_stem().expect("a stream's name");
+    name.to_string_lossy().into_owned()
+}
+
+/// Everything the reads ask about, as it stands: each undecided branch as the history names
+/// it, where it is, where it left its base and what its session recorded, and every ref of
+/// every repository and its origin, the recovery fixture's among them.
+#[derive(Debug, PartialEq)]
+struct Queried {
+    branches: Vec<(HistoryBranch, [String; 3], Vec<u8>)>,
+    landed: String,
+    refs: BTreeMap<PathBuf, String>,
+}
+
+impl Queried {
+    fn now(host: &Host, recovery: &Recovery) -> Self {
+        let branches = host.history.undecided.iter().map(|branch| {
+            let checkout = host.checkout(&branch.repository);
+            let graph = [
+                host.git(&checkout, &["rev-parse", &branch.branch]),
+                host.git(&checkout, &["merge-base", "main", &branch.branch]),
+                host.git(&checkout, &["rev-parse", "main"]),
+            ];
+            let recorded = std::fs::read(host.stream(&branch.session)).expect("its stream");
+            (branch.clone(), graph, recorded)
+        });
+        let mut refs = BTreeMap::new();
+        for root in [&host.root.join("history"), &recovery.fixture.root] {
+            for kind in ["checkouts", "origins"] {
+                for entry in std::fs::read_dir(root.join(kind)).expect("the repositories") {
+                    let repository = entry.expect("a repository").path();
+                    let listed = host.git(&repository, &["for-each-ref"]);
+                    refs.insert(repository, listed);
+                }
+            }
+        }
+        Queried {
+            branches: branches.collect(),
+            landed: landed(host),
+            refs,
+        }
+    }
 }
 
 /// The undecided branches as a host listing asks about them: each ask of one repository.
@@ -63,7 +211,6 @@ fn asks(host: &Host) -> Value {
 struct Recovery {
     _dir: tempfile::TempDir,
     fixture: Fixture,
-    own: Vec<PathBuf>,
 }
 
 impl Recovery {
@@ -89,23 +236,16 @@ impl Recovery {
                 said(&mut config);
             }
         }
-        let own = streams(&fixture.home);
-        Recovery {
-            _dir: dir,
-            fixture,
-            own,
-        }
+        Recovery { _dir: dir, fixture }
     }
 
-    /// Put `host`'s streams beside the fixture's own, in place of any other history's.
-    fn beside(&self, host: &Host) {
-        for stream in streams(&self.fixture.home) {
-            if !self.own.contains(&stream) {
-                std::fs::remove_file(stream).expect("a stream of another history");
-            }
+    /// Add `streams` of a history beside the ones already here.
+    fn beside(&self, streams: &[PathBuf]) {
+        for stream in streams {
+            let name = stream.file_name().expect("a stream's name");
+            std::fs::copy(stream, self.fixture.home.join("streams").join(name))
+                .expect("a copied stream");
         }
-        let from = host.home().join("streams");
-        copied(&from.join("."), &self.fixture.home.join("streams"));
     }
 
     fn reads(&self, host: &Host) -> Command {
@@ -126,8 +266,7 @@ fn streams(home: &Path) -> Vec<PathBuf> {
 fn reads(host: &Host, recovery: &Recovery) -> Vec<(&'static str, Command)> {
     let (open, url) = status::open(host);
     let idle = &host.history.undecided[1].branch;
-    let base = host.checkout("github.com/synthetic/r0");
-    let landed = host.git(&base, &["rev-parse", "main~3"]);
+    let landed = landed(host);
     let status = |reference: &str| host.onevcs(host.home(), &["status", reference]);
     vec![
         ("recoverable", recovery.reads(host)),
@@ -193,43 +332,67 @@ fn warmed(reads: &[(&'static str, Command)]) {
     }
 }
 
-fn read(reads: &[(&'static str, Command)], host: &Host) -> Value {
-    reads
+/// What one process of each read opens and reads, and what each answers.
+fn read(reads: &[(&'static str, Command)], host: &Host) -> (Value, Vec<String>) {
+    let mut counted = serde_json::Map::new();
+    let mut answers = Vec::new();
+    for (name, command) in reads {
+        host.github.asked();
+        let traced = traced(command);
+        let asked = host.github.asked().len();
+        let counts = json!({
+            "bytes": traced.bytes, "opens": traced.opened(), "git": traced.git.len(),
+            "github_requests": asked,
+        });
+        counted.insert((*name).to_owned(), counts);
+        answers.push(traced.said);
+    }
+    (counted.into(), answers)
+}
+
+/// The closed sessions the host's streams record, and the bytes of all its streams.
+fn size(host: &Host) -> (usize, u64) {
+    let streams = streams(host.home());
+    let sessions = streams
         .iter()
-        .map(|(name, command)| {
-            host.github.asked();
-            let traced = traced(command);
-            let asked = host.github.asked().len();
-            let counted = json!({
-                "bytes": traced.bytes, "opens": traced.opened(), "git": traced.git.len(),
-                "github_requests": asked,
-            });
-            ((*name).to_owned(), counted)
-        })
-        .collect::<serde_json::Map<String, Value>>()
-        .into()
+        .filter(|stream| token(stream).starts_with("s-"));
+    let bytes = streams
+        .iter()
+        .map(|path| path.metadata().expect("a size").len());
+    (sessions.count(), bytes.sum())
 }
 
 #[test]
 fn measures_the_reads_over_a_full_history_and_over_a_tenth_of_it() {
     let recovery = Recovery::new();
-    let small = history(600);
-    small.github.takes(0);
-    recovery.beside(&small);
-    let over_small = reads(&small, &recovery);
-    warmed(&over_small);
-    let before = read(&over_small, &small);
+    let host = history();
+    host.github.takes(0);
+    let unrelated = Aside::of(&host);
+    recovery.beside(&streams(host.home()));
+    // The same commands over the same places, both times.
+    let reads = reads(&host, &recovery);
+    warmed(&reads);
+    let (small, answered) = read(&reads, &host);
+    let (queried, fewer) = (Queried::now(&host, &recovery), size(&host));
+    assert_eq!(queried.branches.len(), 45, "the workload");
+    assert_eq!(fewer.0, FEWER, "the workload");
 
-    let full = history(6_000);
-    full.github.takes(0);
-    recovery.beside(&full);
-    let over_full = reads(&full, &recovery);
-    warmed(&over_full);
-    let after = read(&over_full, &full);
+    recovery.beside(&unrelated.put_back());
+    warmed(&reads);
+    let (full, again) = read(&reads, &host);
+    let whole = size(&host);
+    assert_eq!(whole.0, SESSIONS, "the workload");
+    // Not `assert_eq`, which would print every stream asked about.
+    assert!(
+        queried == Queried::now(&host, &recovery),
+        "only unrelated history may change between the two: a queried branch, its stream or a \
+         repository's refs did"
+    );
+    assert_eq!(answered, again, "unrelated history changes no answer");
 
-    full.github.takes(GITHUB_MS);
+    host.github.takes(GITHUB_MS);
     let load_before = load1();
-    let taken: serde_json::Map<String, Value> = over_full
+    let taken: serde_json::Map<String, Value> = reads
         .iter()
         .map(|(name, command)| {
             let runs: Vec<(f64, f64)> = (0..RUNS).map(|_| timed(command)).collect();
@@ -241,16 +404,10 @@ fn measures_the_reads_over_a_full_history_and_over_a_tenth_of_it() {
             )
         })
         .collect();
-    let bytes_of = |host: &Host| -> u64 {
-        let sizes = streams(host.home());
-        sizes
-            .iter()
-            .map(|path| path.metadata().expect("a size").len())
-            .sum()
-    };
     let record = json!({
-        "runs": taken, "small": before, "full": after, "github_ms": GITHUB_MS,
-        "stream_bytes": {"small": bytes_of(&small), "full": bytes_of(&full)},
+        "runs": taken, "small": small, "full": full, "github_ms": GITHUB_MS,
+        "sessions": {"small": fewer.0, "full": whole.0},
+        "stream_bytes": {"small": fewer.1, "full": whole.1},
         "load1_before": load_before, "load1_after": load1(),
     });
     let kept = Path::new(env!("CARGO_MANIFEST_DIR"))
