@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.26](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.25...onevcs-testing-v0.23.26) - 2027-01-01
+
+### Performance
+
+- *(history)* read recorded history once per process and answer branch questions in under a second ([#890](https://github.com/nickderobertis/onevcs/pull/890))
+
 ## [0.23.24](https://github.com/nickderobertis/onevcs/compare/onevcs-testing-v0.23.23...onevcs-testing-v0.23.24) - 2026-12-28
 
 ### Fixed
