@@ -13,5 +13,6 @@ Instructions true of `onevcs-history-workload` and nowhere else.
 - **The published onevcs 0.78.1 is the real wheel**, which `just bootstrap` fetches through
   `scripts/ensure-released-onevcs.sh`. Without it that journey fails, never skips. Engines
   embedding that build share a state root with this one for as long as their runs live.
-- **The project's inputs leave out the modules none of these reads run.** A read that begins to
-  use one takes it off that list in `project.json`.
+- **The project's inputs name the modules its reads run, one by one**, because Nx's affected
+  selection does not read an exclusion. A new source file any of them uses joins that list in
+  `project.json`, or a change to it never runs this workload.

@@ -676,7 +676,6 @@ fn the_history_workload_follows_what_its_reads_run_and_no_other_command() {
         ("crates/onevcs/src/export.rs", false),
         ("crates/onevcs/src/replace_branch.rs", false),
         ("crates/onevcs-testing/src/remote.rs", false),
-        ("crates/onevcs/tests/history-workload/budgets.yaml", false),
     ] {
         assert!(checkout.root.join(path).is_file(), "{path} is there");
         checkout.branch_changing("change", &[path]);
