@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.0](https://github.com/nickderobertis/onevcs/compare/v0.80.2...v0.81.0) - 2027-01-01
+
+### Added
+
+- *(boundary)* answer about many repositories in one question, and keep GitHub's visibility answer for a day ([#889](https://github.com/nickderobertis/onevcs/pull/889))
+
 ## [0.80.2](https://github.com/nickderobertis/onevcs/compare/v0.80.1...v0.80.2) - 2026-12-28
 
 ### Fixed
