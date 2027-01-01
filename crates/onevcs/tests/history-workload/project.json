@@ -1,0 +1,62 @@
+{
+  "name": "onevcs-history-workload",
+  "$schema": "../../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": [
+    "scope:history-workload",
+    "lang:rust"
+  ],
+  "namedInputs": {
+    "historySource": [
+      "{projectRoot}/project.json",
+      "{projectRoot}/**/*.rs",
+      "sharedGlobals",
+      "{workspaceRoot}/Cargo.toml",
+      "{workspaceRoot}/Cargo.lock",
+      "{workspaceRoot}/.cargo/config.toml",
+      "{workspaceRoot}/crates/onevcs/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs/src/**/*",
+      "{workspaceRoot}/crates/onevcs/tests/e2e/decisions_support.rs",
+      "{workspaceRoot}/crates/onevcs-testing/Cargo.toml",
+      "{workspaceRoot}/crates/onevcs-testing/src/**/*",
+      "{workspaceRoot}/scripts/ensure-released-onevcs.sh"
+    ]
+  },
+  "targets": {
+    "test": {
+      "command": "just _history-workload-test",
+      "parallelism": false,
+      "inputs": [
+        "historySource"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-records/history-workload.json"
+      ]
+    },
+    "budgets": {
+      "command": "just _history-workload-budgets",
+      "dependsOn": [
+        "test"
+      ],
+      "inputs": [
+        "historySource",
+        "{projectRoot}/budgets.yaml",
+        "{projectRoot}/history-budget.mjs",
+        {
+          "dependentTasksOutputFiles": "target/budget-records/**/*",
+          "transitive": false
+        }
+      ],
+      "outputs": [
+        "{workspaceRoot}/budget-reports/history-workload.json"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": [
+        "test",
+        "budgets"
+      ]
+    }
+  }
+}

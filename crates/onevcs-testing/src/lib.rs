@@ -80,5 +80,8 @@ pub use store::{Checked, FileStore, MemoryStore, Store};
 
 /// The public boundary's budget workload, over real Git and the production registry.
 pub mod boundary;
+/// A state root holding a stated amount of history, over real Git and the production
+/// records, for a workload that reads one.
+pub mod history;
 /// Shared full-size fixtures over real Git and production persistence.
 pub mod recovery;

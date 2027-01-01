@@ -169,6 +169,12 @@ serde-saphyr = { workspace = true }
 name = "recoverable_latency"
 test = true
 
+# One process asking what a driver or a host listing asks, which the history workload times
+# and traces.
+[[example]]
+name = "history_asks"
+path = "tests/history-workload/asks.rs"
+
 # The end-to-end journeys: they spawn the compiled binary as a subprocess, so they
 # are their own target (`just test-e2e` runs it alone) while `just check` still
 # runs them with everything else.
@@ -215,6 +221,11 @@ path = "tests/pool-workload/main.rs"
 [[test]]
 name = "usage-workload"
 path = "tests/usage-workload/main.rs"
+
+# What the reads a host command waits on cost over a host's history, in a project of its own.
+[[test]]
+name = "history-workload"
+path = "tests/history-workload/main.rs"
 
 # Optimized in-process export telemetry; owned by its isolated workload project.
 [[test]]

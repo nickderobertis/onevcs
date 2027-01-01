@@ -4971,36 +4971,6 @@ fn resolve(
     attesting: Option<&dyn Hosting>,
     notes: &mut Vec<String>,
 ) -> Result<Resolved> {
-    let resolved = resolve_among(
-        registry, reference, streams, sessions, within, attesting, notes,
-    )?;
-    // What a host attested was held to the streams before its landing was recorded.
-    if resolved.attested.is_none() && *resolved.work.branch != *reference {
-        hold_branch(streams, &resolved.work.branch)?;
-    }
-    Ok(resolved)
-}
-
-/// Add every stream about `branch` to `streams`, in token order, leaving each one already
-/// there as it was read.
-fn hold_branch(streams: &mut Vec<Arc<Recorded>>, branch: &str) -> Result<()> {
-    for stream in streams_of(branch)? {
-        if let Err(at) = streams.binary_search_by(|held| held.token.cmp(&stream.token)) {
-            streams.insert(at, stream);
-        }
-    }
-    Ok(())
-}
-
-fn resolve_among(
-    registry: &Registry,
-    reference: &str,
-    streams: &mut Vec<Arc<Recorded>>,
-    sessions: &Sessions,
-    within: Option<&str>,
-    attesting: Option<&dyn Hosting>,
-    notes: &mut Vec<String>,
-) -> Result<Resolved> {
     if reference.starts_with("http://") || reference.starts_with("https://") {
         return change_url(registry, reference, streams, sessions, within, attesting).and_then(
             |(work, attested)| {
@@ -5047,8 +5017,9 @@ fn resolve_among(
         }
         let found = by_commit(registry, reference, sessions, within, notes)?;
         if !found.is_empty() {
-            return one(found, reference, "commit")
-                .map(|work| Resolved::local(work, RefKind::Commit));
+            let work = one(found, reference, "commit")?;
+            hold_branch(streams, &work.branch)?;
+            return Ok(Resolved::local(work, RefKind::Commit));
         }
     }
     // A kind of its own, and the one place it is answered: a consumer that falls back
@@ -5073,6 +5044,17 @@ fn resolve_among(
             ),
         },
     })
+}
+
+/// Add every stream about `branch` to `streams`, in token order, leaving each one already
+/// there as it was read.
+fn hold_branch(streams: &mut Vec<Arc<Recorded>>, branch: &str) -> Result<()> {
+    for stream in streams_of(branch)? {
+        if let Err(at) = streams.binary_search_by(|held| held.token.cmp(&stream.token)) {
+            streams.insert(at, stream);
+        }
+    }
+    Ok(())
 }
 
 /// The work, where an explicit repository admits it — and a refusal naming both

@@ -17,7 +17,7 @@
 //! whatever its own verification printed, credentials included.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use onemessagebus::{EmitterError, Reading, Redactor};
 use serde_json::{Map, Value};
@@ -29,6 +29,7 @@ use crate::event::{
 };
 use crate::git::ObjectId;
 use crate::landed::Landed;
+use crate::remembered::{Parsed, Stamp, Tally};
 use crate::rules::MergePolicy;
 use crate::session::SessionToken;
 use crate::vocabulary::{BusReader, Emitter};
@@ -492,6 +493,9 @@ pub struct Reader {
     /// How many records have been handed back, so a refusal names the line of the
     /// file rather than of the batch it arrived in.
     read: usize,
+    /// The file as it was when it was last read to its end, where it was settled: while it
+    /// is still that file nothing was appended to it, and it is not opened.
+    ended: Option<Stamp>,
 }
 
 /// One whole line of a stream, as its writer left it and as the bus read it.
@@ -515,6 +519,7 @@ impl Reader {
             path,
             position: 0,
             read: 0,
+            ended: None,
         })
     }
 
@@ -531,6 +536,12 @@ impl Reader {
     // an operator most needs to see, and the envelope is versioned, so a command that
     // refused what it could not parse would stop reading a stream a later build wrote.
     pub(crate) fn records(&mut self) -> Result<Vec<Record>> {
+        // Stamped before it is read, so what is appended meanwhile is another file's stamp.
+        let now = crate::remembered::now();
+        let stamp = Stamp::of(&self.path).filter(|stamp| stamp.settled(now));
+        if stamp.is_some() && stamp == self.ended {
+            return Ok(Vec::new());
+        }
         let reading =
             BusReader::open_at(&self.path, self.position).map_err(error::at("read", &self.path))?;
         // Read after the records were, so every byte a record's position names is
@@ -552,6 +563,7 @@ impl Reader {
                 read: envelope,
             });
         }
+        self.ended = stamp;
         Ok(records)
     }
 }
@@ -852,6 +864,12 @@ impl EventStream {
     }
 }
 
+/// The releases one repository's record holds, each with the line it is on.
+type Releases = std::sync::Arc<Vec<(usize, Envelope)>>;
+
+/// What this process parsed of each repository's release record.
+static RELEASES: crate::remembered::Files<Releases> = crate::remembered::Files::new();
+
 impl Correlated {
     /// The releases of this identity that carried this session's landing and have
     /// not been handed back yet.
@@ -862,45 +880,14 @@ impl Correlated {
     /// event was written.
     fn fresh(&mut self, session: &SessionToken, filter: &EventFilter) -> Result<Vec<Envelope>> {
         let path = path_for(&self.token)?;
-        let reading = match BusReader::open(&path) {
-            Ok(reading) => reading,
-            // A repository nothing has recorded a release for yet has no such record,
-            // and that is an answer rather than a gap: the file is written by the
-            // first release verb that says anything about this identity.
-            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            // Every *other* way the read fails is a record this host has and cannot
-            // see, and answering "no releases" from one would be this reader deciding
-            // that some of what it was asked for is not worth reading — which is the
-            // one thing a reader of values must not do.
-            Err(failure) => {
-                return Err(error::invalid(format!(
-                    "the release record for {identity} cannot be read: {failure}",
-                    identity = self.identity,
-                )))
-            }
-        };
-        let mut candidates = Vec::new();
-        for (index, read) in reading.enumerate() {
-            let known = match read {
-                Reading::Record(record) => self.attributed(Ok(record.envelope), index + 1)?,
-                Reading::Refused(refused) => self.attributed(Err(refused.reason), index + 1)?,
-                // A record its writer has not finished yet, which the next read sees
-                // whole.
-                Reading::Torn(_) => break,
-            };
-            // A probe is not a release. `release-probed` says what a target answered
-            // when it was asked, which a session's own stream already carries for the
-            // probes its publication ran — handing this stream's back too would
-            // report one ask as two.
-            if !matches!(
-                known.kind,
-                EventKind::ReleaseObserved | EventKind::ReleaseAcknowledged
-            ) || self.handed.contains(&known.envelope.seq)
-            {
-                continue;
-            }
-            candidates.push((index + 1, known.envelope));
-        }
+        // One repository's record, which every session of it that is followed reads at every
+        // poll: what this process parsed of it stands while its file does.
+        let recorded = RELEASES.take(&path, &mut Tally::default(), || self.recorded(&path))?;
+        let candidates: Vec<(usize, Envelope)> = recorded
+            .iter()
+            .filter(|(_, envelope)| !self.handed.contains(&envelope.seq))
+            .cloned()
+            .collect();
         // Nothing to correlate. The one thing this read is allowed to answer without
         // asking history, because it is a fact about the record rather than about the
         // landing: an identity with nothing un-handed on it has nothing that could
@@ -962,6 +949,57 @@ impl Correlated {
             }
         }
         Ok(fresh)
+    }
+
+    /// Every release the record at `path` holds, each with the line it is on.
+    fn recorded(&self, path: &Path) -> Result<Parsed<Releases>> {
+        let reading = match BusReader::open(path) {
+            Ok(reading) => reading,
+            // A repository nothing has recorded a release for yet has no such record,
+            // and that is an answer rather than a gap: the file is written by the
+            // first release verb that says anything about this identity.
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Parsed::Partial(Releases::default()))
+            }
+            // Every *other* way the read fails is a record this host has and cannot
+            // see, and answering "no releases" from one would be this reader deciding
+            // that some of what it was asked for is not worth reading — which is the
+            // one thing a reader of values must not do.
+            Err(failure) => {
+                return Err(error::invalid(format!(
+                    "the release record for {identity} cannot be read: {failure}",
+                    identity = self.identity,
+                )))
+            }
+        };
+        let mut releases = Vec::new();
+        let mut torn = false;
+        for (index, read) in reading.enumerate() {
+            let known = match read {
+                Reading::Record(record) => self.attributed(Ok(record.envelope), index + 1)?,
+                Reading::Refused(refused) => self.attributed(Err(refused.reason), index + 1)?,
+                // A record its writer has not finished yet, which the next read sees
+                // whole.
+                Reading::Torn(_) => {
+                    torn = true;
+                    break;
+                }
+            };
+            // A probe is not a release. `release-probed` says what a target answered
+            // when it was asked, which a session's own stream already carries for the
+            // probes its publication ran — handing this stream's back too would
+            // report one ask as two.
+            if matches!(
+                known.kind,
+                EventKind::ReleaseObserved | EventKind::ReleaseAcknowledged
+            ) {
+                releases.push((index + 1, known.envelope));
+            }
+        }
+        Ok(match torn {
+            true => Parsed::Partial(Releases::new(releases)),
+            false => Parsed::Whole(Releases::new(releases)),
+        })
     }
 
     /// One record of the identity's release stream, refused if it is not an
@@ -1158,7 +1196,7 @@ fn attribute(
 /// appends a release event, and the session reader that hands one back. It is
 /// deliberately not a consumer's to derive — nothing hands it out and no refusal
 /// names it — so a second spelling of it would be the address escaping by accident.
-fn releases_token(identity: &str) -> String {
+pub(crate) fn releases_token(identity: &str) -> String {
     format!("releases-{}", ids::short_digest(identity))
 }
 

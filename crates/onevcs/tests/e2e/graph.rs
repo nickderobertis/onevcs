@@ -38,6 +38,7 @@ const GATE_PROJECTS: [&str; 24] = [
     "onevcs-export-cancellation",
     "onevcs-export-workload",
     "onevcs-graph",
+    "onevcs-history-workload",
     "onevcs-recovery",
     "onevcs-recovery-cost",
     "onevcs-pool-workload",
