@@ -1270,9 +1270,13 @@ struct ListedChange {
     operation: u64,
     draft: Option<bool>,
     description: Option<Description>,
+    checks: Option<ChangeChecks>,
 }
 
 std::thread_local! {
+    /// Whether this thread is inside [`in_one_read`].
+    static ONE_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
     /// The operation this thread is inside, where it is inside one.
     static OPERATION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
@@ -1347,6 +1351,22 @@ pub(crate) fn within_one_operation<T>(operation: impl FnOnce() -> T) -> T {
     crate::remote_calls::scoped(operation)
 }
 
+/// Run `read`, which finds a branch's open change request and goes on to ask whether it is
+/// a draft and what its checks say, as one operation whose finding reads all three.
+///
+/// A host that can answer them in one request does, and the two later reads are answered
+/// from it; any other, and one that could not answer whole, is asked for each in turn.
+pub(crate) fn in_one_read<T>(read: impl FnOnce() -> T) -> T {
+    struct Ended(bool);
+    impl Drop for Ended {
+        fn drop(&mut self) {
+            ONE_READ.set(self.0);
+        }
+    }
+    let _ended = Ended(ONE_READ.replace(true));
+    within_one_operation(read)
+}
+
 impl Listed {
     fn with<T>(&self, act: impl FnOnce(&mut BTreeMap<String, ListedChange>) -> T) -> T {
         // A panic while the map was held leaves nothing half-written that matters: at
@@ -1370,6 +1390,7 @@ impl Listed {
                         operation,
                         draft,
                         description,
+                        checks: None,
                     },
                 );
             }
@@ -1400,6 +1421,20 @@ impl Listed {
         self.with(|listed| Self::kept_now(listed, id).and_then(|kept| kept.description.take()))
     }
 
+    /// Keep the checks the listing that found change request `id` read with it.
+    fn keep_checks(&self, id: &str, checks: ChangeChecks) {
+        self.with(|listed| {
+            if let Some(kept) = Self::kept_now(listed, id) {
+                kept.checks = Some(checks);
+            }
+        });
+    }
+
+    /// The checks kept for `id` in this operation, spent by this read.
+    fn take_checks(&self, id: &str) -> Option<ChangeChecks> {
+        self.with(|listed| Self::kept_now(listed, id).and_then(|kept| kept.checks.take()))
+    }
+
     /// Forget everything kept for `id`, because something was written to it.
     fn forget(&self, id: &str) {
         self.with(|listed| {
@@ -1423,6 +1458,30 @@ impl PartialEq for Listed {
 impl Eq for Listed {}
 
 impl GitHub {
+    /// The open change requests from `head` into `base`, each with its draft state and its
+    /// checks kept for the reads that follow — or `None` where one request did not answer
+    /// all of it, for the REST reads to answer as they do anywhere else. A refusal is one
+    /// of those: a credential refused this query may still read each part.
+    fn find_with_checks(&self, head: &str, base: &str) -> Option<Vec<ChangeRequest>> {
+        let found = crate::standings::github::open_from(&self.repo, head, base).ok()??;
+        Some(
+            found
+                .into_iter()
+                .map(|open| {
+                    self.listed.keep(&open.change.id.0, Some(open.draft), None);
+                    self.listed.keep_checks(
+                        &open.change.id.0,
+                        ChangeChecks {
+                            checks: open.checks,
+                            sources: [CheckSource::StatusChecks].into_iter().collect(),
+                        },
+                    );
+                    open.change
+                })
+                .collect(),
+        )
+    }
+
     /// `read`, asked of the host once per operation as `asked` and answered from memory
     /// after, for something that cannot change: which file a run ran from, or a file at a
     /// commit. A refusal is kept too, so an unreadable file is not asked for at every
@@ -2660,10 +2719,16 @@ impl RemoteHost for GitHub {
         })
     }
 
-    /// One REST listing of the open change requests from `head` into `base`.
+    /// One REST listing of the open change requests from `head` into `base` — or, inside
+    /// [`in_one_read`], one query that reads their draft state and checks with them.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
         addressable_branch(head, "the head branch")?;
         addressable_branch(base, "the base branch")?;
+        if ONE_READ.get() && !matches!(consult(), Ok(Consult::Actions) | Err(_)) {
+            if let Some(found) = self.find_with_checks(head, base) {
+                return Ok(found);
+            }
+        }
         self.list_open(head, Some(base))
     }
 
@@ -2749,6 +2814,9 @@ impl RemoteHost for GitHub {
     }
 
     fn change_checks(&self, cr: &ChangeRequest) -> Result<ChangeChecks> {
+        if let Some(read) = self.listed.take_checks(&cr.id.0) {
+            return Ok(read);
+        }
         let rollup = |checks| ChangeChecks {
             checks,
             sources: [CheckSource::StatusChecks].into_iter().collect(),

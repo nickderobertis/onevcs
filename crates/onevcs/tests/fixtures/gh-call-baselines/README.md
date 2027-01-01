@@ -88,3 +88,10 @@ head has one open change request whatever its base, and a lookup that also match
 opened a second one once a draft's parent moved. It is the same one REST request, asked as
 often as before, with one query parameter fewer. `late-merge-status.log`'s later listing is
 `status`'s and keeps its base. Edited deliberately with that change, and nothing else moved.
+
+`late-merge-status.log`'s last line, `status`'s own listing, is now `api graphql -f query=…
+pullRequests(states: OPEN, headRefName: $head, baseRefName: $base, …)`: `status` asks for the
+branch's open change request together with its draft state, its checks and what its base
+requires, in the one request it once spent on the listing alone. Here nothing is open, so the
+count is unchanged: one request before and one now. Edited deliberately with that change, and
+nothing else moved.

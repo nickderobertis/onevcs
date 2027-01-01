@@ -1165,7 +1165,7 @@ fn landed_and_gone(record: &workspace::Record) -> Option<Target> {
     {
         return None;
     }
-    let streams = crate::status::recorded_streams(&mut Vec::new()).ok()?;
+    let streams = crate::status::streams_of(&record.branch).ok()?;
     let (identity, branch) = (record.identity.as_str(), &record.branch[..]);
     let token = Some(&record.token[..]);
     let recorded = crate::status::recorded_for(&streams, identity, branch, token);

@@ -198,6 +198,13 @@ fn rows_at(host: &Host, detail: &str) -> Vec<Value> {
     rows_of(&mut host.binary(), detail)
 }
 
+/// A Full read that works every branch out, as one does wherever no decision is recorded —
+/// for a journey about the answers the working out reuses, which a recorded decision never
+/// asks for.
+fn derived(host: &Host) -> Vec<Value> {
+    rows_of(host.binary().env("ONEVCS_DECISION_RECORD", "off"), "full")
+}
+
 /// The same read, reusing and storing nothing — and so leaving the cache as it is.
 fn uncached_at(host: &Host, detail: &str) -> Vec<Value> {
     let kept = || {
@@ -287,7 +294,7 @@ type Read = fn(&Host) -> Value;
 
 /// Every public read that stores answers, each under the name its records carry.
 const READS: [(&str, Read); 7] = [
-    ("recovery", |host| json!(rows_at(host, "full"))),
+    ("recovery", |host| json!(derived(host))),
     ("recovery", |host| json!(rows_at(host, "decision"))),
     ("landing", |host| {
         let landed = onevcs::landing_status("wide/a", Some(host.repo.to_str().unwrap())).unwrap();
@@ -908,7 +915,7 @@ fn a_due_cleanup_removes_other_formats_and_staged_files_past_a_day_and_unused_on
     let host = Host::new();
     wide_branch(&host, "wide/a");
     let cache = Cache::of(&host);
-    rows_at(&host, "full");
+    derived(&host);
     let used = cache.entries();
     assert!(!used.is_empty() && !cache.names("stores").is_empty());
 
@@ -955,7 +962,7 @@ fn a_due_cleanup_removes_other_formats_and_staged_files_past_a_day_and_unused_on
             }
         }
     }
-    let rows = rows_at(&host, "full");
+    let rows = derived(&host);
     assert_eq!(rows, uncached_at(&host, "full"));
 
     cache.close_one("work/closed");
@@ -978,7 +985,7 @@ fn a_due_cleanup_removes_other_formats_and_staged_files_past_a_day_and_unused_on
         assert!(cache.holds("git", name), "{name} was used since");
     }
     assert_finished(&cache.cleanup().unwrap(), false);
-    assert_eq!(rows_at(&host, "full").len(), rows.len());
+    assert_eq!(derived(&host).len(), rows.len());
 }
 
 #[test]
@@ -986,15 +993,15 @@ fn a_reuse_says_so_on_a_file_at_most_once_a_day() {
     let host = Host::new();
     wide_branch(&host, "wide/a");
     let cache = Cache::of(&host);
-    rows_at(&host, "full");
+    derived(&host);
     cache.age_everything(23 * HOUR);
-    rows_at(&host, "full");
+    derived(&host);
     for name in cache.entries() {
         let path = cache.root.join("git").join(&name);
         assert!(age_of(&path) > 22 * HOUR, "{name} was used within the day");
     }
     cache.age_everything(25 * HOUR);
-    rows_at(&host, "full");
+    derived(&host);
     for directory in ["git", "stores", "uses"] {
         for name in cache.names(directory) {
             let path = cache.root.join(directory).join(&name);
@@ -1008,7 +1015,7 @@ fn a_store_document_a_read_turns_down_is_not_marked_as_used() {
     let host = Host::new();
     wide_branch(&host, "wide/a");
     let cache = Cache::of(&host);
-    rows_at(&host, "full");
+    derived(&host);
     let digested = |name: &String| name.ends_with(".whole.json") || name.ends_with(".sound.json");
     let documents: Vec<String> = cache.names("stores").into_iter().filter(digested).collect();
     assert!(
@@ -1017,7 +1024,7 @@ fn a_store_document_a_read_turns_down_is_not_marked_as_used() {
     );
     for (field, value) in [("version", json!(5)), ("store", json!("/elsewhere"))] {
         cache.forget();
-        rows_at(&host, "full");
+        derived(&host);
         for name in &documents {
             let path = cache.root.join("stores").join(name);
             let contents = std::fs::read_to_string(&path).unwrap();
@@ -1038,7 +1045,7 @@ fn a_store_document_a_read_turns_down_is_not_marked_as_used() {
             std::fs::set_permissions(&stores, std::fs::Permissions::from_mode(mode)).unwrap();
         };
         allow(0o555);
-        let rows = rows_at(&host, "full");
+        let rows = derived(&host);
         allow(0o755);
         assert_eq!(rows, uncached_at(&host, "full"), "{field}");
         for name in &documents {

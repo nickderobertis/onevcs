@@ -1172,7 +1172,7 @@ pub(crate) struct Census<'a> {
     /// branch's records can be said to be unchanged.
     stream_listing: status::Listing,
     sessions: &'a [Record],
-    streams: &'a [status::Recorded],
+    streams: &'a [std::sync::Arc<status::Recorded>],
     trailers: &'a Trailers,
     /// The read's one look at where processes work, where the read takes one; without
     /// it, each run root is asked of the host afresh.
@@ -1219,7 +1219,7 @@ impl<'a> Census<'a> {
         registry: &'a Registry,
         identity: &str,
         sessions: &'a [Record],
-        streams: &'a [status::Recorded],
+        streams: &'a [std::sync::Arc<status::Recorded>],
         trailers: &'a Trailers,
         reach: Reach,
         only: Option<&BTreeSet<PathBuf>>,
@@ -2966,7 +2966,7 @@ fn open_stream(identity: &str, branch: &str) -> Result<Stream> {
 struct Host {
     registry: Registry,
     sessions: Vec<Record>,
-    streams: Vec<status::Recorded>,
+    streams: Vec<std::sync::Arc<status::Recorded>>,
     /// Whether the streams directory was listed whole.
     stream_listing: status::Listing,
     trailers: Trailers,
@@ -3125,6 +3125,24 @@ pub(crate) fn classify_offline_kept(
         .map(|classified| (classified.retirement, classified.verdict))
 }
 
+/// [`classify_offline_kept`], reusing a derivation only where everything it read — the
+/// base's tip among it — is what it was: for a branch whose record nothing re-derives.
+pub(crate) fn classify_offline_in(
+    census: &Census<'_>,
+    branch: &str,
+    verdicts: &crate::verdict::Store,
+) -> Option<(Retirement, Option<crate::verdict::Verdict>)> {
+    let ask = Ask {
+        verdicts: Some(verdicts),
+        cleanliness: crate::cleanliness::Policy::Recorded,
+        ..Ask::offline()
+    };
+    census
+        .classify(branch, census.copies(branch, &ask), &ask)
+        .ok()
+        .map(|classified| (classified.retirement, classified.verdict))
+}
+
 /// Whether a classification found the branch holds nothing beyond its base. Its verdict
 /// says so for a branch kept only because somebody has it checked out.
 pub(crate) fn found_nothing_beyond_the_base(
@@ -3183,7 +3201,7 @@ pub(crate) fn offline_census<'a>(
     registry: &'a Registry,
     identity: &str,
     sessions: &'a [Record],
-    streams: &'a [status::Recorded],
+    streams: &'a [std::sync::Arc<status::Recorded>],
     trailers: &'a Trailers,
 ) -> Result<Census<'a>> {
     Census::read(
@@ -3539,7 +3557,7 @@ fn candidates(census: &Census<'_>, host: &Host) -> Result<Vec<String>> {
 
 /// Whether a retirement of this session's branch is recorded.
 pub(crate) fn retired(record: &Record) -> bool {
-    status::recorded_streams(&mut Vec::new())
+    status::streams_of(&record.branch)
         .map(|streams| status::retirement_of(&streams, &record.identity, &record.branch).is_some())
         .unwrap_or(false)
 }
@@ -4143,7 +4161,7 @@ pub(crate) fn supersede(record: &Supersession) -> Result<()> {
         ))
     })?;
     label::validate(&record.labels)?;
-    let streams = status::recorded_streams(&mut Vec::new())?;
+    let streams = status::streams_of(&record.branch)?;
     let already = status::supersessions(&streams, &identity, &record.branch)
         .into_iter()
         .any(|recorded| {

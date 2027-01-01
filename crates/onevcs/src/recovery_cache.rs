@@ -1082,6 +1082,7 @@ fn prefix(repo: &Path) -> Option<Prefix> {
             // reads the worktree or the index; merge.* (renormalize) stays refused.
             // git-lfs installs a filter system-wide.
             && !is_filter_driver(key)
+            && !moves_no_object_read(key)
             && !matches!(
                 key,
                 "core.repositoryformatversion"
@@ -1099,16 +1100,12 @@ fn prefix(repo: &Path) -> Option<Prefix> {
                     | "safe.directory"
                     | "gc.auto"
                     | "gc.pruneexpire"
-                    // Session clones share their source's LFS media store. These
-                    // immutable Git-object queries never read LFS media: pointers
-                    // remain ordinary blobs, including in merge comparisons.
-                    | "lfs.storage"
             )
         {
             return None;
         }
     }
-    // Includes, extensions, `core.attributesfile` and `core.worktree` are refused
+    // Includes, every other extension, `core.attributesfile` and `core.worktree` are refused
     // above by name, as every key outside the admitted categories is. Never by a
     // substring of the whole listing: a branch's name is part of its tracking keys,
     // and `branch.clients-extensions.remote` is not an extension.
@@ -1126,6 +1123,26 @@ fn prefix(repo: &Path) -> Option<Prefix> {
     let mut stores = Vec::new();
     object_stores(&common.join("objects"), &mut digest, &mut stores)?;
     Some((digest, stores))
+}
+
+/// Whether `key` is one git-lfs or a submodule leaves in an ordinary checkout, which no
+/// read of commits and trees by object id asks.
+#[cfg(unix)]
+fn moves_no_object_read(key: &str) -> bool {
+    let submodule = || {
+        let (_, setting) = key.strip_prefix("submodule.")?.rsplit_once('.')?;
+        Some(matches!(setting, "url" | "active" | "update"))
+    };
+    // Git itself reads no `lfs.*` key. Git-lfs does, and is only ever run by a filter, a
+    // hook or a transfer: a pointer stays an ordinary blob to every query here, including
+    // in a merge comparison.
+    key.starts_with("lfs.")
+        // A gitlink is compared as the entry it is, wherever its repository comes from.
+        // `submodule.<name>.ignore` is not one of these: a diff leaves the entry out by it.
+        || submodule().unwrap_or(false)
+        // The listing the key was read from holds `config.worktree`'s keys beside the
+        // rest, each held to this same list, so the extension itself moves nothing.
+        || key == "extensions.worktreeconfig"
 }
 
 #[cfg(unix)]

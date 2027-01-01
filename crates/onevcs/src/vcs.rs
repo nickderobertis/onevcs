@@ -747,10 +747,15 @@ fn collected(
     // record could not be read falls to a lower tier and is judged from the base's own
     // history instead.
     //
-    // The decision record's read: a host read folds the streams it can reuse, and a
-    // Decision read of any scope serves recorded branches. Nothing else touches it.
+    // The decision record's read: a host read asks which streams moved, and a read of any
+    // scope and either detail serves recorded branches. What only a Full row shows is
+    // worked out from the rows it answers with, and kept beside the record.
     crate::decisions::diagnostics_begin();
-    let reusing = selection.detail == crate::Detail::Decision && crate::decisions::enabled();
+    let reusing = crate::decisions::enabled();
+    let detail = match reusing {
+        true => crate::Detail::Decision,
+        false => selection.detail,
+    };
     let writing = reusing && selection.sessions.is_empty() && selection.labels.is_empty();
     let branch_filter = narrowed
         .as_ref()
@@ -762,15 +767,13 @@ fn collected(
     if reusing {
         look.take();
     }
+    let mut every = None;
     let (streams, answers, moved) = if reusing && narrowed.is_none() {
-        let answers = crate::decisions::host_streams()?;
-        let streams = answers.streams.clone();
-        let moved = crate::decisions::Moved {
-            branches: answers.moved.branches.clone(),
-            unreadable: answers.moved.unreadable.clone(),
-            every: answers.moved.every,
-        };
-        (streams, Some(answers), moved)
+        let mut held = crate::status::addresses::taken()?;
+        let mut answers = crate::decisions::host_streams(&mut held)?;
+        let moved = std::mem::take(&mut answers.moved);
+        every = Some(held);
+        (Vec::new(), Some(answers), moved)
     } else {
         let about = narrowed.as_ref().map(|only| only.about(&registry));
         let streams = crate::status::recorded_streams_about(about.as_ref(), &sessions)?;
@@ -820,12 +823,14 @@ fn collected(
     let scan = Scan {
         look: &look,
         registry: &registry,
+        every: every.as_ref(),
         streams: &streams,
         sessions: &sessions,
         trailers: &trailers,
         narrowed: &narrowed,
         reporting,
-        detail: selection.detail,
+        detail,
+        shown: reusing && selection.detail == crate::Detail::Full,
         record: reusing.then_some(&moved),
         writing,
     };
@@ -862,6 +867,9 @@ fn collected(
             crate::decisions::update_streams(&tokens);
         }
     }
+    if let Some(every) = every {
+        every.give_back();
+    }
     crate::decisions::diagnostics_end();
     // A landed copy answers only where nothing holding work under that name did.
     let mut kept: Vec<(String, String)> = Vec::new();
@@ -884,11 +892,18 @@ fn collected(
 
 /// What one `recoverable` read holds for the whole of its scan, lent to each
 /// identity's.
+#[derive(Clone, Copy)]
 struct Scan<'a> {
     detail: crate::Detail,
+    /// Whether the rows also say what only a Full row does, which a read that serves the
+    /// record adds to the rows it answers with.
+    shown: bool,
     look: &'a crate::processes::Look,
     registry: &'a crate::registry::Registry,
-    streams: &'a [crate::status::Recorded],
+    /// What every stream of this host names, where the read is of the whole host: each
+    /// identity's scan takes the streams of its own branches from it.
+    every: Option<&'a crate::status::addresses::Streams>,
+    streams: &'a [std::sync::Arc<crate::status::Recorded>],
     sessions: &'a [workspace::Record],
     trailers: &'a provenance::Trailers,
     narrowed: &'a Option<Narrowed>,
@@ -909,6 +924,38 @@ struct Scanned {
     recorded: BTreeSet<(String, PathBuf)>,
     /// The copies this scan's listing reached, decided or not.
     listed: BTreeSet<(String, PathBuf)>,
+    /// The copies answered with a row whose tip is published work.
+    covered: BTreeSet<(String, PathBuf)>,
+}
+
+/// The streams that can answer for what one identity's checkouts hold, out of every
+/// stream of the host: those of each branch no remote-tracking ref carries, and of each
+/// one listed whatever those refs say.
+fn streams_held(
+    identity: &str,
+    scan: &Scan<'_>,
+    every: &crate::status::addresses::Streams,
+) -> Result<Vec<std::sync::Arc<crate::status::Recorded>>> {
+    let resolution = store::resolve(scan.registry, identity)?;
+    let checkouts = workspace::checkouts_among(scan.registry, &resolution, scan.sessions);
+    prefetch_snapshots(&checkouts, None);
+    let mut regardless: BTreeSet<String> = publishing::running_branches(identity)?;
+    regardless.extend(every.preserved(identity).cloned());
+    let mut asked = crate::status::addresses::About::default();
+    for repo in checkouts.iter().filter(|repo| git::is_repo(repo)) {
+        let Some((heads, origin)) =
+            crate::native_refs::heads(repo).zip(crate::native_refs::remote_tips(repo, "origin"))
+        else {
+            // Which branches it holds is git's to say, and any stream may be about one.
+            return Ok(every.every());
+        };
+        for (branch, tip) in heads {
+            if !origin.contains(&tip) || regardless.contains(&branch) {
+                asked.branches.insert(branch);
+            }
+        }
+    }
+    Ok(every.about(&asked, scan.sessions))
 }
 
 /// One identity's report: recorded decisions served where they hold, without a read
@@ -916,6 +963,14 @@ struct Scanned {
 fn scan_identity(identity: &str, scan: &Scan<'_>) -> Result<Scanned> {
     let Some(moved) = scan.record else {
         return scanned(identity, scan, None);
+    };
+    let held = scan
+        .every
+        .map(|every| crate::checkout_reads::unturned(|| streams_held(identity, scan, every)))
+        .transpose()?;
+    let scan = &Scan {
+        streams: held.as_deref().unwrap_or(scan.streams),
+        ..*scan
     };
     let served = crate::checkout_reads::unturned(|| serve_recorded(identity, scan, moved))?;
     let Served {
@@ -925,6 +980,7 @@ fn scan_identity(identity: &str, scan: &Scan<'_>) -> Result<Scanned> {
         derive,
         every,
         tips,
+        mut covered,
     } = served;
     let mut recorded = BTreeSet::new();
     let mut listed = BTreeSet::new();
@@ -938,6 +994,7 @@ fn scan_identity(identity: &str, scan: &Scan<'_>) -> Result<Scanned> {
         seen.append(&mut derived.seen);
         recorded = derived.recorded;
         listed = derived.listed;
+        covered.append(&mut derived.covered);
         // A copy the derivation's listing did not reach is one nothing unpublishes: its
         // work reached a remote-tracking ref. Recording that keeps a read from asking
         // again until its tip moves.
@@ -964,12 +1021,30 @@ fn scan_identity(identity: &str, scan: &Scan<'_>) -> Result<Scanned> {
             }
         }
     }
+    if scan.shown {
+        let held = (!every).then_some(&tips);
+        crate::decisions::shown::complete(
+            identity,
+            scan.writing,
+            held,
+            rows.iter_mut()
+                .chain(&mut withheld_rows)
+                .map(|(_, row)| row)
+                .collect(),
+            &Completing {
+                identity,
+                scan,
+                covered: &covered,
+            },
+        )?;
+    }
     Ok(Scanned {
         rows,
         withheld_rows,
         seen,
         recorded,
         listed,
+        covered,
     })
 }
 
@@ -986,6 +1061,8 @@ struct Served {
     /// Each branch's listed copies, one per tip in the order a read reaches them, for
     /// what the derivation has to say about them.
     tips: BTreeMap<String, Vec<(PathBuf, String)>>,
+    /// The copies answered with a row whose tip is published work.
+    covered: BTreeSet<(String, PathBuf)>,
 }
 
 /// Snapshot an identity's checkouts at once, ahead of a read that asks them one by one;
@@ -1347,6 +1424,9 @@ fn serve_recorded(
             asked.then_some(branch)
         }),
     );
+    let verdicts = (scan.shown && reporting == Reporting::Everything)
+        .then(crate::verdict::Store::beside_the_record)
+        .transpose()?;
     // Each branch's copies are walked as the derivation walks them: a copy unlisted or
     // left out of the default report is passed over, and the first that answers a row
     // ends the walk. Reaching a copy no record can answer derives the whole branch.
@@ -1373,14 +1453,21 @@ fn serve_recorded(
                 &decision.tip,
                 compared.map_or(decision.listing.base.as_str(), String::as_str),
             );
-            let classified = crate::retire::classify_offline_kept(
-                &census,
-                branch,
-                decision.listing.verdict.as_ref(),
-            );
-            let rederived = classified
-                .as_ref()
-                .is_some_and(|(_, verdict)| *verdict != decision.listing.verdict);
+            // A landed record stands whatever its base gains, and nothing re-derives it: what
+            // its class says of the base as it is now is kept under everything it reads.
+            let held_to_the_base = verdicts.as_ref().filter(|_| decision.landed);
+            let classified = match held_to_the_base {
+                Some(verdicts) => crate::retire::classify_offline_in(&census, branch, verdicts),
+                None => crate::retire::classify_offline_kept(
+                    &census,
+                    branch,
+                    decision.listing.verdict.as_ref(),
+                ),
+            };
+            let rederived = held_to_the_base.is_none()
+                && classified
+                    .as_ref()
+                    .is_some_and(|(_, verdict)| *verdict != decision.listing.verdict);
             // Where its base stands where the record left it and its verdict was reused,
             // nothing was worked out here and what an earlier read stored still stands.
             if !rederived && compared == decision.decided_against.as_ref() {
@@ -1400,7 +1487,7 @@ fn serve_recorded(
             // whose holders are these reuses it rather than deriving it once more.
             if let Some((_, Some(verdict))) = &classified {
                 if scan.writing
-                    && decision.listing.verdict.as_ref() != Some(verdict)
+                    && rederived
                     && verdict.retirement.reason != Some(crate::KeepReason::Unknown)
                     && !verdict.host.failed()
                 {
@@ -1426,6 +1513,9 @@ fn serve_recorded(
                 || (reporting == Reporting::UnpublishedOnly && (withheld || retirable || published))
             {
                 continue;
+            }
+            if decision.listing.covered {
+                served.covered.insert((branch.clone(), repo.clone()));
             }
             let at = decision.listing.committed_at;
             if withheld {
@@ -1502,6 +1592,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
     let mut seen: Vec<(String, String)> = Vec::new();
     let mut written: BTreeSet<(String, PathBuf)> = BTreeSet::new();
     let mut reached: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+    let mut published_copies: BTreeSet<(String, PathBuf)> = BTreeSet::new();
     // Every copy of a name this report has already put the question to, with the
     // commit that copy stands at. A branch of one identity lives in as many clones as
     // ever held it — a busy host keeps dozens — and deciding it is the expensive part
@@ -1672,6 +1763,9 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             let own_base = recorded_base(sessions, identity, &branch)
                 .map(|recorded| recorded.to_string())
                 .filter(|recorded| *recorded != base && names_a_base(&repo, recorded));
+            // What a later read holds the checkout's origin refs to, whatever base this branch
+            // is judged against: every branch of the checkout is asked with its own base out.
+            let origin = crate::decisions::origin_digest(&repo, &base);
             let (base, current, compared) = match own_base {
                 Some(own) => {
                     let current = base_commit(&publication, &own);
@@ -1861,6 +1955,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
                     &branch,
                     &row,
                     verdict_kept,
+                    origin.unwrap_or_default(),
                     (
                         covered,
                         settled
@@ -1876,6 +1971,9 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
             if skip {
                 continue;
             }
+            if covered {
+                published_copies.insert((branch.clone(), repo.clone()));
+            }
             if withheld {
                 withheld_rows.push(row);
             } else {
@@ -1889,6 +1987,7 @@ fn scanned(identity: &str, scan: &Scan<'_>, only: Option<&BTreeSet<String>>) -> 
         seen,
         recorded: written,
         listed: reached,
+        covered: published_copies,
     })
 }
 
@@ -2029,56 +2128,25 @@ fn preserved_row(
     // Asked before the row says anything about why the work stopped,
     // because a branch a live session is still writing to has not stopped.
     let held_by = held_by(sessions, identity, branch)?;
-    let mut stopped = match verdict {
-        // Nothing stopped it: it finished. Which tier says so travels with the
-        // sentence, because "it landed" is exactly the claim that used to be an
-        // inference and was wrong whenever the base had moved.
-        Landed::Yes { evidence } => format!(
-            "nothing stopped: this branch's work reached {base}, and {tier} ({commit}) says so",
-            tier = verdict.tier(),
-            commit = evidence.commit(),
+    let stopped = match decision {
+        true => String::new(),
+        false => stopped_because(
+            base,
+            verdict,
+            held_by.as_ref(),
+            || {
+                recorded_stop(
+                    sessions,
+                    identity,
+                    branch,
+                    pushers,
+                    covered,
+                    unconfirmed_change,
+                )
+            },
+            unrecognized.first(),
         ),
-        _ => match &held_by {
-            Some(held) => format!(
-                "nothing has stopped: {holder} still holds this branch and \
-                 {because}. Its work is being made in {worktree}",
-                holder = holder(held),
-                because = held.holding.because(),
-                worktree = held.worktree.display(),
-            ),
-            None => recorded_stop(
-                sessions,
-                identity,
-                branch,
-                pushers,
-                covered,
-                unconfirmed_change,
-            ),
-        },
     };
-    if let Landed::InPart { evidence, unlanded } = verdict {
-        stopped.push_str(&format!(
-            ". Part of this branch's work reached {base}, and {tier} ({commit}) says so — the \
-             {unlanded} commit(s) it has gained since are what is left to publish",
-            tier = verdict.tier(),
-            commit = evidence.commit(),
-        ));
-    }
-    if *verdict == Landed::Unknown {
-        stopped.push_str(&format!(
-            ". Whether it landed cannot be decided from history: nothing records that it \
-             reached {base} — no landing, no change request's number in the base's history, \
-             and no landing trailer — and comparing content settles nothing here, so {base} \
-             may already carry this work"
-        ));
-    }
-    if let Some(prefix) = unrecognized.first() {
-        stopped.push_str(&format!(
-            ". Its provenance is written under the trailer prefix {prefix:?}, which \
-             this host is not configured to read: set trailer_prefix in the rules \
-             file to {prefix:?} before publishing it"
-        ));
-    }
     // The verb its provenance earns, taking the repository by path so
     // that the command runs wherever the row is read. A branch whose work
     // reached the base earns none: the row is read to be pasted, and pasting
@@ -2120,7 +2188,7 @@ fn preserved_row(
             checkout: repo.path().to_path_buf(),
             tip,
             landed: verdict.clone(),
-            stopped_because: if decision { String::new() } else { stopped },
+            stopped_because: stopped,
             recover_command,
             held_by,
             net_negative: if decision {
@@ -2136,6 +2204,157 @@ fn preserved_row(
             retirement: retirement.clone(),
         },
     ))
+}
+
+/// Why a branch is where it is, as a Full row says it. `recorded` is what its sessions and
+/// streams say of one nobody holds.
+fn stopped_because(
+    base: &str,
+    verdict: &Landed,
+    held_by: Option<&HeldBy>,
+    recorded: impl FnOnce() -> String,
+    unrecognized: Option<&crate::rules::TrailerPrefix>,
+) -> String {
+    let mut stopped = match verdict {
+        // Nothing stopped it: it finished. Which tier says so travels with the
+        // sentence, because "it landed" is exactly the claim that used to be an
+        // inference and was wrong whenever the base had moved.
+        Landed::Yes { evidence } => format!(
+            "nothing stopped: this branch's work reached {base}, and {tier} ({commit}) says so",
+            tier = verdict.tier(),
+            commit = evidence.commit(),
+        ),
+        _ => match held_by {
+            Some(held) => format!(
+                "nothing has stopped: {holder} still holds this branch and \
+                 {because}. Its work is being made in {worktree}",
+                holder = holder(held),
+                because = held.holding.because(),
+                worktree = held.worktree.display(),
+            ),
+            None => recorded(),
+        },
+    };
+    if let Landed::InPart { evidence, unlanded } = verdict {
+        stopped.push_str(&format!(
+            ". Part of this branch's work reached {base}, and {tier} ({commit}) says so — the \
+             {unlanded} commit(s) it has gained since are what is left to publish",
+            tier = verdict.tier(),
+            commit = evidence.commit(),
+        ));
+    }
+    if *verdict == Landed::Unknown {
+        stopped.push_str(&format!(
+            ". Whether it landed cannot be decided from history: nothing records that it \
+             reached {base} — no landing, no change request's number in the base's history, \
+             and no landing trailer — and comparing content settles nothing here, so {base} \
+             may already carry this work"
+        ));
+    }
+    if let Some(prefix) = unrecognized {
+        stopped.push_str(&format!(
+            ". Its provenance is written under the trailer prefix {prefix:?}, which \
+             this host is not configured to read: set trailer_prefix in the rules \
+             file to {prefix:?} before publishing it"
+        ));
+    }
+    stopped
+}
+
+/// What [`shown::complete`](crate::decisions::shown::complete) asks of one identity's scan
+/// to say, of a row the record answered, what only a Full row does.
+struct Completing<'a> {
+    identity: &'a str,
+    scan: &'a Scan<'a>,
+    /// The copies whose tip is published work.
+    covered: &'a BTreeSet<(String, PathBuf)>,
+}
+
+impl crate::decisions::shown::Rows for Completing<'_> {
+    fn against(&self, row: &Recoverable) -> Result<String> {
+        let publication = store::resolve(self.scan.registry, self.identity)?.publication;
+        let lent = self.lent(row, &publication);
+        let asked = git::Asked::borrowing(&row.checkout, lent.as_deref());
+        let base = &row.branch.base;
+        Ok(judged_against(
+            asked,
+            base,
+            base_commit(&publication, base).as_ref(),
+        ))
+    }
+
+    fn read_under(&self) -> &str {
+        self.scan.trailers.landed()
+    }
+
+    fn derive(&self, row: &Recoverable, against: &str) -> Result<crate::decisions::shown::Shown> {
+        let publication = store::resolve(self.scan.registry, self.identity)?.publication;
+        let _reads = crate::checkout_reads::identity(self.identity)?;
+        let lent = self.lent(row, &publication);
+        let asked = git::Asked::borrowing(&row.checkout, lent.as_deref());
+        // Read by the commit the row was answered at, which is what this is kept under: the
+        // branch may have moved since.
+        let branch = row.tip.as_deref().unwrap_or(&row.branch.branch);
+        let trailers = self.scan.trailers;
+        let work = recovery_cache::begin(&row.checkout, branch, against);
+        let shown = crate::decisions::shown::Shown {
+            unrecognized: provenance::unrecognized(asked, against, branch, trailers)?
+                .into_iter()
+                .next(),
+            change_base: provenance::recorded_change_base(asked, against, branch, trailers)?,
+            net_negative: net_negative(asked, against, branch)?,
+        };
+        // As the scan that answered the row ended its work on it: nothing a finished branch
+        // used is kept for it.
+        work.end(Found::finished(
+            row.landed.is_landed()
+                || crate::retire::found_nothing_beyond_the_base(row.retirement.as_ref(), None),
+        ));
+        Ok(shown)
+    }
+
+    fn stopped(&self, row: &Recoverable, shown: &crate::decisions::shown::Shown) -> String {
+        let (identity, branch) = (self.identity, row.branch.branch.as_str());
+        let (sessions, streams) = (self.scan.sessions, self.scan.streams);
+        stopped_because(
+            &row.branch.base,
+            &row.landed,
+            row.held_by.as_ref(),
+            || {
+                let tokens = tokens_of(sessions, identity, branch);
+                let covered = self
+                    .covered
+                    .contains(&(branch.to_owned(), row.checkout.clone()));
+                // As `settle_published` reads it: a branch this host preserved is never
+                // asked of its origin, so the origin's silence says nothing of it.
+                let unconfirmed = !covered
+                    && crate::status::opened_change_recorded(streams, identity, branch, &tokens)
+                    && !crate::status::preserved_branches(streams, identity).contains(branch)
+                    && !matches!(
+                        git::remote_tip_read(&row.checkout, "origin", branch),
+                        Ok(git::RemoteTip::Absent | git::RemoteTip::At(_))
+                    );
+                recorded_stop(
+                    sessions,
+                    identity,
+                    branch,
+                    &crate::status::publishing_streams(streams, identity, branch, &tokens),
+                    covered,
+                    unconfirmed,
+                )
+            },
+            shown.unrecognized.as_ref(),
+        )
+    }
+}
+
+impl Completing<'_> {
+    /// The store the publication checkout lends a copy, as every other read of it is lent.
+    fn lent(&self, row: &Recoverable, publication: &Path) -> Option<PathBuf> {
+        (row.checkout != publication)
+            .then(|| git::objects_dir(publication).ok())
+            .flatten()
+    }
 }
 
 /// The row of a branch nothing could be decided about, naming why.
@@ -2254,6 +2473,7 @@ fn record_decision(
     branch: &str,
     (at, row): &(Option<u64>, Recoverable),
     verdict: Option<crate::verdict::Verdict>,
+    origin: String,
     (covered, origin_tip): (bool, Option<String>),
     sessions: &[workspace::Record],
     trailers: &provenance::Trailers,
@@ -2265,7 +2485,7 @@ fn record_decision(
         checkout: asked.path().to_path_buf(),
         base: base.to_owned(),
         committed_at: *at,
-        origin: decisions::origin_digest(asked.path(), base).unwrap_or_default(),
+        origin,
         verdict,
         covered,
         origin_tip,

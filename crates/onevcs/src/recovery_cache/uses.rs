@@ -396,9 +396,25 @@ fn settle(ended: &[Work]) {
         let found = |one| works.iter().any(|work| work.found == Some(one));
         found(Found::Finished) && !found(Found::Unfinished)
     });
+    // A branch answered from what an earlier read recorded used nothing here, and its own
+    // record still names what it uses. Read only where a finished branch has something to
+    // drop, which is the one time it matters.
+    let dropping = finished.iter().any(|((reader, checkout, about), works)| {
+        works.iter().any(|work| !work.used.is_empty())
+            || path_of(&root, *reader, checkout, about).exists()
+    });
+    let standing: Vec<Record> = going
+        .iter()
+        .filter(|(_, works)| dropping && answered_from_a_record(works))
+        .filter_map(|((reader, checkout, about), _)| {
+            read_record(&path_of(&root, *reader, checkout, about))
+        })
+        .map(|(record, _)| record)
+        .collect();
     let spared: BTreeSet<&EntryName> = going
         .iter()
         .flat_map(|(_, works)| works.iter().flat_map(|work| &work.used))
+        .chain(standing.iter().flat_map(|record| &record.entries))
         .collect();
     for ((reader, checkout, about), works) in finished {
         let path = path_of(&root, reader, checkout, about);
@@ -409,6 +425,13 @@ fn settle(ended: &[Work]) {
         record(&root, &path, (reader, checkout, about), &works, &spared);
     }
     delete_entries(&root, unnamed, &spared);
+}
+
+/// Whether all of this work was answered from something a read recorded elsewhere.
+fn answered_from_a_record(works: &[&Work]) -> bool {
+    works
+        .iter()
+        .all(|work| work.only_if_used && work.used.is_empty())
 }
 
 impl Work {
@@ -446,10 +469,7 @@ fn record(
     works: &[&Work],
     spared: &BTreeSet<&EntryName>,
 ) {
-    if works
-        .iter()
-        .all(|work| work.only_if_used && work.used.is_empty())
-    {
+    if answered_from_a_record(works) {
         return;
     }
     // The last, because work that only lists a branch is begun before the base its own

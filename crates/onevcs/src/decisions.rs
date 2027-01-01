@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -25,11 +25,15 @@ use sha2::{Digest, Sha256};
 
 use crate::error::Result;
 use crate::git;
+use crate::remembered::Stamp;
 use crate::session::{HeldBy, Recoverable};
+use crate::status::addresses::{Names, Streams};
 use crate::status::Recorded;
 use crate::verdict::Verdict;
 use crate::workspace;
 use crate::{home, ids};
+
+pub(crate) mod shown;
 
 /// The shape of a stored document. Another directory is a later shape, never this one.
 pub(crate) const VERSION: u32 = 1;
@@ -515,29 +519,30 @@ impl Moved {
 /// Everything one host read learned about the streams and left to write back.
 #[derive(Debug, Default)]
 pub(crate) struct StreamAnswers {
-    pub streams: Vec<Recorded>,
     pub moved: Moved,
     entries: HashMap<String, (String, StreamEntry)>,
     changed: BTreeSet<String>,
+    agreed: Vec<(String, Stamp)>,
 }
 
-/// What every identity's `streams.json` holds, by token, with the identity it filed under.
-fn load_entries(only: Option<&BTreeSet<String>>) -> HashMap<String, (String, StreamEntry)> {
-    let mut found = HashMap::new();
+/// What the `streams.json` of each of these identities holds, by token, with the identity
+/// it is filed under.
+fn load_entries(only: &BTreeSet<String>) -> HashMap<String, (String, StreamEntry)> {
     let Ok(root) = home::root().map(|root| root.join("decisions/v1")) else {
-        return found;
+        return HashMap::new();
     };
-    let directories: Vec<PathBuf> = match only {
-        Some(identities) => identities
+    load_entries_in(
+        &only
             .iter()
             .map(|identity| root.join(ids::digest(identity)))
-            .collect(),
-        None => match std::fs::read_dir(&root) {
-            Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
-            Err(_) => return found,
-        },
-    };
-    let loaded = crate::vcs::concurrently_on(8, &directories, |directory| {
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// What the `streams.json` of each of these directories holds.
+fn load_entries_in(directories: &[PathBuf]) -> HashMap<String, (String, StreamEntry)> {
+    let mut found = HashMap::new();
+    let loaded = crate::vcs::concurrently_on(8, directories, |directory| {
         std::fs::read(directory.join("streams.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StreamsFile>(&bytes).ok())
@@ -598,24 +603,24 @@ fn fold(token: &str, path: &Path, kept: &[(u64, String)]) -> Recorded {
     record
 }
 
-fn fingerprint(record: &Recorded) -> String {
+pub(crate) fn fingerprint(record: &Recorded) -> String {
     format!("{:x}", Sha256::digest(format!("{record:?}").as_bytes()))
 }
 
 enum Step {
     Same(Recorded),
     New(Recorded, StreamEntry),
-    Unreadable(Recorded),
+    Unreadable,
 }
 
 /// Read one stream, reusing what is recorded of it and folding in only what it gained.
 fn read_one(directory: &Path, token: &str, entry: Option<&StreamEntry>) -> Step {
     let path = directory.join(format!("{token}.ndjson"));
     let Ok(file) = std::fs::File::open(&path) else {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     };
     let Ok(size) = file.metadata().map(|metadata| metadata.len()) else {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     };
     if let Some(entry) = entry {
         // llmlint: ignore[boundary_inputs_validated] the spec fixes this stored document
@@ -651,12 +656,6 @@ fn read_one(directory: &Path, token: &str, entry: Option<&StreamEntry>) -> Step 
     read_whole(token, &path)
 }
 
-fn unreadable_record(token: &str) -> Recorded {
-    let mut record = crate::status::unread_stream(token);
-    record.mark_gap();
-    record
-}
-
 fn advance(
     token: &str,
     path: &Path,
@@ -666,11 +665,11 @@ fn advance(
     size: u64,
 ) -> Step {
     let Ok(wanted) = usize::try_from(size - entry.length) else {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     };
     let mut bytes = vec![0; wanted];
     if read_exact_from(file, &mut bytes, entry.length).is_err() {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     }
     let complete = bytes
         .iter()
@@ -706,7 +705,7 @@ fn advance(
     let seen = fingerprint(&record);
     let length = entry.length + complete as u64;
     let Some(digest) = tail_digest(file, length) else {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     };
     let new = StreamEntry {
         length,
@@ -747,7 +746,7 @@ fn absorb_tail(record: &mut Recorded, token: &str, path: &Path, lines: u64, tail
 
 fn read_whole(token: &str, path: &Path) -> Step {
     let Ok(raw) = std::fs::read(path) else {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     };
     let complete = raw
         .iter()
@@ -760,7 +759,7 @@ fn read_whole(token: &str, path: &Path) -> Step {
     // Not text is no answer: as the reader this stands beside, a stream that is not
     // valid UTF-8 is a gap rather than a stream to read past its bad bytes.
     let Ok(text) = std::str::from_utf8(&raw[..complete]) else {
-        return Step::Unreadable(unreadable_record(token));
+        return Step::Unreadable;
     };
     for line in text.lines() {
         let index = lines;
@@ -799,90 +798,147 @@ fn read_whole(token: &str, path: &Path) -> Step {
     Step::New(record, new)
 }
 
-/// Every stream on this host, reused from the record where it can be, and what moved
-/// since the record was written.
-pub(crate) fn host_streams() -> Result<StreamAnswers> {
+/// What moved in this host's streams since the record was written, asked of what each
+/// stream names and says now (`every`).
+///
+/// An identity whose `streams.json` is still the file that was found to agree with its
+/// streams, every one of which still says the same, is not read at all. Any other is read,
+/// and of its streams only the ones it does not hold as they now are are opened.
+pub(crate) fn host_streams(every: &mut Streams) -> Result<StreamAnswers> {
     let directory = home::streams_dir()?;
-    let mut answers = StreamAnswers {
-        entries: load_entries(None),
-        ..StreamAnswers::default()
-    };
-    let listing = match std::fs::read_dir(&directory) {
-        Ok(listing) => listing,
-        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
-            for (token, (_, entry)) in &answers.entries {
-                absorb_removed(&mut answers.moved, token, entry, &directory);
+    let mut answers = StreamAnswers::default();
+    if !every.listed_whole() {
+        answers.moved.every = true;
+        return Ok(answers);
+    }
+    let root = home::root()?.join("decisions/v1");
+    let now = crate::remembered::now();
+    // Stamped before any is read, so one replaced meanwhile is no longer this file.
+    let mut filed: BTreeMap<String, Option<Stamp>> = BTreeMap::new();
+    if let Ok(found) = std::fs::read_dir(&root) {
+        for entry in found.flatten() {
+            let stamp = Stamp::of(&entry.path().join("streams.json"));
+            if let (Ok(name), Some(stamp)) = (entry.file_name().into_string(), stamp) {
+                filed.insert(name, Some(stamp));
             }
-            return Ok(answers);
-        }
-        Err(_) => {
-            answers.moved.every = true;
-            return Ok(answers);
-        }
-    };
-    let tokens: Vec<String> = listing
-        .flatten()
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .strip_suffix(".ndjson")
-                .map(str::to_owned)
-        })
-        .collect();
-    let steps = crate::vcs::concurrently_on(8, &tokens, |token| {
-        let entry = answers.entries.get(token).map(|(_, entry)| entry);
-        read_one(&directory, token, entry)
-    });
-    let listed: HashSet<&String> = tokens.iter().collect();
-    let removed: Vec<String> = answers
-        .entries
-        .keys()
-        .filter(|token| !listed.contains(token))
-        .cloned()
-        .collect();
-    for token in removed {
-        if let Some((identity, entry)) = answers.entries.remove(&token) {
-            absorb_removed(&mut answers.moved, &token, &entry, &directory);
-            answers.changed.insert(identity);
         }
     }
-    for (token, step) in tokens.into_iter().zip(steps) {
+    let mut named: HashMap<&str, String> = HashMap::new();
+    let mut listed: HashMap<&str, (&Names, String)> = HashMap::new();
+    for (token, names) in every.names() {
+        let identity = names.identity.as_deref().unwrap_or_default();
+        let filed_in = named
+            .entry(identity)
+            .or_insert_with(|| ids::digest(identity));
+        filed.entry(filed_in.clone()).or_default();
+        listed.insert(token, (names, filed_in.clone()));
+    }
+    let unsettled: HashSet<&str> = every.unsettled().map(|(token, _)| &**token).collect();
+    let unsure: HashSet<&str> = unsettled.iter().map(|token| &*listed[token].1).collect();
+    filed.retain(|name, stamp| unsure.contains(name.as_str()) || !every.agrees(name, *stamp));
+    let directories: Vec<PathBuf> = filed.keys().map(|name| root.join(name)).collect();
+    answers.entries = load_entries_in(&directories);
+
+    let mut apart: BTreeSet<String> = BTreeSet::new();
+    let strays: Vec<String> = answers
+        .entries
+        .iter()
+        .filter(|(token, (identity, _))| {
+            listed
+                .get(token.as_str())
+                .is_none_or(|(_, home)| *home != ids::digest(identity))
+        })
+        .map(|(token, _)| token.clone())
+        .collect();
+    let mut elsewhere: HashMap<String, StreamEntry> = HashMap::new();
+    for token in strays {
+        if let Some((identity, entry)) = answers.entries.remove(&token) {
+            apart.insert(ids::digest(&identity));
+            answers.changed.insert(identity);
+            match listed.contains_key(token.as_str()) {
+                // Filed under what it named before it named this identity: what it said then
+                // is what it is compared with.
+                true => {
+                    elsewhere.insert(token, entry);
+                }
+                false => absorb_removed(&mut answers.moved, &token, &entry, &directory),
+            }
+        }
+    }
+    let mut differing: Vec<&str> = listed
+        .iter()
+        .filter(|(token, (names, home))| {
+            filed.contains_key(home)
+                && (unsettled.contains(*token)
+                    || answers
+                        .entries
+                        .get(**token)
+                        .is_none_or(|(_, entry)| entry.answer.seen != names.said))
+        })
+        .map(|(token, _)| *token)
+        .collect();
+    differing.sort_unstable();
+    let steps = crate::vcs::concurrently_on(8, &differing, |token| {
+        let entry = answers.entries.get(*token).map(|(_, entry)| entry);
+        read_one(&directory, token, entry.or_else(|| elsewhere.get(*token)))
+    });
+    for (token, step) in differing.into_iter().zip(steps) {
+        let (names, home) = &listed[token];
         match step {
-            Step::Same(record) => answers.streams.push(record),
-            Step::Unreadable(record) => {
-                match answers.entries.get(&token).map(|(identity, _)| identity) {
+            Step::Same(record) if fingerprint(&record) == names.said => {}
+            Step::Same(_) => {
+                apart.insert(home.clone());
+            }
+            Step::Unreadable => {
+                apart.insert(home.clone());
+                match answers.entries.get(token).map(|(identity, _)| identity) {
                     Some(identity) if !identity.is_empty() => {
                         answers.moved.unreadable.insert(identity.clone());
                     }
                     _ => answers.moved.every = true,
                 }
-                answers.streams.push(record);
             }
             Step::New(record, entry) => {
+                apart.insert(home.clone());
                 let identity = record.identity().unwrap_or_default().to_owned();
-                let previous = answers.entries.get(&token);
-                let moved = previous.is_none_or(|(_, old)| old.answer.seen != entry.answer.seen);
+                let previous = answers
+                    .entries
+                    .get(token)
+                    .map(|(_, entry)| entry)
+                    .or_else(|| elsewhere.get(token));
+                let moved = previous.is_none_or(|old| old.answer.seen != entry.answer.seen);
                 let lines_read = !entry.answer.kept.is_empty()
-                    || previous.is_some_and(|(_, old)| !old.answer.kept.is_empty());
+                    || previous.is_some_and(|old| !old.answer.kept.is_empty());
                 if moved && lines_read {
                     let mut named = record.branches();
-                    if let Some((_, old)) = previous {
-                        named.extend(fold(&token, Path::new(""), &old.answer.kept).branches());
+                    if let Some(old) = previous {
+                        named.extend(fold(token, Path::new(""), &old.answer.kept).branches());
                     }
                     if named.is_empty() {
                         answers.moved.every = true;
                     }
                     answers.moved.branches.extend(named);
                 }
-                if let Some((filed_under, _)) = previous {
-                    answers.changed.insert(filed_under.clone());
+                // Filed only where that identity's document was read: writing one this read
+                // did not open would leave out everything else it holds.
+                if filed.contains_key(&ids::digest(&identity)) {
+                    answers.changed.insert(identity.clone());
+                    answers.entries.insert(token.to_owned(), (identity, entry));
                 }
-                answers.changed.insert(identity.clone());
-                answers.entries.insert(token, (identity, entry));
-                answers.streams.push(record);
             }
         }
+    }
+    for (name, stamp) in filed {
+        // One this read is about to write again is read once more before it is relied on.
+        if let Some(stamp) = stamp.filter(|stamp| !apart.contains(&name) && stamp.settled(now)) {
+            if !unsure.contains(name.as_str()) {
+                answers.agreed.push((name, stamp));
+            }
+        }
+    }
+    drop(listed);
+    for (name, stamp) in std::mem::take(&mut answers.agreed) {
+        every.agree(name, stamp);
     }
     Ok(answers)
 }
@@ -897,17 +953,17 @@ fn absorb_removed(moved: &mut Moved, token: &str, entry: &StreamEntry, directory
 
 /// What a read narrowed to some branches learns about those streams: which of them
 /// differ from what the record last said.
-pub(crate) fn narrowed_moved(streams: &[Recorded], named: &BTreeSet<String>) -> Moved {
+pub(crate) fn narrowed_moved(streams: &[Arc<Recorded>], named: &BTreeSet<String>) -> Moved {
     let identities: BTreeSet<String> = streams
         .iter()
         .filter_map(|record| record.identity().map(str::to_owned))
         .collect();
-    let entries = load_entries(Some(&identities));
+    let entries = load_entries(&identities);
     let mut moved = Moved::default();
     // A recorded stream of these branches that is gone says something too, which the
     // read's narrowed listing cannot show by what it returned.
     let directory = home::streams_dir().ok();
-    let returned: HashSet<&str> = streams.iter().map(Recorded::token).collect();
+    let returned: HashSet<&str> = streams.iter().map(|record| record.token()).collect();
     for (token, (_, entry)) in &entries {
         if returned.contains(token.as_str()) {
             continue;
@@ -982,7 +1038,7 @@ pub(crate) fn update_streams(tokens: &[String]) {
         }
     }
     for (identity, updates) in filed {
-        let mut streams = load_entries(Some(&BTreeSet::from([identity.clone()])))
+        let mut streams = load_entries(&BTreeSet::from([identity.clone()]))
             .into_iter()
             .filter(|(_, (filed_under, _))| *filed_under == identity)
             .map(|(token, (_, entry))| (token, entry))

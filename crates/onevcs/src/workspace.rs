@@ -771,6 +771,63 @@ pub fn all() -> Result<Vec<Record>> {
     listed_records(&mut |_, token| existing(token))
 }
 
+/// Every session record as one listing found them, shared by whoever asks.
+pub(crate) type Shared = std::sync::Arc<Vec<Record>>;
+
+/// One listing, held to the directory it was made of.
+struct Listed {
+    directory: PathBuf,
+    stamp: crate::remembered::Stamp,
+    records: Shared,
+}
+
+/// The last listing this process made.
+static LISTED: std::sync::Mutex<Option<Listed>> = std::sync::Mutex::new(None);
+
+/// [`all`], for a reader that asks it again and again in one process.
+///
+/// Every write of a record is a rename into the directory ([`home::atomic_write`]) and
+/// every removal leaves it, so the directory's own stamp stands for all of them: while it
+/// has not moved, and was settled when the listing was made, the listing is what reading
+/// each would answer.
+pub(crate) fn all_shared() -> Result<Shared> {
+    let directory = home::sessions_dir()?;
+    // Asked before the listing, so a record written during it is a later move.
+    let stamp = crate::remembered::Stamp::of(&directory);
+    let now = crate::remembered::now();
+    if let (Some(stamp), Ok(listed)) = (stamp, LISTED.lock()) {
+        let same = listed
+            .as_ref()
+            .filter(|listed| listed.directory == directory && listed.stamp == stamp);
+        if let Some(listed) = same {
+            return Ok(listed.records.clone());
+        }
+    }
+    let records = Shared::new(all_remembered()?.0);
+    if let (Some(stamp), Ok(mut listed)) = (stamp.filter(|s| s.settled(now)), LISTED.lock()) {
+        *listed = Some(Listed {
+            directory,
+            stamp,
+            records: records.clone(),
+        });
+    }
+    Ok(records)
+}
+
+/// The session records of one read: listed the first time it asks, and the same records
+/// for the rest of it. A listing that was refused is asked for again.
+#[derive(Default)]
+pub(crate) struct Sessions(std::cell::OnceCell<Shared>);
+
+impl Sessions {
+    pub(crate) fn get(&self) -> Result<&[Record]> {
+        if self.0.get().is_none() {
+            let _ = self.0.set(all_shared()?);
+        }
+        Ok(self.0.get().map_or(&[], |records| records.as_slice()))
+    }
+}
+
 /// What this process has parsed of each session record it has listed.
 static REMEMBERED: crate::remembered::Files<Option<Record>> = crate::remembered::Files::new();
 
@@ -853,6 +910,7 @@ pub fn holders(repo: &str) -> Result<Vec<SessionHolder>> {
     let holders = proof_pass(
         Reader::Holders,
         &records,
+        Some(&resolution.key),
         |record| record.identity == resolution.key,
         |record, spent| (!spent).then(|| SessionHolder::from(record.clone())),
     )?;
@@ -874,7 +932,7 @@ pub(crate) fn holders_proved_alone(repo: &str) -> Result<Vec<SessionHolder>> {
     let _reads = crate::checkout_reads::identity(&resolution.key)?;
     let records = all()?;
     let open = OpenRoots::of(&records);
-    let work = RecordWork::read(&records)?;
+    let work = RecordWork::read(&records, None)?;
     let disk = home::root()?.join("cache/recoverable");
     match std::fs::remove_dir_all(&disk) {
         Ok(()) => {}
@@ -917,6 +975,7 @@ pub(crate) fn spent_among(listed: &[Record]) -> Result<Vec<Record>> {
     proof_pass(
         Reader::Sweep,
         listed,
+        None,
         |_| true,
         |record, spent| spent.then(|| record.clone()),
     )
@@ -939,11 +998,12 @@ pub(crate) fn spent_among(listed: &[Record]) -> Result<Vec<Record>> {
 fn proof_pass<T>(
     reader: Reader,
     listed: &[Record],
+    within: Option<&str>,
     asked: impl Fn(&Record) -> bool,
     keep: impl Fn(&Record, bool) -> Option<T>,
 ) -> Result<Vec<T>> {
     let open = OpenRoots::of(listed);
-    let work = RecordWork::read(listed)?;
+    let work = RecordWork::read(listed, within)?;
     let proofs = RecordProofs::of(&work);
     let mut kept = Vec::new();
     crate::recovery_cache::scope_for(reader, || {
@@ -1006,18 +1066,24 @@ fn spent(record: &Record, open: &OpenRoots, proofs: &RecordProofs<'_>) -> Result
 struct RecordWork<'a> {
     registry: Registry,
     records: &'a [Record],
-    streams: Vec<crate::status::Recorded>,
+    streams: Vec<std::sync::Arc<crate::status::Recorded>>,
     trailers: crate::provenance::Trailers,
 }
 
 impl<'a> RecordWork<'a> {
-    fn read(records: &'a [Record]) -> Result<Self> {
+    /// The streams are the ones about `within`, where the records asked about are all of
+    /// that one repository: a launch asks it once per repository, and every other stream
+    /// says nothing about them.
+    fn read(records: &'a [Record], within: Option<&str>) -> Result<Self> {
         let registry = store::load()?;
         let (rules, _) = crate::policy::load(&registry)?;
         Ok(Self {
             registry,
             records,
-            streams: crate::status::recorded_streams(&mut Vec::new())?,
+            streams: match within {
+                Some(identity) => crate::status::streams_of_identity(identity, records)?,
+                None => crate::status::recorded_streams(&mut Vec::new())?,
+            },
             trailers: crate::provenance::from_rules(&rules),
         })
     }
@@ -3267,8 +3333,7 @@ struct FromTheRecord {
 /// cleanup behind it, until somebody found the clone and repaired it by hand.
 fn released_from_the_record(record: &Record) -> Option<FromTheRecord> {
     let said = unreadable_objects(&record.clone)?;
-    let mut notes = Vec::new();
-    let streams = crate::status::recorded_streams(&mut notes).ok()?;
+    let streams = crate::status::streams_of(&record.branch).ok()?;
     let commit = crate::status::recorded_for(
         &streams,
         &record.identity,
