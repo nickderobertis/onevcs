@@ -144,7 +144,13 @@ impl Process {
         drop(holders);
         let taken = match mode {
             Mode::Exclusive => files.exclusive(),
-            Mode::Shared => lock::shared_at(&files.lease),
+            Mode::Shared => lock::shared_at_saying(&files.lease, |holder| {
+                let repository = repository_at(files.lease.parent()?);
+                Some(format!(
+                    "waiting to read {repository}: another process ({holder}) is closing a \
+                     session or removing a clone of it, and a read starts once that is done"
+                ))
+            }),
         };
         let mut holders = self.holders();
         match taken {
@@ -230,6 +236,18 @@ impl Process {
         drop(intent);
         answer.map(|()| holders)
     }
+}
+
+/// The repository whose checkouts are kept under `root`, as the registry names it, or the
+/// directory where the registry names none there.
+fn repository_at(root: &Path) -> String {
+    let named = crate::store::load().ok().and_then(|registry| {
+        registry
+            .identities
+            .into_keys()
+            .find(|identity| workspace::identity_dir(identity).is_ok_and(|kept| kept == root))
+    });
+    named.unwrap_or_else(|| root.display().to_string())
 }
 
 /// An identity's lease file, and the intent lock an upgrade holds across its wait.

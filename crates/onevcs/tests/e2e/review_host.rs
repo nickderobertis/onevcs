@@ -397,6 +397,9 @@ impl Model {
     /// One page of the review read, or one standings query.
     fn graphql(&mut self, call: &Call) -> (String, String, i32) {
         let query = call.fields.get("query").cloned().unwrap_or_default();
+        if query.contains("headRefName: $head") {
+            return self.open_from(call, &query);
+        }
         if query.contains("statusCheckRollup") {
             return self.standings(call, &query);
         }

@@ -18,17 +18,23 @@
 //! Nothing here outlives its process or is shared between two, and a host without these
 //! file identities (anything but Unix) keeps nothing and reads every time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
 
 /// How old a file must be when it is read for its parse to be kept: longer than the
 /// coarsest timestamp a filesystem this crate's state root lives on keeps.
 const SETTLED_SECONDS: i64 = 2;
 
 /// What the filesystem says a file is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+///
+/// A document that keeps one writes it as one array in this field order, which keeps a
+/// host's worth of them small.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Written", into = "Written")]
+pub(crate) struct Stamp {
     device: u64,
     inode: u64,
     size: u64,
@@ -36,11 +42,49 @@ struct Stamp {
     changed: (i64, i64),
 }
 
+/// A [`Stamp`] as a document holds it: each time as seconds, then nanoseconds.
+type Written = (u64, u64, u64, i64, i64, i64, i64);
+
+impl From<Written> for Stamp {
+    fn from((device, inode, size, mtime, mtime_nsec, ctime, ctime_nsec): Written) -> Self {
+        Stamp {
+            device,
+            inode,
+            size,
+            modified: (mtime, mtime_nsec),
+            changed: (ctime, ctime_nsec),
+        }
+    }
+}
+
+impl From<Stamp> for Written {
+    fn from(stamp: Stamp) -> Self {
+        (
+            stamp.device,
+            stamp.inode,
+            stamp.size,
+            stamp.modified.0,
+            stamp.modified.1,
+            stamp.changed.0,
+            stamp.changed.1,
+        )
+    }
+}
+
+/// Now, as [`Stamp::settled`] compares it.
+pub(crate) fn now() -> i64 {
+    time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
 impl Stamp {
+    /// What the file at `path` is now, or nothing where the filesystem does not say.
+    pub(crate) fn of(path: &Path) -> Option<Self> {
+        Self::read(&std::fs::metadata(path).ok()?)
+    }
+
     #[cfg(unix)]
-    fn of(path: &Path) -> Option<Self> {
+    pub(crate) fn read(metadata: &std::fs::Metadata) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(path).ok()?;
         Some(Stamp {
             device: metadata.dev(),
             inode: metadata.ino(),
@@ -51,13 +95,13 @@ impl Stamp {
     }
 
     #[cfg(not(unix))]
-    fn of(_: &Path) -> Option<Self> {
+    pub(crate) fn read(_: &std::fs::Metadata) -> Option<Self> {
         None
     }
 
     /// Whether the file was last written long enough before `now` that a later write
     /// cannot share its times.
-    fn settled(&self, now: i64) -> bool {
+    pub(crate) fn settled(&self, now: i64) -> bool {
         let newest = self.modified.0.max(self.changed.0);
         now.checked_sub(newest)
             .is_some_and(|age| age >= SETTLED_SECONDS)
@@ -104,7 +148,7 @@ impl<T: Clone> Files<T> {
         // Stamped before it is read, so a file replaced in between is kept under the
         // stamp of the one it replaced and never matches again.
         let stamp = Stamp::of(path);
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let now = now();
         if let (Some(stamp), Ok(kept)) = (stamp, self.kept.lock()) {
             if let Some((_, value)) = kept.get(path).filter(|(was, _)| *was == stamp) {
                 tally.reused += 1;
@@ -132,6 +176,7 @@ impl<T: Clone> Files<T> {
     /// Drop what is kept for every file of `directory` a listing no longer names.
     pub(crate) fn forget_unlisted(&self, directory: &Path, listed: &[PathBuf]) {
         if let Ok(mut kept) = self.kept.lock() {
+            let listed: HashSet<&PathBuf> = listed.iter().collect();
             kept.retain(|path, _| path.parent() != Some(directory) || listed.contains(path));
         }
     }

@@ -460,6 +460,60 @@ impl Model {
         self.as_github_answers(format!("{answer}\n"), true)
     }
 
+    /// The open change requests from one branch into one base, each with its draft state
+    /// and its checks — what `onevcs status` asks in place of seven REST reads.
+    pub(super) fn open_from(&mut self, call: &Call, query: &str) -> (String, String, i32) {
+        for wanted in [
+            "rateLimit { cost }",
+            "defaultBranchRef { name }",
+            "branchProtectionRules(first: 100)",
+            "states: OPEN",
+            "baseRefName: $base",
+            "headRepositoryOwner { login }",
+            "statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes",
+        ] {
+            if !query.contains(wanted) {
+                return refused(&format!(
+                    "fake gh: the read of a branch's open change request does not ask for \
+                     {wanted:?}"
+                ));
+            }
+        }
+        let asked = |name: &str| call.fields.get(name).cloned().unwrap_or_default();
+        let (head, base) = (asked("head"), asked("base"));
+        let cost = cost_of(query);
+        self.charged = Some(cost);
+        let owner = self.slug.split('/').next().unwrap_or_default().to_owned();
+        let mut nodes: Vec<Value> = (1..)
+            .take_while(|number| self.state.join(format!("pr-{number}.env")).exists())
+            .filter_map(|number| self.standing(number, false, false))
+            .filter(|pull| {
+                pull["state"] == "OPEN"
+                    && pull["headRefName"] == *head
+                    && pull["baseRefName"] == *base
+            })
+            .collect();
+        nodes.reverse();
+        for node in &mut nodes {
+            node["headRepositoryOwner"] = json!({"login": owner});
+            let contexts = "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes";
+            let contexts = node.pointer_mut(contexts).and_then(Value::as_array_mut);
+            for (at, context) in contexts.into_iter().flatten().enumerate() {
+                if context["__typename"] == "CheckRun" {
+                    context["databaseId"] = json!(at + 1);
+                }
+            }
+        }
+        let mut repository: serde_json::Map<String, Value> =
+            self.declarations().into_iter().collect();
+        repository.insert(
+            "pullRequests".to_owned(),
+            json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes}),
+        );
+        let answer = json!({"data": {"rateLimit": {"cost": cost}, "repository": repository}});
+        (format!("{answer}\n"), String::new(), 0)
+    }
+
     /// The repository's declarations as the first query of a call reads them: one
     /// ruleset per base a journey stated a requirement for, one applying to every other
     /// branch with what the repository's rows mark required, and classic protection

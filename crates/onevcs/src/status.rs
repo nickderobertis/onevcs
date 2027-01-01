@@ -27,6 +27,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -47,7 +48,7 @@ use crate::rules::{Approvals, MergePolicy};
 use crate::session::{Lifecycle, Liveness, OnOrigin, Provenance, SessionHolder};
 use crate::stack_base::StackParent;
 use crate::store::{self, Resolution};
-use crate::workspace::{Ref, Token};
+use crate::workspace::{Ref, Sessions, Token};
 use crate::{gh, git, guidance, home, policy, provenance, stream, vcs, workspace};
 
 /// The version of the object `onevcs status --json` writes.
@@ -539,7 +540,7 @@ impl RetiredReport {
 fn landed_on_base(
     resolution: &Resolution,
     base: &Ref,
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     work: &Work,
     session: Option<&str>,
     proof: Option<&crate::retire::RetirementProof>,
@@ -572,7 +573,11 @@ fn landed_on_base(
 /// The retirement a report about this work carries: the newest one recorded, where
 /// nothing on this host holds the branch any more. A name re-cut since is new work,
 /// and its old retirement says nothing about it.
-fn retired_now(streams: &[Recorded], work: &Work, holders: &[Holder]) -> Option<RetiredReport> {
+fn retired_now(
+    streams: &[Arc<Recorded>],
+    work: &Work,
+    holders: &[Holder],
+) -> Option<RetiredReport> {
     if !holders.is_empty() {
         return None;
     }
@@ -870,7 +875,7 @@ struct Opened {
     base: Option<String>,
 }
 
-fn from_streams(streams: &[Recorded], work: &Work, session: Option<&str>) -> Told {
+fn from_streams(streams: &[Arc<Recorded>], work: &Work, session: Option<&str>) -> Told {
     let relevant = relevant_streams(streams, &work.identity, &work.branch, session);
     let opened = latest(
         relevant
@@ -974,19 +979,14 @@ struct Answering {
 /// itself, and which record a reader happened to start from must not decide whether
 /// it notices. An open session still wins where two chains end apart, which is the
 /// preference this always had.
-fn answering(work: &Work) -> Result<Answering> {
-    Ok(answering_among(work, workspace::all()?))
-}
-
-/// [`answering`], over records the caller already read.
-fn answering_among(work: &Work, records: Vec<workspace::Record>) -> Answering {
-    let held: Vec<workspace::Record> = records
-        .into_iter()
+fn answering_among(work: &Work, records: &[workspace::Record]) -> Answering {
+    let held: Vec<&workspace::Record> = records
+        .iter()
         .filter(|record| record.identity == work.identity && record.branch == work.branch)
         .collect();
     let mut broken = None;
     let mut ends = Vec::new();
-    for record in &held {
+    for &record in &held {
         match workspace::newest(record) {
             Ok(end) => ends.push(end),
             Err(why) => {
@@ -1330,10 +1330,10 @@ fn landing_asking(
     let scope = repo
         .map(|repo| store::resolve(registry, repo).map(|resolution| resolution.key))
         .transpose()?;
-    let mut notes = Vec::new();
-    let streams = recorded_streams(&mut notes)?;
+    let sessions = Sessions::default();
+    let streams = streams_answering(&[reference], &sessions)?;
     landing_among(
-        &mut Grounds::new(registry, &streams),
+        &mut Grounds::new(registry, streams, &sessions),
         reference,
         scope.as_deref(),
         asking,
@@ -1361,9 +1361,9 @@ pub(crate) fn landings_within(
 ) -> Result<Vec<Result<Landed>>> {
     store::resolving_once(registry, || {
         let scope = store::resolve(registry, repo)?.key;
-        let mut notes = Vec::new();
-        let streams = recorded_streams(&mut notes)?;
-        let mut grounds = Grounds::new(registry, &streams);
+        let sessions = Sessions::default();
+        let streams = streams_answering(references, &sessions)?;
+        let mut grounds = Grounds::new(registry, streams, &sessions);
         Ok(landings_among(&mut grounds, references, &scope))
     })
 }
@@ -1401,7 +1401,13 @@ fn landings_among(
 /// read would have met.
 struct Grounds<'r> {
     registry: &'r Registry,
-    streams: &'r [Recorded],
+    /// The streams that can answer for the references asked about, and for the work each
+    /// turned out to name.
+    streams: Vec<Arc<Recorded>>,
+    /// The one reading of this host's records for the whole answer: which copies hold
+    /// the branch is decided from it, and so is which run a copy git will not read
+    /// belonged to.
+    sessions: &'r Sessions,
     /// Each identity's ground, keyed by the identity, once one reference reached it.
     identities: std::collections::BTreeMap<String, Ground>,
 }
@@ -1411,10 +1417,6 @@ struct Ground {
     resolution: Resolution,
     trailers: provenance::Trailers,
     base: Ref,
-    /// The one reading of this host's records for the whole answer: which copies hold
-    /// the branch is decided from it, and so is which run a copy git will not read
-    /// belonged to.
-    sessions: Vec<workspace::Record>,
     /// The store every copy is asked through, read once: it is the checkout every
     /// publication fast-forwards, so a landing's evidence is in it whether or not the
     /// copy holding the branch has fetched since.
@@ -1422,10 +1424,11 @@ struct Ground {
 }
 
 impl<'r> Grounds<'r> {
-    fn new(registry: &'r Registry, streams: &'r [Recorded]) -> Self {
+    fn new(registry: &'r Registry, streams: Vec<Arc<Recorded>>, sessions: &'r Sessions) -> Self {
         Grounds {
             registry,
             streams,
+            sessions,
             identities: std::collections::BTreeMap::new(),
         }
     }
@@ -1438,7 +1441,7 @@ impl<'r> Grounds<'r> {
             let base = Ref::from_git(git::default_branch(&resolution.publication, "origin")?);
             // A listing this host cannot read refuses here rather than turning into a
             // finding that says nobody owns the torn clone.
-            let sessions = workspace::all()?;
+            self.sessions.get()?;
             let lent = git::objects_dir(&resolution.publication).ok();
             self.identities.insert(
                 identity.to_owned(),
@@ -1446,7 +1449,6 @@ impl<'r> Grounds<'r> {
                     resolution,
                     trailers,
                     base,
-                    sessions,
                     lent,
                 },
             );
@@ -1464,7 +1466,7 @@ fn landing_among(
 ) -> Result<LandingOf> {
     let hosting = asking.late_merge;
     let registry = grounds.registry;
-    let streams = grounds.streams;
+    let listed = grounds.sessions;
     // Kept apart from the stream notes: what this hands its caller is the list of
     // *copies* git would not read, and a caller deciding whether an undecided landing
     // is safe to act on is asking about those and nothing else.
@@ -1472,21 +1474,24 @@ fn landing_among(
     let Resolved { work, attested, .. } = resolve(
         registry,
         reference,
-        streams,
+        &mut grounds.streams,
+        listed,
         within,
         asking.attesting,
         &mut unreadable,
     )?;
+    let streams = grounds.streams.clone();
+    let streams = streams.as_slice();
     let _reads = crate::checkout_reads::identity(&work.identity)?;
     let Ground {
         resolution,
         trailers,
         base,
-        sessions,
         lent,
     } = grounds.of(&work.identity)?;
+    let sessions = listed.get()?;
     let holders = holders_of(registry, resolution, &work.branch, sessions)?;
-    let answering = answering_among(&work, sessions.clone());
+    let answering = answering_among(&work, sessions);
     let held_by = answering
         .session
         .as_ref()
@@ -1604,8 +1609,12 @@ fn reported(
     within: Option<&str>,
     hosting: &dyn Hosting,
 ) -> Result<Report> {
-    let mut notes = Vec::new();
-    let streams = recorded_streams(&mut notes)?;
+    let listed = Sessions::default();
+    let (mut streams, mut notes) = addresses::with(|every| {
+        let asked = asked_about(&[reference], &listed);
+        let known = listed.get().unwrap_or_default();
+        Ok((every.about(&asked, known), every.notes().to_vec()))
+    })?;
     let Resolved {
         work,
         kind,
@@ -1613,7 +1622,8 @@ fn reported(
     } = resolve(
         registry,
         reference,
-        &streams,
+        &mut streams,
+        &listed,
         within,
         Some(hosting),
         &mut notes,
@@ -1633,13 +1643,13 @@ fn reported(
     // the branch is decided from it, and so is which run a copy git will not read
     // belonged to. A listing this host cannot read refuses here rather than turning
     // into a finding that says nobody owns the torn clone.
-    let sessions = workspace::all()?;
-    let holders = holders_of(registry, &resolution, &work.branch, &sessions)?;
+    let sessions = listed.get()?;
+    let holders = holders_of(registry, &resolution, &work.branch, sessions)?;
     // The store every copy is asked through, read once: it is the checkout every
     // publication fast-forwards, so a landing's evidence is in it whether or not the
     // copy holding the branch has fetched since.
     let lent = git::objects_dir(&resolution.publication).ok();
-    let answering = answering(&work)?;
+    let answering = answering_among(&work, sessions);
     let session = answering.session.clone().map(|record| SessionReport {
         token: record.token.clone(),
         state: record.state,
@@ -1677,7 +1687,7 @@ fn reported(
             work: &work,
             recorded: &told.recorded,
             trailers: &trailers,
-            sessions: &sessions,
+            sessions,
         },
     );
     notes.extend(unread);
@@ -1994,7 +2004,8 @@ impl HostAnswer {
 
 /// Ask the host what the change request is doing, never failing over the answer.
 ///
-/// Two calls, and each failure is captured rather than raised: an unauthenticated
+/// Three reads, which a host that can answers from one request
+/// ([`crate::host::in_one_read`]), and each failure is captured rather than raised: an unauthenticated
 /// or unreachable host is a section of this report that is unavailable, not a
 /// command that produces nothing. A local identity has no host at all, which is
 /// the same shape of gap and says so in the same place.
@@ -2007,7 +2018,13 @@ fn ask_the_host(identity: &str, branch: &str, base: &str, hosting: &dyn Hosting)
         ));
     };
     let _about = crate::usage::about(identity, Some(branch));
-    let host = match hosting.for_repo(&slug) {
+    crate::host::in_one_read(|| ask_of(&slug, branch, base, hosting))
+}
+
+/// [`ask_the_host`], of the repository the host names `slug`.
+fn ask_of(slug: &str, branch: &str, base: &str, hosting: &dyn Hosting) -> HostAnswer {
+    let unasked = |because: String| HostAnswer::Unasked { because };
+    let host = match hosting.for_repo(slug) {
         Ok(host) => host,
         Err(error) => return unasked(error.to_string()),
     };
@@ -2246,7 +2263,7 @@ fn holders_of(
 ) -> Result<Vec<Holder>> {
     let mut holders = Vec::new();
     let _reads = crate::checkout_reads::identity(&resolution.key)?;
-    for path in workspace::checkouts_of(registry, resolution)? {
+    for path in workspace::checkouts_among(registry, resolution, sessions) {
         if !git::is_repo(&path) || !git::branch_exists(&path, branch) {
             continue;
         }
@@ -2848,7 +2865,7 @@ fn newest<T>(recorded: impl Iterator<Item = Stamped<T>>) -> Option<Stamped<T>> {
 /// what a stream decides here is which change request a branch has and what its merge path
 /// said, and reporting "could not look" as "there is none" is how a report about half
 /// the record reads as a report about all of it.
-pub(crate) fn recorded_streams(notes: &mut Vec<String>) -> Result<Vec<Recorded>> {
+pub(crate) fn recorded_streams(notes: &mut Vec<String>) -> Result<Vec<Arc<Recorded>>> {
     recorded_streams_whole(notes).map(|(streams, _)| streams)
 }
 
@@ -2863,14 +2880,54 @@ pub(crate) enum Listing {
 
 /// The same, and whether the directory itself was listed whole: a stream that could
 /// not even be listed is one no reader can say anything about, or say is unchanged.
-pub(crate) fn recorded_streams_whole(notes: &mut Vec<String>) -> Result<(Vec<Recorded>, Listing)> {
-    listed_streams(notes, &mut |directory, token, notes| {
-        read_stream(directory, token, notes)
-    })
+pub(crate) fn recorded_streams_whole(
+    notes: &mut Vec<String>,
+) -> Result<(Vec<Arc<Recorded>>, Listing)> {
+    listed_streams(notes, &mut whole_stream)
+}
+
+/// One stream read now, and whether anything of it could not be.
+fn whole_stream(directory: &Path, token: &str, notes: &mut Vec<String>) -> Arc<Recorded> {
+    let before = notes.len();
+    let mut record = read_stream(directory, token, notes);
+    record.gaps = notes.len() > before;
+    Arc::new(record)
 }
 
 /// What this process has parsed of each stream it has listed.
-static REMEMBERED: crate::remembered::Files<Recorded> = crate::remembered::Files::new();
+static REMEMBERED: crate::remembered::Files<Arc<Recorded>> = crate::remembered::Files::new();
+
+/// One stream, from what this process parsed of it where its file is still that file. One
+/// read with a gap is never kept, so its notes are written at every read of it.
+fn taken_stream(
+    directory: &Path,
+    token: &str,
+    tally: &mut crate::remembered::Tally,
+    notes: &mut Vec<String>,
+) -> Arc<Recorded> {
+    let path = directory.join(format!("{token}.ndjson"));
+    let read = REMEMBERED.take(&path, tally, || {
+        let record = whole_stream(directory, token, notes);
+        Ok::<_, std::convert::Infallible>(match record.gaps {
+            false => crate::remembered::Parsed::Whole(record),
+            true => crate::remembered::Parsed::Partial(record),
+        })
+    });
+    match read {
+        Ok(record) => record,
+    }
+}
+
+/// [`taken_stream`], for a reader with nowhere to say what it could not read.
+#[cfg(unix)]
+fn remembered_stream(directory: &Path, token: &str) -> Arc<Recorded> {
+    taken_stream(
+        directory,
+        token,
+        &mut crate::remembered::Tally::default(),
+        &mut Vec::new(),
+    )
+}
 
 /// [`recorded_streams_whole`], for a caller that lists the streams again and again in
 /// one process: a stream whose file has not changed since this process last read it is
@@ -2878,23 +2935,12 @@ static REMEMBERED: crate::remembered::Files<Recorded> = crate::remembered::Files
 /// from what was kept beside the streams.
 pub(crate) fn recorded_streams_remembered(
     notes: &mut Vec<String>,
-) -> Result<(Vec<Recorded>, Listing, crate::remembered::Tally)> {
+) -> Result<(Vec<Arc<Recorded>>, Listing, crate::remembered::Tally)> {
     let mut tally = crate::remembered::Tally::default();
     let mut listed = Vec::new();
     let (streams, listing) = listed_streams(notes, &mut |directory, token, notes| {
-        let path = directory.join(format!("{token}.ndjson"));
-        listed.push(path.clone());
-        let read = REMEMBERED.take(&path, &mut tally, || {
-            let before = notes.len();
-            let record = read_stream(directory, token, notes);
-            Ok::<_, std::convert::Infallible>(match notes.len() == before {
-                true => crate::remembered::Parsed::Whole(record),
-                false => crate::remembered::Parsed::Partial(record),
-            })
-        });
-        match read {
-            Ok(record) => record,
-        }
+        listed.push(directory.join(format!("{token}.ndjson")));
+        taken_stream(directory, token, &mut tally, notes)
     })?;
     if listing == Listing::Whole {
         REMEMBERED.forget_unlisted(&home::streams_dir()?, &listed);
@@ -2902,17 +2948,23 @@ pub(crate) fn recorded_streams_remembered(
     Ok((streams, listing, tally))
 }
 
-/// Every stream the directory lists, each read by `read`, and whether the directory
-/// was listed whole.
-fn listed_streams(
-    notes: &mut Vec<String>,
-    read: &mut dyn FnMut(&Path, &str, &mut Vec<String>) -> Recorded,
-) -> Result<(Vec<Recorded>, Listing)> {
-    let directory = home::streams_dir()?;
-    let entries = match std::fs::read_dir(&directory) {
+/// The streams directory's own listing.
+struct Listed {
+    /// Every stream it holds, in order.
+    tokens: Vec<String>,
+    listing: Listing,
+}
+
+/// The streams `directory` holds, and a note for each thing that could not be listed.
+fn listed_tokens(directory: &Path, notes: &mut Vec<String>) -> Listed {
+    let none = |listing| Listed {
+        tokens: Vec::new(),
+        listing,
+    };
+    let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((Vec::new(), Listing::Whole))
+            return none(Listing::Whole)
         }
         Err(failure) => {
             notes.push(format!(
@@ -2920,7 +2972,7 @@ fn listed_streams(
                  recorded is in this report",
                 directory.display()
             ));
-            return Ok((Vec::new(), Listing::Partial));
+            return none(Listing::Partial);
         }
     };
     let listed = notes.len();
@@ -2947,20 +2999,33 @@ fn listed_streams(
         }
     }
     tokens.sort();
-    let listing = match notes.len() == listed {
-        true => Listing::Whole,
-        false => Listing::Partial,
-    };
-    let streams = tokens
-        .into_iter()
-        .map(|token| {
-            let before = notes.len();
-            let mut record = read(&directory, &token, notes);
-            record.gaps = notes.len() > before;
-            record
-        })
+    Listed {
+        tokens,
+        listing: match notes.len() == listed {
+            true => Listing::Whole,
+            false => Listing::Partial,
+        },
+    }
+}
+
+/// How a listing reads one stream: by its directory and name, adding what it could not
+/// read to the notes.
+type ReadsOne<'r> = dyn FnMut(&Path, &str, &mut Vec<String>) -> Arc<Recorded> + 'r;
+
+/// Every stream the directory lists, each read by `read`, and whether the directory
+/// was listed whole.
+fn listed_streams(
+    notes: &mut Vec<String>,
+    read: &mut ReadsOne<'_>,
+) -> Result<(Vec<Arc<Recorded>>, Listing)> {
+    let directory = home::streams_dir()?;
+    let listed = listed_tokens(&directory, notes);
+    let streams = listed
+        .tokens
+        .iter()
+        .map(|token| read(&directory, token, notes))
         .collect();
-    Ok((streams, listing))
+    Ok((streams, listed.listing))
 }
 
 /// The streams the branch-keyed verbs record a branch under: each verb's prefix and
@@ -2975,8 +3040,7 @@ pub(crate) mod keyed {
         Preserve,
     }
 
-    /// Every verb, for the stream index that only Unix keeps.
-    #[cfg(unix)]
+    /// Every verb.
     pub(crate) const ALL: [Verb; 3] = [Verb::PublishBranch, Verb::Recover, Verb::Preserve];
 
     impl Verb {
@@ -3002,6 +3066,131 @@ pub(crate) mod keyed {
     }
 }
 
+/// What `references` ask of the streams: each may be a change request's address, a session,
+/// a branch, or a commit, and is asked about as every one of those its spelling allows.
+///
+/// A listing of the records that is refused adds no session's branch here: whatever reads
+/// those records next refuses for it.
+fn asked_about(references: &[&str], sessions: &Sessions) -> About {
+    let mut about = About::default();
+    for reference in references {
+        if reference.starts_with("http://") || reference.starts_with("https://") {
+            about.changes.insert((*reference).to_owned());
+            continue;
+        }
+        about.branches.insert((*reference).to_owned());
+        let held = sessions.get().unwrap_or_default();
+        about.branches.extend(
+            held.iter()
+                .find(|record| *record.token == **reference)
+                .map(|record| record.branch.to_string()),
+        );
+        if reference.len() >= 7 && reference.chars().all(|c| c.is_ascii_hexdigit()) {
+            about.commits.insert(reference.to_ascii_lowercase());
+        }
+    }
+    about
+}
+
+/// Every stream that can answer a landing read of `references`.
+///
+/// A branch or a session is answered from the index this process keeps; an address or a
+/// commit from what each stream names, which every stream is held to first
+/// ([`addresses`]). Either way the answer is the one a read of every stream gives.
+fn streams_answering(references: &[&str], sessions: &Sessions) -> Result<Vec<Arc<Recorded>>> {
+    let asked = asked_about(references, sessions);
+    let listed = sessions.get().unwrap_or_default();
+    if asked.changes.is_empty() && asked.commits.is_empty() {
+        let branches: BTreeSet<&str> = asked.branches.iter().map(String::as_str).collect();
+        let named = named_for(&branches, listed);
+        if let Some(streams) = kept_about(&Wanted::Branches(&branches), &named)? {
+            return Ok(streams);
+        }
+    }
+    addresses::with(|every| Ok(every.about(&asked, listed)))
+}
+
+/// Every stream about one branch, whichever repository has it.
+pub(crate) fn streams_of(branch: &str) -> Result<Vec<Arc<Recorded>>> {
+    let branches = BTreeSet::from([branch]);
+    let sessions = workspace::all_shared().unwrap_or_default();
+    let named = named_for(&branches, &sessions);
+    match kept_about(&Wanted::Branches(&branches), &named)? {
+        Some(streams) => Ok(streams),
+        None => recorded_streams(&mut Vec::new()),
+    }
+}
+
+/// Every stream about one repository: the ones that named it first, the ones its
+/// `sessions` wrote, the ones a branch-keyed verb wrote under a name of one of its
+/// branches, and the ones that could not say whose they are.
+pub(crate) fn streams_of_identity(
+    identity: &str,
+    sessions: &[workspace::Record],
+) -> Result<Vec<Arc<Recorded>>> {
+    let own = sessions.iter().filter(|record| record.identity == identity);
+    let branches: BTreeSet<&str> = own.map(|record| &*record.branch).collect();
+    let named = named_for(&branches, sessions);
+    match kept_about(&Wanted::Identity(identity), &named)? {
+        Some(streams) => Ok(streams),
+        None => recorded_streams(&mut Vec::new()),
+    }
+}
+
+/// Every stream that records opening the change request at `url`.
+fn streams_opening(url: &str) -> Result<Vec<Arc<Recorded>>> {
+    let asked = About {
+        changes: BTreeSet::from([url.to_owned()]),
+        ..About::default()
+    };
+    addresses::with(|every| Ok(every.about(&asked, &[])))
+}
+
+/// Every stream `relevant_streams` matches by name for one of `branches`, whatever it
+/// says: the branch-keyed verbs' spellings, and each session's own.
+fn named_for(branches: &BTreeSet<&str>, sessions: &[workspace::Record]) -> BTreeSet<String> {
+    let mut named: BTreeSet<String> = branches
+        .iter()
+        .flat_map(|branch| keyed::ALL.iter().map(|verb| verb.stream(branch)))
+        .collect();
+    for record in sessions {
+        if branches.contains(&*record.branch) {
+            named.insert(record.token.to_string());
+            named.extend(record.retried_by.iter().map(ToString::to_string));
+        }
+    }
+    named
+}
+
+/// The streams the index this process keeps has for `wanted` and by the names in `named`,
+/// or `None` where it cannot say.
+#[cfg(unix)]
+fn kept_about(wanted: &Wanted<'_>, named: &BTreeSet<String>) -> Result<Option<Vec<Arc<Recorded>>>> {
+    let root = home::root()
+        .ok()
+        .map(|root| root.join("cache/recoverable/v1"));
+    let directory = home::streams_dir()?;
+    Ok(streams_index::kept::about(
+        &directory,
+        root.as_deref(),
+        wanted,
+        named,
+    ))
+}
+
+/// Which streams a read wants, where nothing keeps an index to find them in.
+#[cfg(not(unix))]
+#[allow(dead_code)]
+enum Wanted<'w> {
+    Branches(&'w BTreeSet<&'w str>),
+    Identity(&'w str),
+}
+
+#[cfg(not(unix))]
+fn kept_about(_: &Wanted<'_>, _: &BTreeSet<String>) -> Result<Option<Vec<Arc<Recorded>>>> {
+    Ok(None)
+}
+
 /// Read only selected provenance, from the streams that can be about what was
 /// selected.
 ///
@@ -3021,7 +3210,7 @@ pub(crate) mod keyed {
 pub(crate) fn recorded_streams_about(
     wanted: Option<&BTreeSet<(String, String)>>,
     sessions: &[crate::workspace::Record],
-) -> Result<Vec<Recorded>> {
+) -> Result<Vec<Arc<Recorded>>> {
     let Some(wanted) = wanted else {
         return recorded_streams(&mut Vec::new());
     };
@@ -3062,17 +3251,25 @@ pub(crate) fn recorded_streams_about(
     streams_index::relist(&directory, root.as_deref(), &listed, about)
 }
 
+pub(crate) mod addresses;
+use addresses::About;
+#[cfg(unix)]
+use streams_index::kept::Wanted;
+
 /// The two documents [`recorded_streams_about`] narrows its reads with.
 #[cfg(unix)]
 mod streams_index {
     use std::collections::{BTreeMap, BTreeSet};
     use std::os::unix::fs::MetadataExt;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use serde::{Deserialize, Serialize};
 
     use super::{read_stream, recorded_streams, Recorded};
     use crate::error::Result;
+
+    pub(super) mod kept;
 
     /// The shape of every document here. A document of any other is rebuilt.
     ///
@@ -3097,7 +3294,26 @@ mod streams_index {
         inode: u64,
     }
 
+    /// Now, as a [`Stamp`]'s times are written.
+    fn now_in_nanoseconds() -> i128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| i128::try_from(now.as_nanos()).unwrap_or(i128::MAX))
+    }
+
     impl Stamp {
+        /// Whether the file was last written long enough before `at` that a later write
+        /// cannot share its times.
+        fn settled(&self, at: i128) -> bool {
+            let settled = i128::try_from(SETTLED.as_nanos()).unwrap_or(i128::MAX);
+            at - self.modified.max(self.changed) >= settled
+        }
+
+        /// Whether `now` is this same file, longer: what an append makes of it.
+        fn grew_to(&self, now: &Self) -> bool {
+            (self.device, self.inode) == (now.device, now.inode) && self.len < now.len
+        }
+
         fn of(meta: &std::fs::Metadata) -> Self {
             Self {
                 len: meta.len(),
@@ -3132,10 +3348,7 @@ mod streams_index {
 
         /// Whether a later change to the directory is certain to move this stamp.
         fn settled(&self) -> bool {
-            let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
-                return false;
-            };
-            let now = i128::try_from(now.as_nanos()).unwrap_or(i128::MAX);
+            let now = now_in_nanoseconds();
             let settled = i128::try_from(SETTLED.as_nanos()).unwrap_or(i128::MAX);
             now - self.modified >= settled && now - self.changed >= settled
         }
@@ -3351,7 +3564,7 @@ mod streams_index {
             wanted: &BTreeSet<(String, String)>,
             named: &BTreeSet<String>,
             about: &(impl Fn(Option<&String>, Option<&String>, &str) -> bool + Sync),
-        ) -> Option<Vec<Recorded>> {
+        ) -> Option<Vec<Arc<Recorded>>> {
             let mut shards: BTreeMap<&str, Shard> = BTreeMap::new();
             for (identity, _) in wanted {
                 if shards.contains_key(identity.as_str()) {
@@ -3415,10 +3628,7 @@ mod streams_index {
                 .filter(|token| crate::ids::is_safe_name(token))
                 .collect();
             let parsed = crate::vcs::concurrently(&candidates, |token| {
-                let mut gap_notes = Vec::new();
-                let mut record = read_stream(directory, token, &mut gap_notes);
-                record.gaps = !gap_notes.is_empty();
-                record
+                super::whole_stream(directory, token, &mut Vec::new())
             });
             Some(
                 parsed
@@ -3442,7 +3652,7 @@ mod streams_index {
         root: Option<&Path>,
         listed: &Listed,
         about: impl Fn(Option<&String>, Option<&String>, &str) -> bool + Sync,
-    ) -> Result<Vec<Recorded>> {
+    ) -> Result<Vec<Arc<Recorded>>> {
         // Asked before the listing: a directory that moves while it is listed then
         // fails to match it, and the next read lists it again.
         let settled = listed.settled();
@@ -3458,7 +3668,7 @@ mod streams_index {
             Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(_) => return recorded_streams(&mut Vec::new()),
         };
-        let mut kept: Vec<Recorded> = Vec::new();
+        let mut kept: Vec<Arc<Recorded>> = Vec::new();
         let mut notes = Vec::new();
         let mut unindexed: Vec<Stream> = Vec::new();
         let mut tokens: Vec<(Stream, std::fs::Metadata)> = Vec::new();
@@ -3486,7 +3696,7 @@ mod streams_index {
             };
             let Ok(meta) = entry.metadata() else {
                 // Unstattable: read it the way v0.42.0 would, gap and all.
-                kept.push(read_stream(directory, &token.0, &mut notes));
+                kept.push(Arc::new(read_stream(directory, &token.0, &mut notes)));
                 unindexed.push(token);
                 continue;
             };
@@ -3517,10 +3727,7 @@ mod streams_index {
             // llmlint: ignore[changed_behavior_has_e2e] unchanged by parsing in parallel:
             // these notes only mark a stream as having a gap, as the one `notes` list did
             // before, and `recoverable` has nowhere to report them (see `vcs::collected`).
-            let mut gap_notes = Vec::new();
-            let mut record = read_stream(directory, &token.0, &mut gap_notes);
-            record.gaps = !gap_notes.is_empty();
-            Some(record)
+            Some(super::whole_stream(directory, &token.0, &mut Vec::new()))
         });
         let mut fresh: BTreeMap<Stream, Attributed> = BTreeMap::new();
         for ((token, stamp, known), record) in stamped.into_iter().zip(parsed) {
@@ -3629,7 +3836,7 @@ mod streams_index {
 pub(crate) fn recorded_streams_about(
     _wanted: Option<&BTreeSet<(String, String)>>,
     _sessions: &[crate::workspace::Record],
-) -> Result<Vec<Recorded>> {
+) -> Result<Vec<Arc<Recorded>>> {
     recorded_streams(&mut Vec::new())
 }
 
@@ -4033,8 +4240,7 @@ pub(crate) fn landing_record(
     identity: &str,
     branch: &str,
 ) -> Result<(Option<String>, Option<String>)> {
-    let mut notes = Vec::new();
-    let streams = recorded_streams(&mut notes)?;
+    let streams = streams_of(branch)?;
     let work = Work {
         identity: identity.to_owned(),
         branch: Ref::try_from(branch.to_owned()).map_err(|reason| Error::Invalid {
@@ -4054,8 +4260,7 @@ pub(crate) fn landing_record(
 /// Every branch this host's `change-opened` records say the change request at `url`
 /// carries, each with when it was recorded.
 pub(crate) fn opened_heads(url: &str) -> Result<Vec<(String, String)>> {
-    let mut notes = Vec::new();
-    Ok(recorded_streams(&mut notes)?
+    Ok(streams_opening(url)?
         .into_iter()
         .filter_map(|record| {
             let opened = record
@@ -4074,8 +4279,7 @@ pub(crate) fn opened_heads(url: &str) -> Result<Vec<(String, String)>> {
 /// Where a check read after a publication's watch ended is recorded: the session that
 /// opened the change request, beside the checks its own watch recorded.
 pub(crate) fn opened_stream(url: &str) -> Result<Option<String>> {
-    let mut notes = Vec::new();
-    Ok(recorded_streams(&mut notes)?
+    Ok(streams_opening(url)?
         .into_iter()
         .filter_map(|record| {
             let opened = record
@@ -4083,7 +4287,7 @@ pub(crate) fn opened_stream(url: &str) -> Result<Option<String>> {
                 .values()
                 .filter_map(|proofs| proofs.opened.as_ref())
                 .find(|opened| opened.value.url == url)?;
-            Some((String::from(opened.at.clone()), record.token))
+            Some((String::from(opened.at.clone()), record.token.clone()))
         })
         .max_by(|left, right| left.0.cmp(&right.0))
         .map(|(_, token)| token))
@@ -4092,7 +4296,7 @@ pub(crate) fn opened_stream(url: &str) -> Result<Option<String>> {
 /// The streams that recorded this work: the session's own, and the deterministic
 /// ones the two branch-keyed verbs write.
 fn relevant_streams<'a>(
-    streams: &'a [Recorded],
+    streams: &'a [Arc<Recorded>],
     identity: &str,
     branch: &str,
     session: Option<&str>,
@@ -4116,6 +4320,7 @@ fn relevant_streams<'a>(
                 || (record.branch.as_deref() == Some(branch)
                     && record.identity.as_deref() == Some(identity))
         })
+        .map(Arc::as_ref)
         .collect()
 }
 
@@ -4126,7 +4331,7 @@ fn relevant_streams<'a>(
 /// branch, and a change request that was one thing in one report and another in the
 /// other is exactly the disagreement the report exists to end.
 pub(crate) fn recorded_for(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     session: Option<&str>,
@@ -4166,7 +4371,7 @@ fn counts_for(
 /// The streams about one branch: [`relevant_streams`], and the stream of each of the
 /// `sessions` of that identity which recorded the branch.
 fn publication_streams<'a>(
-    streams: &'a [Recorded],
+    streams: &'a [Arc<Recorded>],
     identity: &str,
     branch: &str,
     sessions: &[String],
@@ -4174,6 +4379,7 @@ fn publication_streams<'a>(
     let named = relevant_streams(streams, identity, branch, None);
     streams
         .iter()
+        .map(Arc::as_ref)
         .filter(|record| {
             sessions.contains(&record.token)
                 || named.iter().any(|kept| std::ptr::eq(*kept, *record))
@@ -4189,7 +4395,7 @@ fn publication_streams<'a>(
 /// as well as by content, and a branch-keyed verb's stream can hold another branch's
 /// push. A `change-opened` naming no head cannot answer this; the push it follows does.
 pub(crate) fn pushed_heads(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     sessions: &[String],
@@ -4274,7 +4480,7 @@ pub(crate) fn own_change_queued_to_land(token: &str, identity: &str) -> Option<O
 /// Says that one was opened and nothing about which commit: only a commit a record
 /// names can cover a tip ([`pushed_heads`]).
 pub(crate) fn opened_change_recorded(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     sessions: &[String],
@@ -4290,7 +4496,7 @@ pub(crate) fn opened_change_recorded(
 /// The tokens of the streams that record publishing one branch of one identity: an
 /// accepted push of it, or a change request opened for it.
 pub(crate) fn publishing_streams(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     sessions: &[String],
@@ -4332,7 +4538,7 @@ fn preserved_in(relevant: &[&Recorded], branch: &str) -> Option<OnOrigin> {
 /// reports the same fact per row, and a branch that was on its origin in one report and
 /// nowhere in the other would be exactly the disagreement these readers exist to end.
 pub(crate) fn preserved_for(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     session: Option<&str>,
@@ -4352,7 +4558,7 @@ pub(crate) fn preserved_for(
 /// host itself preserved is what keeps the report saying what it said before, and adds
 /// nothing else to it: a branch no `branch-preserved` names is listed exactly as it
 /// always was.
-pub(crate) fn preserved_branches(streams: &[Recorded], identity: &str) -> BTreeSet<String> {
+pub(crate) fn preserved_branches(streams: &[Arc<Recorded>], identity: &str) -> BTreeSet<String> {
     streams
         .iter()
         .filter(|record| record.identity.as_deref() == Some(identity))
@@ -4363,7 +4569,7 @@ pub(crate) fn preserved_branches(streams: &[Recorded], identity: &str) -> BTreeS
 
 /// Every supersession of one branch this host's streams record, oldest first.
 pub(crate) fn supersessions(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
 ) -> Vec<crate::retire::SupersessionRecord> {
@@ -4379,7 +4585,7 @@ pub(crate) fn supersessions(
 
 /// The newest retirement of one branch this host's streams record.
 pub(crate) fn retirement_of(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
 ) -> Option<crate::retire::RetiredRecord> {
@@ -4393,7 +4599,7 @@ pub(crate) fn retirement_of(
 
 /// Every identity whose streams record a retirement of a branch of this name, for
 /// resolving a branch nothing holds any more.
-fn retired_under(streams: &[Recorded], branch: &Ref, within: Option<&str>) -> Vec<Work> {
+fn retired_under(streams: &[Arc<Recorded>], branch: &Ref, within: Option<&str>) -> Vec<Work> {
     let mut found: Vec<Work> = Vec::new();
     for record in streams {
         let Some(retired) = &record.retired else {
@@ -4427,7 +4633,7 @@ fn retired_under(streams: &[Recorded], branch: &Ref, within: Option<&str>) -> Ve
 /// the one asked about, so a URL whose own path settles the ambiguity is not refused
 /// for it.
 fn retired_landing(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     branch: &Ref,
     since: &Stamp,
     change: Option<&str>,
@@ -4482,8 +4688,9 @@ pub(crate) fn names_repository(url: &str, identity: &str) -> bool {
 /// that recorded retiring it after the landing.
 fn by_landing(
     registry: &Registry,
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     commit: &str,
+    sessions: &Sessions,
     within: Option<&str>,
 ) -> Result<Vec<Work>> {
     let commit = commit.to_ascii_lowercase();
@@ -4513,7 +4720,7 @@ fn by_landing(
                     true => vec![Work { identity, branch }],
                     false => Vec::new(),
                 },
-                None => match by_branch(registry, &branch, within)? {
+                None => match by_branch(registry, &branch, sessions, within)? {
                     held if held.is_empty() => retired_landing(
                         streams,
                         &branch,
@@ -4613,7 +4820,7 @@ pub(crate) struct OpenedChange {
 
 /// The newest change request recorded for one branch, where one is.
 pub(crate) fn opened_change(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     session: Option<&str>,
@@ -4647,7 +4854,7 @@ pub(crate) fn opened_change(
 /// not unchanged, it is unknown: one naming the branch, and one that could not say
 /// what it names at all, each answer `None`.
 pub(crate) fn recorded_digest(
-    streams: &[Recorded],
+    streams: &[Arc<Recorded>],
     identity: &str,
     branch: &str,
     session: Option<&str>,
@@ -4666,7 +4873,7 @@ pub(crate) fn recorded_digest(
 
 /// Every branch of one identity this host's streams name, which is where a pass over
 /// finished branches looks beside the session records.
-pub(crate) fn recorded_branches(streams: &[Recorded], identity: &str) -> BTreeSet<String> {
+pub(crate) fn recorded_branches(streams: &[Arc<Recorded>], identity: &str) -> BTreeSet<String> {
     let mut named = BTreeSet::new();
     for record in streams {
         if record.identity.as_deref() != Some(identity) {
@@ -4751,16 +4958,21 @@ impl Attested {
 ///
 /// `attesting` is the host a change request no stream here records is put to, where the
 /// caller has one: see [`attest`].
+///
+/// `streams` are the ones that can answer for the reference, and leave as the ones that can
+/// answer for the work: a commit some branch carries, and a change request only its host
+/// knows, name a branch nothing about the reference said.
 fn resolve(
     registry: &Registry,
     reference: &str,
-    streams: &[Recorded],
+    streams: &mut Vec<Arc<Recorded>>,
+    sessions: &Sessions,
     within: Option<&str>,
     attesting: Option<&dyn Hosting>,
     notes: &mut Vec<String>,
 ) -> Result<Resolved> {
     if reference.starts_with("http://") || reference.starts_with("https://") {
-        return change_url(registry, reference, streams, within, attesting).and_then(
+        return change_url(registry, reference, streams, sessions, within, attesting).and_then(
             |(work, attested)| {
                 Ok(Resolved {
                     work: in_scope(work, reference, within)?,
@@ -4784,7 +4996,7 @@ fn resolve(
     // Through the conversion that decides branch names, so what is searched for is a
     // ref rather than the part of a command line that sat where one would.
     if let Ok(named) = Ref::try_from(reference.to_owned()) {
-        let found = by_branch(registry, &named, within)?;
+        let found = by_branch(registry, &named, sessions, within)?;
         if !found.is_empty() {
             return one(found, reference, "branch")
                 .map(|work| Resolved::local(work, RefKind::Branch));
@@ -4798,15 +5010,16 @@ fn resolve(
         }
     }
     if reference.len() >= 7 && reference.chars().all(|c| c.is_ascii_hexdigit()) {
-        let landed = by_landing(registry, streams, reference, within)?;
+        let landed = by_landing(registry, streams, reference, sessions, within)?;
         if !landed.is_empty() {
             return one(landed, reference, "commit")
                 .map(|work| Resolved::local(work, RefKind::Commit));
         }
-        let found = by_commit(registry, reference, within, notes)?;
+        let found = by_commit(registry, reference, sessions, within, notes)?;
         if !found.is_empty() {
-            return one(found, reference, "commit")
-                .map(|work| Resolved::local(work, RefKind::Commit));
+            let work = one(found, reference, "commit")?;
+            hold_branch(streams, &work.branch)?;
+            return Ok(Resolved::local(work, RefKind::Commit));
         }
     }
     // A kind of its own, and the one place it is answered: a consumer that falls back
@@ -4831,6 +5044,17 @@ fn resolve(
             ),
         },
     })
+}
+
+/// Add every stream about `branch` to `streams`, in token order, leaving each one already
+/// there as it was read.
+fn hold_branch(streams: &mut Vec<Arc<Recorded>>, branch: &str) -> Result<()> {
+    for stream in streams_of(branch)? {
+        if let Err(at) = streams.binary_search_by(|held| held.token.cmp(&stream.token)) {
+            streams.insert(at, stream);
+        }
+    }
+    Ok(())
 }
 
 /// The work, where an explicit repository admits it — and a refusal naming both
@@ -4879,7 +5103,8 @@ fn one(found: Vec<Work>, reference: &str, spelling: &str) -> Result<Work> {
 fn change_url(
     registry: &Registry,
     url: &str,
-    streams: &[Recorded],
+    streams: &mut Vec<Arc<Recorded>>,
+    sessions: &Sessions,
     within: Option<&str>,
     attesting: Option<&dyn Hosting>,
 ) -> Result<(Work, Option<Attested>)> {
@@ -4897,9 +5122,8 @@ fn change_url(
         // falling back from one spelling to another routes on — unless the host the
         // repository is registered on attests that it landed.
         return match attesting {
-            Some(hosting) => {
-                attest(registry, url, hosting).map(|(work, attested)| (work, Some(attested)))
-            }
+            Some(hosting) => attest(registry, url, streams, hosting)
+                .map(|(work, attested)| (work, Some(attested))),
             None => Err(unrecorded(url, "")),
         };
     };
@@ -4952,7 +5176,7 @@ fn change_url(
     // the caller named, or else to the one the opening names. Searching every identity
     // under an explicit repository would refuse a name two of them hold as ambiguous,
     // for an ambiguity the caller has already resolved.
-    let mut found = by_branch(registry, &branch, within.or(owner.as_deref()))?;
+    let mut found = by_branch(registry, &branch, sessions, within.or(owner.as_deref()))?;
     // A landed branch is retired from every place that held it, and a branch-keyed
     // verb's stream still carries no identity — so where nothing holds the branch, the
     // record of its landing is what answers: a retirement of it this host wrote after
@@ -5021,7 +5245,12 @@ fn unrecorded(url: &str, why: &str) -> Error {
 /// does not carry — is still refused, as a reference naming no work here, with what the
 /// host said; and so is one whose repository is not registered or whose host could not
 /// be asked.
-fn attest(registry: &Registry, url: &str, hosting: &dyn Hosting) -> Result<(Work, Attested)> {
+fn attest(
+    registry: &Registry,
+    url: &str,
+    streams: &mut Vec<Arc<Recorded>>,
+    hosting: &dyn Hosting,
+) -> Result<(Work, Attested)> {
     let refuse = |why: String| unrecorded(url, &format!(", and {why}"));
     let Ok(parsed) = crate::review::ChangeUrl::parse(url) else {
         return Err(unrecorded(url, ""));
@@ -5106,6 +5335,8 @@ fn attest(registry: &Registry, url: &str, hosting: &dyn Hosting) -> Result<(Work
              can name the work it carried"
         ),
     })?;
+    // What this host's streams say of the work, as they say it before this read adds to them.
+    hold_branch(streams, &branch)?;
     // Kept as the landing it is, the way a standings read keeps one, so what answers is
     // a record of it rather than the host's word alone.
     let commit = crate::host::Sha(commit.as_str().to_owned());
@@ -5131,12 +5362,17 @@ fn attest(registry: &Registry, url: &str, hosting: &dyn Hosting) -> Result<(Work
 }
 
 /// Every identity holding a branch of this name.
-fn by_branch(registry: &Registry, branch: &Ref, within: Option<&str>) -> Result<Vec<Work>> {
+fn by_branch(
+    registry: &Registry,
+    branch: &Ref,
+    sessions: &Sessions,
+    within: Option<&str>,
+) -> Result<Vec<Work>> {
     let mut found = Vec::new();
     for identity in identities(registry, within) {
         let resolution = store::resolve(registry, &identity)?;
         let _reads = crate::checkout_reads::identity(&resolution.key)?;
-        for path in workspace::checkouts_of(registry, &resolution)? {
+        for path in workspace::checkouts_among(registry, &resolution, sessions.get()?) {
             if git::is_repo(&path) && git::branch_exists(&path, branch) {
                 found.push(Work {
                     identity: identity.clone(),
@@ -5157,6 +5393,7 @@ fn by_branch(registry: &Registry, branch: &Ref, within: Option<&str>) -> Result<
 fn by_commit(
     registry: &Registry,
     commit: &str,
+    sessions: &Sessions,
     within: Option<&str>,
     notes: &mut Vec<String>,
 ) -> Result<Vec<Work>> {
@@ -5164,12 +5401,12 @@ fn by_commit(
     // Read once and before a repository is opened, for the reason the landing read
     // above reads its own: a clone this search cannot read is named with the run it
     // belonged to, and a listing nobody got is refused rather than answered empty.
-    let sessions = workspace::all()?;
+    let listed = sessions.get()?;
     for identity in identities(registry, within) {
         let resolution = store::resolve(registry, &identity)?;
         let root = git::default_branch(&resolution.publication, "origin").ok();
         let _reads = crate::checkout_reads::identity(&resolution.key)?;
-        for path in workspace::checkouts_of(registry, &resolution)? {
+        for path in workspace::checkouts_among(registry, &resolution, sessions.get()?) {
             if !git::is_repo(&path) || !git::has_commit(&path, &crate::host::Sha(commit.to_owned()))
             {
                 continue;
@@ -5181,7 +5418,7 @@ fn by_commit(
             let branches = match git::branches(&path) {
                 Ok(branches) => branches,
                 Err(failure) => {
-                    notes.push(unreadable(&path, &failure.to_string(), &sessions));
+                    notes.push(unreadable(&path, &failure.to_string(), listed));
                     continue;
                 }
             };
@@ -5193,7 +5430,7 @@ fn by_commit(
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(failure) => {
-                        notes.push(unreadable(&path, &failure.to_string(), &sessions));
+                        notes.push(unreadable(&path, &failure.to_string(), listed));
                         break;
                     }
                 }

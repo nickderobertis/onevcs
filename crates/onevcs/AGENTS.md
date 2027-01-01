@@ -962,6 +962,37 @@ not a plain bare path — is left to git, so a network remote's HEAD is still an
 between two reads; `checkout_reads::an_in_process_landing_read_keeps_the_clone_it_read_until_it_completes`
 races the in-process read against a close.
 
+## A read opens the streams that can answer it, and no other
+
+A host keeps every finished session's stream, so what a read costs must not follow how many
+there are. Two indexes say which to open, and what a stream *says* is always taken from the
+stream (`status::REMEMBERED`, `remembered.rs`). Six things are easy to undo.
+
+- **`status/streams_index/kept.rs` is the branch index on disk, held in the process**, for
+  landing reads and `session_holders`. It stands while the streams directory does, because
+  a stream's first identity and branch never change. A stream that has not named both, or was
+  read with a gap, is looked at again at every ask: an append moves no directory.
+- **`status/addresses.rs` is for what a stream names later** — a change request, a landed
+  commit, what it says in all — and for `status`, which reports every gap. Every ask holds
+  every stream to all five parts of its `Stamp`, so "named nowhere" is only said after that.
+- **A reader given too few streams answers wrongly and silently.** One that asks a new
+  question of `&[Arc<Recorded>]` is given the streams that can answer it in `asked_about`,
+  `streams_of` or `streams_of_identity`; a branch a read only learns on the way — a commit's,
+  a host's word about a change request — is added by `hold_branch`, and for the host's before
+  its landing is recorded.
+- **Session records are only ever replaced by a rename** (`home::atomic_write`), which is why
+  the directory's stamp stands for `workspace::all_shared`. Writing one in place breaks it.
+- **`streams-stamps.json` stays at version 4 and `decisions/v1` as it is.** Engines running
+  earlier builds share both, and raising either makes the two rebuild each other's at every
+  read. What is new goes in a file of its own.
+- **`status` asks GitHub once** (`host::in_one_read`, `standings::github::open_from`), and only
+  where that one answer is whole; otherwise the REST reads answer as they always did.
+
+`tests/history-workload` holds all of it: each answer against a state root with nothing kept,
+after every write another process can make; what each read opens; the published 0.78.1 in turn
+over one root; and two budgets. Its `Host::replaces` is how a journey swaps a stream for one
+of the same size and time.
+
 ## A recovery read is answered from a record, and the record is rebuilt rather than trusted
 
 `decisions.rs` is `$ONEVCS_HOME/decisions/v1/`: one file per branch and one `streams.json`
@@ -974,9 +1005,16 @@ directory loses nothing but time. Five things are easy to undo.
   branches) and re-derives only the branches that names. A check that cannot be made
   (an unknown base commit, an unreadable stream) derives every branch it would cover.
 - **A warm read takes no turn** (`checkout_reads::unturned`), so one busy checkout cannot
-  stall the host's answer. Anything that must re-derive leaves that scope and waits.
+  stall the host's answer. Anything that must re-derive leaves that scope and waits, and a
+  wait for an identity's `onevcs-reads.lock` names the repository on stderr.
 - **The retirement class is recomputed every read**; only the derivation
-  (`Listing::verdict`, tip-keyed) is kept, and a `consulted` one never is.
+  (`Listing::verdict`, tip-keyed) is kept, and a `consulted` one never is. A landed record is
+  never re-derived, so a Full read keeps that branch's derivation under everything it read,
+  the base's tip included (`verdict::Store::beside_the_record`).
+- **The default detail is served too.** What only it shows is worked out from the row's two
+  commits and kept in `decisions/shown-v1/` (`decisions/shown.rs`); why a branch stopped is
+  said afresh. `Listing::origin` is the checkout's own base's digest, whatever base the branch
+  is judged against, because that is what a later read compares it with.
 - **A session-scoped read writes nothing**, because writing cost more than the read. The
   host read, a branch-filtered read, and `decisions::refresh` (close, publication,
   landing) write; refresh runs only where a host read has already started recording.

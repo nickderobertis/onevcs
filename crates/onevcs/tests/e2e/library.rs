@@ -6259,6 +6259,9 @@ fn a_change_merged_after_its_session_closed_is_recorded_by_the_next_status_with_
         crate::world::HeadAfter::Kept,
     );
 
+    // The status after the merge asks for the open change in one query, which is answered in
+    // this process; the baseline holds that query where it once held the REST listing.
+    let _host = world.serve_reviews("acme-corp/hosted");
     let after = report(&world, "feature/closes-late", Providers::real().hosting);
     assert_eq!(after["publication"]["landed"]["state"], "yes", "{after}");
     crate::call_baseline::assert_no_call_beyond(&world, "late-merge-status");
@@ -8414,8 +8417,16 @@ fn several_landings_read_together_load_the_store_and_resolve_the_repository_once
     });
     let n = references.len();
     assert_eq!(
-        apart, [n; 3],
+        apart[..2],
+        [n; 2],
         "read one at a time, the work grows with the {n} references"
+    );
+    // The streams directory is listed again only until its listing has settled, and the
+    // index this process keeps stands for it from then on.
+    assert!(
+        (1..=n).contains(&apart[2]),
+        "the streams were listed {} times over {n} reads",
+        apart[2]
     );
     let (together, partly_together) = measure(&|| {
         for answer in onevcs::landing_statuses(&references, &repo).expect("the repository resolves")

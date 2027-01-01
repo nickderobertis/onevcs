@@ -202,6 +202,16 @@ impl Store {
         })
     }
 
+    /// The verdicts a Full recovery read keeps of landed branches, beside the decision
+    /// record: made from this host's records alone, where the ones of [`open`](Self::open)
+    /// had a host to ask, and one branch has one file in each.
+    pub(crate) fn beside_the_record() -> Result<Self> {
+        Ok(Store {
+            directory: home::root()?.join("decisions/shown-v1/landed"),
+            unwritten: RefCell::new(Vec::new()),
+        })
+    }
+
     fn path(&self, identity: &str, branch: &str) -> PathBuf {
         self.directory.join(format!(
             "{}.json",

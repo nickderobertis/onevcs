@@ -1029,7 +1029,7 @@ fn unpublished_work(clone: &Path, landings: &Landings) -> Result<Vec<String>> {
 /// disagreement the tiers exist to end.
 struct Landings {
     registry: crate::registry::Registry,
-    streams: Vec<crate::status::Recorded>,
+    streams: Vec<std::sync::Arc<crate::status::Recorded>>,
     trailers: provenance::Trailers,
 }
 

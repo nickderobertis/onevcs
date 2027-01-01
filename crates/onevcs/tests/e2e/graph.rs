@@ -26,7 +26,7 @@ use crate::support::workspace_root;
 /// sweep runs. The live `onevcs-live` tier and the `onevcs-release-pr` and
 /// `onevcs-lint-llm-diff` journeys carry none; `workspace` holds the judged lint and the repo-level targets, which
 /// run in jobs of their own.
-const GATE_PROJECTS: [&str; 24] = [
+const GATE_PROJECTS: [&str; 25] = [
     "github-workflows",
     "onevcs",
     "onevcs-check-watch",
@@ -38,6 +38,7 @@ const GATE_PROJECTS: [&str; 24] = [
     "onevcs-export-cancellation",
     "onevcs-export-workload",
     "onevcs-graph",
+    "onevcs-history-workload",
     "onevcs-recovery",
     "onevcs-recovery-cost",
     "onevcs-pool-workload",
@@ -660,6 +661,32 @@ fn the_usage_action_s_journeys_run_again_for_what_they_read_and_not_for_its_budg
             ran(),
             before + usize::from(reads),
             "after a change to {path}"
+        );
+    }
+}
+
+#[test]
+fn the_history_workload_follows_what_its_reads_run_and_no_other_command() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("crates/onevcs/src/status/addresses.rs", true),
+        ("crates/onevcs/src/vcs.rs", true),
+        ("crates/onevcs-testing/src/history.rs", true),
+        ("scripts/ensure-released-onevcs.sh", true),
+        ("crates/onevcs/src/export.rs", false),
+        ("crates/onevcs/src/replace_branch.rs", false),
+        ("crates/onevcs-testing/src/remote.rs", false),
+    ] {
+        assert!(checkout.root.join(path).is_file(), "{path} is there");
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-history-workload"),
+            expected,
+            "a change to {path} selected {tasks:?}"
         );
     }
 }

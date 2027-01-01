@@ -56,11 +56,17 @@ _crate-bootstrap:
     @just _ensure-onebudgetspec
     @just _ensure-fuse
     @just _ensure-strace
+    @just _ensure-released-onevcs
     @cargo fetch --locked --quiet
 
 # The compatibility project's own provisioning (the `onevcs-compat:bootstrap` target).
 _compat-bootstrap:
     @cargo fetch --locked --quiet --manifest-path compat/Cargo.toml
+
+# The published onevcs the history workload runs beside this build over one state root.
+# Linux is where it is gated, and that journey refuses rather than skipping without it.
+_ensure-released-onevcs:
+    @[ "$(uname -s)" != "Linux" ] || bash scripts/ensure-released-onevcs.sh 0.78.1
 
 # One sweep journey mounts a filesystem of its own through `fusermount3`; Linux is
 # where it is gated. Provisioned here rather than in the workflow, so a clean clone
@@ -251,7 +257,7 @@ _usage-report-doc:
 scripts-suites := "test(/^(scripts|packaging|smoke|state_root|pool_maintenance)::/)"
 # `onevcs:test` — every crate's unit tests and every test binary not named below
 # (`recorded`, `onevcs-testing`'s `journeys`, `onevcs-usage`'s `record`).
-unit-tier := "not (binary(e2e) | binary(sessionless) | binary(contract) | binary(smoke) | binary(release_pr) | binary(lint_llm_diff) | binary(recovery-workload) | binary(export-workload) | binary(pool-workload) | binary(usage-workload))"
+unit-tier := "not (binary(e2e) | binary(sessionless) | binary(contract) | binary(smoke) | binary(release_pr) | binary(lint_llm_diff) | binary(recovery-workload) | binary(export-workload) | binary(pool-workload) | binary(usage-workload) | binary(history-workload))"
 # The GiB decoding bounds keep their own cache edge, with the same binary and
 # source module, so unrelated journeys do not repeat the expensive decoding.
 export-bounds-tier := "binary(e2e) & test(/^export::(extraction_depth_and_byte_limits_refuse_even_accepted_content_without_store_writes|the_export_decoding_budget_is_shared_across_files)$/)"
@@ -697,6 +703,22 @@ _usage-workload-budgets:
     @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
       || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
     @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/usage-workload/budgets.yaml --save-results budget-reports/usage-workload.json
+
+# What the reads a host command waits on cost over a host's history, and what each answers,
+# over the release binary. The measurement runs first and alone, so no journey is timed with it;
+# the `budgets` target judges the record it writes.
+_history-workload-test:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" cargo build -p onevcs --bin onevcs --example history_asks --release --locked --quiet
+    @just _history-workload-run 'test(/^budgets::/)'
+    @just _history-workload-run 'not test(/^budgets::/)'
+
+_history-workload-run filter:
+    @RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-D warnings" ONEVCS_HISTORY_WORKLOAD_BUILD="$PWD/target/release" cargo nextest run -p onevcs --test history-workload --locked --status-level fail -E {{quote(filter)}} {{coverage-script-no-tests}}
+
+_history-workload-budgets:
+    @[ -x "{{onebudgetspec-root}}/bin/onebudgetspec" ] \
+      || { echo "onebudgetspec {{onebudgetspec-version}} is missing; run 'just bootstrap', then retry" >&2; exit 1; }
+    @"{{onebudgetspec-root}}/bin/onebudgetspec" check crates/onevcs/tests/history-workload/budgets.yaml --save-results budget-reports/history-workload.json
 
 _usage-action-bootstrap:
     @npm ci --prefix actions/github-usage --ignore-scripts --no-audit --no-fund --silent \

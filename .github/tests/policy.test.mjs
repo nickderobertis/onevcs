@@ -337,6 +337,16 @@ const BUDGET_FILES = {
         report: "budget-reports/usage-workload.json",
         jobs: PER_CHANGE,
     },
+    "crates/onevcs/tests/history-workload/budgets.yaml": {
+        budgets: [
+            "onevcs-history-answer-seconds",
+            "onevcs-unrelated-history-read-growth",
+        ],
+        target: "onevcs-history-workload:budgets",
+        recipe: "_history-workload-budgets",
+        report: "budget-reports/history-workload.json",
+        jobs: PER_CHANGE,
+    },
     "actions/github-usage/budgets.yaml": {
         budgets: ["usage-action-added-requests"],
         target: "onevcs-usage-action:budgets",

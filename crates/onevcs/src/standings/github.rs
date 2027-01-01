@@ -39,7 +39,7 @@ use super::{
 };
 use crate::error::{invalid, Result};
 use crate::gh;
-use crate::host::{reported_time, reported_url, ChangeId, Check, Sha};
+use crate::host::{reported_time, reported_url, ChangeId, ChangeRequest, Check, Sha};
 use crate::publish::{checks_verdict, Declared};
 use crate::review::{github as review_github, ReadCost, ReadMarker, ReviewRead};
 
@@ -153,6 +153,144 @@ pub(crate) fn read(repo: &str, root: &str, changes: &[ChangeId]) -> Result<Chang
         }
     }
     Ok(ChangeStandings { standings, cost })
+}
+
+/// An open change request found by its branch, and what the query that found it read of it.
+pub(crate) struct OpenChange {
+    pub(crate) change: ChangeRequest,
+    pub(crate) draft: bool,
+    pub(crate) checks: Vec<Check>,
+}
+
+/// How many open change requests from one branch name into one base a read looks at: forks
+/// carry the name too, and only the repository's own is the branch asked about.
+const OPEN_FROM_PAGE: usize = 10;
+
+/// Every open change request from the repository's own branch `head` into `base`, newest
+/// first, with what the host's REST reads say of each — its draft state, its head, and
+/// every check on it with whether a merge into `base` requires it — in one request.
+///
+/// `None` where this one answer does not hold all of that: more change requests or checks
+/// than a page, or a declaration of what `base` requires that cannot be read whole. The
+/// rollup is asked nothing of `isRequired`, which takes a number nobody knows yet.
+pub(crate) fn open_from(repo: &str, head: &str, base: &str) -> Result<Option<Vec<OpenChange>>> {
+    let (owner, name) = repo
+        .split_once('/')
+        .ok_or_else(|| invalid(format!("{repo:?} does not name one repository")))?;
+    let asked = format!("query={}", open_from_query());
+    let raw = gh::invoke(&[
+        "api",
+        "graphql",
+        "-f",
+        &asked,
+        "-f",
+        &format!("owner={owner}"),
+        "-f",
+        &format!("name={name}"),
+        "-f",
+        &format!("head={head}"),
+        "-f",
+        &format!("base={base}"),
+    ])?;
+    let page = gh::json(&raw)?;
+    let data = page.get("data").ok_or_else(|| {
+        invalid(format!(
+            "GitHub answered the open changes with no data: {page}"
+        ))
+    })?;
+    let found = data
+        .pointer("/repository/pullRequests")
+        .ok_or_else(|| invalid("GitHub answered the open changes without listing any"))?;
+    if found
+        .pointer("/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        != Some(false)
+    {
+        return Ok(None);
+    }
+    let own: Vec<&Value> = nodes(found, "open change requests")?
+        .iter()
+        .filter(|pull| {
+            pull.pointer("/headRepositoryOwner/login")
+                .and_then(Value::as_str)
+                .is_some_and(|login| login.eq_ignore_ascii_case(owner))
+        })
+        .collect();
+    if own.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut declarations = Required::default();
+    declarations.declared(data)?;
+    let required = match declarations.on(base) {
+        Declared::Names(names) => names,
+        Declared::Nothing => BTreeSet::new(),
+        Declared::Unknown(_) => return Ok(None),
+    };
+    let mut open = Vec::with_capacity(own.len());
+    for pull in own {
+        let number = pull
+            .get("number")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| invalid("GitHub listed an open change request without its number"))?;
+        whole_rollup(pull, number)?;
+        let head = pull_head(pull, number)?;
+        let contexts = last_commit(pull, number)?
+            .and_then(|commit| commit.pointer("/statusCheckRollup/contexts/nodes"))
+            .and_then(Value::as_array);
+        // Check runs and then commit statuses, each in the order its REST listing has them:
+        // the newest run first, and the oldest status.
+        let (mut statuses, mut runs): (Vec<&Value>, Vec<&Value>) =
+            contexts.into_iter().flatten().rev().partition(|context| {
+                context.get("__typename").and_then(Value::as_str) == Some("StatusContext")
+            });
+        runs.sort_by_key(|run| std::cmp::Reverse(run.get("databaseId").and_then(Value::as_u64)));
+        statuses.sort_by_key(|status| status.get("createdAt").and_then(Value::as_str));
+        let mut checks = Vec::with_capacity(runs.len() + statuses.len());
+        for context in runs.into_iter().chain(statuses) {
+            let mut check = reported_check(context, number, &head, false)?;
+            check.required = required.contains(&check.name);
+            // A commit status that could not run at all is its own conclusion, which the
+            // listing of statuses says and a standing has no use for telling apart.
+            if context.get("state").and_then(Value::as_str) == Some("ERROR") {
+                check.conclusion = Some("error".to_owned());
+            }
+            checks.push(check);
+        }
+        open.push(OpenChange {
+            change: ChangeRequest {
+                id: ChangeId(number.to_string()),
+                url: pull_url(pull, number)?,
+                head_sha: head,
+                base: base.to_owned(),
+            },
+            draft: pull
+                .get("isDraft")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| {
+                    invalid(format!(
+                    "GitHub answered about pull request {number} without saying whether it is a \
+                     draft"
+                ))
+                })?,
+            checks,
+        });
+    }
+    Ok(Some(open))
+}
+
+/// The query [`open_from`] asks.
+pub(crate) fn open_from_query() -> String {
+    format!(
+        "query($owner: String!, $name: String!, $head: String!, $base: String!) {{ rateLimit {{ \
+         cost }} repository(owner: $owner, name: $name) {{ {DECLARATION_FIELDS} \
+         pullRequests(states: OPEN, headRefName: $head, baseRefName: $base, first: \
+         {OPEN_FROM_PAGE}, orderBy: {{ field: CREATED_AT, direction: DESC }}) {{ pageInfo {{ \
+         hasNextPage }} nodes {{ url number isDraft headRefOid headRepositoryOwner {{ login }} \
+         commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ \
+         pageInfo {{ hasNextPage }} nodes {{ __typename ... on CheckRun {{ databaseId name status \
+         conclusion startedAt completedAt detailsUrl }} ... on StatusContext {{ context state targetUrl \
+         createdAt }} }} }} }} }} }} }} }} }} }} }}"
+    )
 }
 
 /// Read every check on each change request's named head, one standings query per 50,
@@ -941,54 +1079,59 @@ fn rollup(pull: &Value, number: u64, head: &Sha) -> Result<Vec<Check>> {
     contexts
         .iter()
         .map(|context| {
-            let field = |name: &str| context.get(name).and_then(Value::as_str);
-            let unsaid = |name: &str| {
-                invalid(format!(
-                    "GitHub reported a check on pull request {number} without its {name}: \
-                     {context}"
-                ))
-            };
             // Refused rather than read as optional: a check the host would not say is
             // required is the one whose absence from a verdict lets a change through.
             let required = context
                 .get("isRequired")
                 .and_then(Value::as_bool)
-                .ok_or_else(|| unsaid("isRequired"))?;
-            let (name, status, conclusion) = match field("__typename") {
-                Some("StatusContext") => {
-                    let name = field("context").ok_or_else(|| unsaid("context"))?;
-                    let (status, conclusion) = match field("state")
-                        .ok_or_else(|| unsaid("state"))?
-                        .to_ascii_uppercase()
-                        .as_str()
-                    {
-                        "SUCCESS" => ("completed", Some("success")),
-                        "FAILURE" | "ERROR" => ("completed", Some("failure")),
-                        _ => ("pending", None),
-                    };
-                    (name, status.to_owned(), conclusion.map(str::to_owned))
-                }
-                _ => (
-                    field("name").ok_or_else(|| unsaid("name"))?,
-                    field("status")
-                        .ok_or_else(|| unsaid("status"))?
-                        .to_ascii_lowercase(),
-                    field("conclusion")
-                        .filter(|conclusion| !conclusion.is_empty())
-                        .map(str::to_ascii_lowercase),
-                ),
-            };
-            Ok(Check {
-                name: name.to_owned(),
-                status,
-                conclusion,
-                required,
-                head: Some(head.clone()),
-                url: reported_url(context, "detailsUrl")
-                    .or_else(|| reported_url(context, "targetUrl")),
-                started_at: reported_time(context, "startedAt"),
-                completed_at: reported_time(context, "completedAt"),
-            })
+                .ok_or_else(|| unsaid(context, number, "isRequired"))?;
+            reported_check(context, number, head, required)
         })
         .collect()
+}
+
+fn unsaid(context: &Value, number: u64, name: &str) -> crate::error::Error {
+    invalid(format!(
+        "GitHub reported a check on pull request {number} without its {name}: {context}"
+    ))
+}
+
+/// One context of a rollup, as the check it reports on `head`.
+fn reported_check(context: &Value, number: u64, head: &Sha, required: bool) -> Result<Check> {
+    let field = |name: &str| context.get(name).and_then(Value::as_str);
+    let unsaid = |name: &str| unsaid(context, number, name);
+    let (name, status, conclusion) = match field("__typename") {
+        Some("StatusContext") => {
+            let name = field("context").ok_or_else(|| unsaid("context"))?;
+            let (status, conclusion) = match field("state")
+                .ok_or_else(|| unsaid("state"))?
+                .to_ascii_uppercase()
+                .as_str()
+            {
+                "SUCCESS" => ("completed", Some("success")),
+                "FAILURE" | "ERROR" => ("completed", Some("failure")),
+                _ => ("pending", None),
+            };
+            (name, status.to_owned(), conclusion.map(str::to_owned))
+        }
+        _ => (
+            field("name").ok_or_else(|| unsaid("name"))?,
+            field("status")
+                .ok_or_else(|| unsaid("status"))?
+                .to_ascii_lowercase(),
+            field("conclusion")
+                .filter(|conclusion| !conclusion.is_empty())
+                .map(str::to_ascii_lowercase),
+        ),
+    };
+    Ok(Check {
+        name: name.to_owned(),
+        status,
+        conclusion,
+        required,
+        head: Some(head.clone()),
+        url: reported_url(context, "detailsUrl").or_else(|| reported_url(context, "targetUrl")),
+        started_at: reported_time(context, "startedAt"),
+        completed_at: reported_time(context, "completedAt"),
+    })
 }

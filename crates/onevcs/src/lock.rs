@@ -130,13 +130,32 @@ pub(crate) enum Mode {
 
 /// Wait for a shared read turn at a resource-owned lock file.
 pub(crate) fn shared_at(path: &Path) -> Result<Guard> {
-    wait_for(
-        path,
-        open_at(path)?,
-        &path.display().to_string(),
-        timeout_seconds()?,
-        Mode::Shared,
-    )
+    shared_at_saying(path, |_| None)
+}
+
+/// How long a wait is silent: longer than the turns that pass unnoticed, and well inside
+/// the half second after which a person wonders what a command is doing.
+const SAID_AFTER: Duration = Duration::from_millis(250);
+
+/// [`shared_at`], writing on standard error what it waits for once it has waited a moment.
+/// `saying` is handed who the holder said it is, and asked only then.
+pub(crate) fn shared_at_saying(
+    path: &Path,
+    saying: impl FnOnce(&str) -> Option<String>,
+) -> Result<Guard> {
+    let bound = Duration::from_secs_f64(timeout_seconds()?);
+    let waiting = queued(open_at(path)?, Mode::Shared);
+    let quiet = SAID_AFTER.min(bound);
+    if let Ok(file) = waiting.recv_timeout(quiet) {
+        return Ok(Guard { file });
+    }
+    if let Some(said) = saying(&recorded_owner(path)) {
+        eprintln!("onevcs: {said}");
+    }
+    waiting
+        .recv_timeout(bound - quiet)
+        .map(|file| Guard { file })
+        .map_err(|_| timed_out(path, &path.display().to_string(), bound.as_secs_f64()))
 }
 
 /// Probe a resource-owned shared lease without waiting for its exclusive holder.
@@ -268,20 +287,34 @@ fn try_acquire(identity: &str, mode: Mode) -> Result<Option<Guard>> {
     }
 }
 
-/// Wait in the kernel's own lock line, abandoning the turn after `bound` seconds.
-///
-/// A blocking lock has no timeout of its own, so the wait happens on a helper
-/// thread and this one watches the clock. When the watchdog fires first the
-/// abandoned turn is handed back the instant the kernel grants it: the receiver is
-/// gone, so the file is dropped and the lock released, and the next waiter is
-/// served rather than deadlocked behind a caller that already gave up.
+/// [`wait_for`], exclusively, at the lock file of one identity.
 fn acquire(identity: &str, bound: f64) -> Result<Guard> {
     let (path, file) = open(identity)?;
     wait_for(&path, file, identity, bound, Mode::Exclusive)
 }
 
-/// [`acquire`]'s wait, for a lock file already open; `what` names it in a refusal.
+/// Wait in the kernel's own lock line, abandoning the turn after `bound` seconds; `what`
+/// names the lock in a refusal.
 fn wait_for(path: &Path, file: File, what: &str, bound: f64, mode: Mode) -> Result<Guard> {
+    match queued(file, mode).recv_timeout(Duration::from_secs_f64(bound)) {
+        Ok(file) => {
+            if mode == Mode::Exclusive {
+                record_owner(&file);
+            }
+            Ok(Guard { file })
+        }
+        Err(_) => Err(timed_out(path, what, bound)),
+    }
+}
+
+/// The lock file, sent once it is held.
+///
+/// A blocking lock has no timeout of its own, so the wait happens on a helper
+/// thread and the caller watches the clock. When the watchdog fires first the
+/// abandoned turn is handed back the instant the kernel grants it: the receiver is
+/// gone, so the file is dropped and the lock released, and the next waiter is
+/// served rather than deadlocked behind a caller that already gave up.
+fn queued(file: File, mode: Mode) -> mpsc::Receiver<File> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let locked = match mode {
@@ -292,20 +325,16 @@ fn wait_for(path: &Path, file: File, what: &str, bound: f64, mode: Mode) -> Resu
             let _ = sender.send(file);
         }
     });
-    match receiver.recv_timeout(Duration::from_secs_f64(bound)) {
-        Ok(file) => {
-            if mode == Mode::Exclusive {
-                record_owner(&file);
-            }
-            Ok(Guard { file })
-        }
-        Err(_) => Err(Error::Invalid {
-            reason: format!(
-                "timed out after {bound}s waiting for {what}; owner: {} \
-                 (raise {TIMEOUT_ENV} if this wait is legitimate)",
-                recorded_owner(path)
-            ),
-        }),
+    receiver
+}
+
+fn timed_out(path: &Path, what: &str, bound: f64) -> Error {
+    Error::Invalid {
+        reason: format!(
+            "timed out after {bound}s waiting for {what}; owner: {} \
+             (raise {TIMEOUT_ENV} if this wait is legitimate)",
+            recorded_owner(path)
+        ),
     }
 }
 

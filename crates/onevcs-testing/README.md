@@ -49,6 +49,13 @@ What they are **not** is git and GitHub. Nothing here clones, commits, pushes, o
 moves a ref, and a merge records an outcome rather than advancing an origin. A
 journey about git drives the real `Git`.
 
+## A history to measure over
+
+`onevcs_testing::history::write` writes a complete `ONEVCS_HOME` holding as much history as
+a `HistoryShape` asks for — real local repositories, closed sessions with their streams, and
+branches whose change requests are still open — for a consumer that measures its own reads
+of onevcs. How onevcs stores any of it is not the caller's to know.
+
 ## License
 
 MIT.

@@ -151,6 +151,32 @@ pub fn write_events(
     Ok(())
 }
 
+/// Record a release of `target` at `version` that carried `landing`, where the readers of a
+/// repository's releases look for one.
+pub fn write_release(
+    home: &Path,
+    identity: &str,
+    target: &str,
+    landing: &str,
+    version: &str,
+) -> Result<()> {
+    let Value::Object(payload) = serde_json::json!({
+        "identity": identity,
+        "target": target,
+        "style": "human-step",
+        "version": version,
+        "landing_commit": landing,
+    }) else {
+        unreachable!("an object literal is an object");
+    };
+    write_events(
+        home,
+        &crate::stream::releases_token(identity),
+        identity,
+        &[(EventKind::ReleaseObserved, payload)],
+    )
+}
+
 fn write_document(path: &Path, document: &impl serde::Serialize) -> Result<()> {
     let bytes =
         serde_json::to_vec_pretty(document).map_err(|error| error::invalid(error.to_string()))?;
