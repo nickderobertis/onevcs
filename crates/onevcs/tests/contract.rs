@@ -3689,6 +3689,54 @@ fn the_inferred_surface_row_lists_the_fields_publish_request_actually_has() {
 }
 
 #[test]
+fn the_history_generator_has_the_surface_the_record_shows() {
+    // Three repositories write against the block in `docs/inferred-surface.md`, so what it
+    // declares is held to what the module does: each struct's public fields in order with
+    // their types, and the function's signature.
+    let record = repo_file("docs/inferred-surface.md");
+    let block = record
+        .split("```rust\n")
+        .find(|block| block.contains("pub struct HistoryShape"))
+        .and_then(|block| block.split("```").next())
+        .expect("the record shows the history generator");
+    // A signature with no body is how a record shows a function.
+    let shown = block.replace("onevcs::Result<History>;", "onevcs::Result<History> {}");
+    let declared = |source: &str| -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for item in syn::parse_file(source).expect("Rust").items {
+            match item {
+                syn::Item::Struct(item) if matches!(item.vis, syn::Visibility::Public(_)) => {
+                    let fields: Vec<String> = item
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            let (name, kind) = (&field.ident, &field.ty);
+                            quote::quote!(#name: #kind).to_string()
+                        })
+                        .collect();
+                    found.push((item.ident.to_string(), fields.join(", ")));
+                }
+                syn::Item::Fn(item) if matches!(item.vis, syn::Visibility::Public(_)) => {
+                    let inputs = item.sig.inputs;
+                    let output = match item.sig.output {
+                        syn::ReturnType::Type(_, output) => quote::quote!(#output).to_string(),
+                        syn::ReturnType::Default => String::new(),
+                    };
+                    // The crate's own alias, spelled by its full path where the record is read.
+                    let output = output.replace("onevcs :: Result", "Result");
+                    let signature = format!("{} -> {output}", quote::quote!(#inputs));
+                    found.push((item.sig.ident.to_string(), signature));
+                }
+                _ => {}
+            }
+        }
+        found
+    };
+    let module = repo_file("crates/onevcs-testing/src/history.rs");
+    assert_eq!(declared(&shown), declared(&module));
+}
+
+#[test]
 fn the_inferred_surface_row_lists_the_fields_a_change_spec_actually_has() {
     // The row a consumer implementing `RemoteHost` reads before it writes
     // `open_change`, and — like the two rows below it — a restatement of a type, which

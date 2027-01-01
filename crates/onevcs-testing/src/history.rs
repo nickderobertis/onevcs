@@ -21,7 +21,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use onevcs::registry::{Checkout, Identity, Registry};
-use onevcs::testing::{self, Ref, SessionSeed, Token};
+use onevcs::testing::{self, ObjectId, Ref, SessionSeed, Token};
 use onevcs::{Error, EventKind, Result};
 use serde_json::{json, Map, Value};
 
@@ -41,6 +41,9 @@ pub struct HistoryShape {
 }
 
 /// One branch whose landing no record settles, each with an open change request.
+// llmlint: ignore[invalid_states_unrepresentable] the plan that asked for this generator fixes
+// these fields and their types, which consumers in other repositories write against; every value
+// is one this module made, through the checked types below.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryBranch {
     /// The identity it belongs to, hosted in form: `github.com/synthetic/...`.
@@ -93,9 +96,9 @@ struct Repository {
     alias: String,
     checkout: PathBuf,
     /// The base's commits, one for each landed session of this repository.
-    landed: Vec<String>,
+    landed: Vec<ObjectId>,
     /// The undecided branches' commits, in order.
-    undecided: Vec<String>,
+    undecided: Vec<ObjectId>,
 }
 
 /// Write a history of `shape` under `root`, which must be empty or absent.
@@ -171,7 +174,7 @@ pub fn write(root: &Path, shape: &HistoryShape) -> Result<History> {
     let sizes = sizes(shape, &mut rng);
     let seeds: Vec<u64> = sizes.iter().map(|_| rng.next()).collect();
     side_by_side(shape.sessions, |index| {
-        Session::of(shape, &repositories, index).write(
+        Session::of(shape, &repositories, index)?.write(
             &root,
             &home,
             sizes[index],
@@ -189,16 +192,16 @@ pub fn write(root: &Path, shape: &HistoryShape) -> Result<History> {
         git_config,
         undecided: (0..shape.undecided_branches)
             .map(|index| {
-                let session = Session::of(shape, &repositories, index);
-                HistoryBranch {
+                let session = Session::of(shape, &repositories, index)?;
+                Ok(HistoryBranch {
                     repository: session.repository.key.clone(),
                     change_url: session.change_url(),
-                    head: session.commit.clone(),
-                    branch: session.branch,
-                    session: session.token,
-                }
+                    head: session.commit.as_str().to_owned(),
+                    branch: session.branch.to_string(),
+                    session: session.token.to_string(),
+                })
             })
-            .collect(),
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -297,15 +300,17 @@ fn repository(
         ],
         &import.stream,
     )?;
-    let mut commits = vec![String::new(); import.commits + 1];
+    let mut commits: BTreeMap<usize, ObjectId> = BTreeMap::new();
     for line in std::fs::read_to_string(&marks).map_err(io)?.lines() {
         let (at, sha) = line
             .trim_start_matches(':')
             .split_once(' ')
-            .and_then(|(mark, sha)| Some((mark.parse::<usize>().ok()?, sha)))
-            .filter(|(at, _)| *at < commits.len())
-            .ok_or_else(|| invalid("git wrote a mark this import never made"))?;
-        commits[at] = sha.to_owned();
+            .and_then(|(mark, sha)| Some((mark.parse().ok()?, ObjectId::parse(sha)?)))
+            .ok_or_else(|| invalid("git wrote a mark that names no commit"))?;
+        commits.insert(at, sha);
+    }
+    if !commits.keys().copied().eq(1..=import.commits) {
+        return Err(invalid("git did not mark every commit it was handed"));
     }
     std::fs::remove_file(&marks).map_err(io)?;
     git(&["push", "-q", "origin", "--all"], b"")?;
@@ -318,12 +323,14 @@ fn repository(
         b"",
     )?;
     git(&["reset", "-q", "--hard", "main"], b"")?;
-    let undecided = commits.split_off(landings + 2);
+    // The repository's first commit is mark 1; its landings follow, and then the undecided.
+    let undecided = commits.split_off(&(landings + 2)).into_values().collect();
+    let landed = commits.into_values().skip(1).collect();
     Ok(Repository {
         key: format!("{HOSTED}/{alias}"),
         alias,
         checkout,
-        landed: commits.split_off(2),
+        landed,
         undecided,
     })
 }
@@ -368,10 +375,10 @@ impl Import {
 struct Session<'r> {
     index: usize,
     repository: &'r Repository,
-    token: String,
-    branch: String,
+    token: Token,
+    branch: Ref,
     /// The branch's own commit where it is undecided, and the one it landed as otherwise.
-    commit: String,
+    commit: ObjectId,
     undecided: bool,
     recorded: bool,
 }
@@ -379,7 +386,7 @@ struct Session<'r> {
 type Event = (EventKind, Map<String, Value>);
 
 impl<'r> Session<'r> {
-    fn of(shape: &HistoryShape, repositories: &'r [Repository], index: usize) -> Self {
+    fn of(shape: &HistoryShape, repositories: &'r [Repository], index: usize) -> Result<Self> {
         let undecided = index < shape.undecided_branches;
         let busy = with_work(shape.repositories);
         let repository = &repositories[match undecided {
@@ -388,14 +395,15 @@ impl<'r> Session<'r> {
         }];
         // An odd multiplier moves every index of a 48-bit range to one of its own.
         let token = (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4B) & 0xFFFF_FFFF_FFFF;
-        Session {
+        let branch = match undecided {
+            true => self::undecided(index),
+            false => format!("work/landed-{index:05}"),
+        };
+        Ok(Session {
             index,
             repository,
-            token: format!("s-{token:012x}"),
-            branch: match undecided {
-                true => self::undecided(index),
-                false => format!("work/landed-{index:05}"),
-            },
+            token: Token::try_from(format!("s-{token:012x}")).map_err(invalid)?,
+            branch: Ref::try_from(branch).map_err(invalid)?,
             commit: match undecided {
                 true => repository.undecided[index / busy].clone(),
                 false => repository.landed[(index - shape.undecided_branches) / shape.repositories]
@@ -403,7 +411,7 @@ impl<'r> Session<'r> {
             },
             undecided,
             recorded: undecided || index.is_multiple_of(RECORDED),
-        }
+        })
     }
 
     fn change_url(&self) -> String {
@@ -412,7 +420,7 @@ impl<'r> Session<'r> {
 
     /// Write its stream at about `bytes`, and its record where it kept one.
     fn write(&self, root: &Path, home: &Path, bytes: usize, mut rng: Rng) -> Result<()> {
-        let run = root.join("sessions").join(&self.token);
+        let run = root.join("sessions").join(&*self.token);
         let (clone, worktree) = (run.join("clone"), run.join("worktree"));
         let (mut events, closing) = self.opened_and_closed(&clone, &worktree, bytes);
         // What one record of a host's streams weighs beside its payload — and never where the
@@ -437,10 +445,10 @@ impl<'r> Session<'r> {
         testing::write_session(
             home,
             &SessionSeed {
-                token: Token::try_from(self.token.clone()).map_err(invalid)?,
+                token: self.token.clone(),
                 identity: self.repository.key.clone(),
                 alias: self.repository.alias.clone(),
-                branch: Ref::try_from(self.branch.clone()).map_err(invalid)?,
+                branch: self.branch.clone(),
                 checkout: self.repository.checkout.clone(),
                 clone,
                 worktree,
@@ -458,7 +466,7 @@ impl<'r> Session<'r> {
         bytes: usize,
     ) -> (Vec<Event>, Vec<Event>) {
         let (key, checkout) = (&self.repository.key, &self.repository.checkout);
-        let (token, branch, commit) = (&self.token, &self.branch, &self.commit);
+        let (token, branch, commit) = (&*self.token, &*self.branch, self.commit.as_str());
         let mut events = vec![
             event(
                 EventKind::Fetch,
@@ -569,7 +577,7 @@ fn released(home: &Path, repository: &Repository) -> Result<()> {
     let Some(landing) = repository.landed.first() else {
         return Ok(());
     };
-    testing::write_release(home, &repository.key, "crate", landing, "0.1.0")
+    testing::write_release(home, &repository.key, "crate", landing.as_str(), "0.1.0")
 }
 
 fn event(kind: EventKind, payload: Value) -> Event {

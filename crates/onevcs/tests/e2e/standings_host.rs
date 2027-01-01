@@ -496,6 +496,13 @@ impl Model {
         nodes.reverse();
         for node in &mut nodes {
             node["headRepositoryOwner"] = json!({"login": owner});
+            let contexts = "/commits/nodes/0/commit/statusCheckRollup/contexts/nodes";
+            let contexts = node.pointer_mut(contexts).and_then(Value::as_array_mut);
+            for (at, context) in contexts.into_iter().flatten().enumerate() {
+                if context["__typename"] == "CheckRun" {
+                    context["databaseId"] = json!(at + 1);
+                }
+            }
         }
         let mut repository: serde_json::Map<String, Value> =
             self.declarations().into_iter().collect();

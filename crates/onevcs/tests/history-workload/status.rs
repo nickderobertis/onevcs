@@ -8,7 +8,9 @@ const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// Each check: its name, its status and its conclusion, as GitHub's GraphQL spells them, and
 /// whether it is a commit status rather than a check run.
-const CHECKS: [(&str, &str, Option<&str>, bool); 6] = [
+type Checked = (&'static str, &'static str, Option<&'static str>, bool);
+
+const CHECKS: [Checked; 6] = [
     ("gate", "COMPLETED", Some("SUCCESS"), false),
     ("docs", "COMPLETED", Some("SKIPPED"), false),
     ("slow", "IN_PROGRESS", None, false),
@@ -29,15 +31,15 @@ pub fn open(host: &Host) -> (String, String) {
         .expect("a number")
         .parse()
         .expect("a number");
-    let at = "2026-10-01T00:00:00Z";
-    let context =
-        |(name, status, conclusion, posted): &(&str, &str, Option<&str>, bool)| match posted {
-            true => json!({"__typename": "StatusContext", "context": name, "state": status,
-            "targetUrl": format!("https://ci.example.invalid/{name}"), "createdAt": at}),
-            false => json!({"__typename": "CheckRun", "name": name, "status": status,
-            "conclusion": conclusion, "startedAt": at, "completedAt": conclusion.map(|_| at),
+    let at = |id: usize| format!("2026-10-01T00:00:0{id}Z");
+    let context = |(id, (name, status, conclusion, posted)): (usize, &Checked)| match posted {
+        true => json!({"__typename": "StatusContext", "context": name, "state": status,
+            "targetUrl": format!("https://ci.example.invalid/{name}"), "createdAt": at(id)}),
+        false => json!({"__typename": "CheckRun", "databaseId": id, "name": name,
+            "status": status, "conclusion": conclusion, "startedAt": at(id),
+            "completedAt": conclusion.map(|_| at(id)),
             "detailsUrl": format!("https://github.com/{repo}/actions/runs/1/job/1")}),
-        };
+    };
     let whole = |nodes: Value| json!({"pageInfo": {"hasNextPage": false}, "nodes": nodes});
     let pull = |owner: &str, number: u64, draft: bool, contexts: Vec<Value>| {
         json!({
@@ -62,7 +64,7 @@ pub fn open(host: &Host) -> (String, String) {
             // A fork's branch of the same name is somebody else's, and is newer here.
             "pullRequests": whole(json!([
                 pull("somebody-else", number + 1, false, Vec::new()),
-                pull("synthetic", number, true, CHECKS.iter().map(context).collect()),
+                pull("synthetic", number, true, CHECKS.iter().enumerate().map(context).collect()),
             ])),
         }}}),
     );
@@ -77,23 +79,24 @@ pub fn open(host: &Host) -> (String, String) {
     host.github.says(&listing, &json!([rest]));
     host.github
         .says(&format!("repos/{repo}/pulls/{number}"), &rest);
-    let runs: Vec<Value> = CHECKS
-        .iter()
-        .filter(|(.., posted)| !posted)
-        .map(|(name, status, conclusion, _)| {
-            json!({"name": name, "status": status.to_lowercase(), "head_sha": HEAD,
-                "conclusion": conclusion.map(str::to_lowercase), "started_at": at})
+    // GitHub lists the runs of a commit newest first, and its statuses oldest first.
+    let listed = || CHECKS.iter().enumerate();
+    let runs: Vec<Value> = listed()
+        .rev()
+        .filter(|(_, (.., posted))| !posted)
+        .map(|(id, (name, status, conclusion, _))| {
+            json!({"id": id, "name": name, "status": status.to_lowercase(), "head_sha": HEAD,
+                "conclusion": conclusion.map(str::to_lowercase), "started_at": at(id)})
         })
         .collect();
     host.github.says(
         &format!("repos/{repo}/commits/{HEAD}/check-runs?per_page=100"),
         &json!({"total_count": runs.len(), "check_runs": runs}),
     );
-    let posted: Vec<Value> = CHECKS
-        .iter()
-        .filter(|(.., posted)| *posted)
-        .map(|(name, state, ..)| {
-            json!({"context": name, "state": state.to_lowercase(), "created_at": at})
+    let posted: Vec<Value> = listed()
+        .filter(|(_, (.., posted))| *posted)
+        .map(|(id, (name, state, ..))| {
+            json!({"context": name, "state": state.to_lowercase(), "created_at": at(id)})
         })
         .collect();
     host.github.says(

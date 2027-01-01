@@ -666,6 +666,33 @@ fn the_usage_action_s_journeys_run_again_for_what_they_read_and_not_for_its_budg
 }
 
 #[test]
+fn the_history_workload_follows_what_its_reads_run_and_no_other_command() {
+    let checkout = Checkout::new();
+    for (path, expected) in [
+        ("crates/onevcs/src/status/addresses.rs", true),
+        ("crates/onevcs/src/vcs.rs", true),
+        ("crates/onevcs-testing/src/history.rs", true),
+        ("scripts/ensure-released-onevcs.sh", true),
+        ("crates/onevcs/src/export.rs", false),
+        ("crates/onevcs/src/replace_branch.rs", false),
+        ("crates/onevcs-testing/src/remote.rs", false),
+        ("crates/onevcs/tests/history-workload/budgets.yaml", false),
+    ] {
+        assert!(checkout.root.join(path).is_file(), "{path} is there");
+        checkout.branch_changing("change", &[path]);
+        let tasks = checkout.selected(
+            &["bash", "scripts/nx-affected.sh", "-t", "test"],
+            &[("ONEVCS_NX_BASE_REF", "main")],
+        );
+        assert_eq!(
+            projects_running(&tasks, "test").contains("onevcs-history-workload"),
+            expected,
+            "a change to {path} selected {tasks:?}"
+        );
+    }
+}
+
+#[test]
 fn the_compaction_journeys_follow_the_store_and_what_writes_it_and_no_other_command() {
     let checkout = Checkout::new();
     for (path, expected) in [

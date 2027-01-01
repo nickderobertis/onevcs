@@ -237,11 +237,14 @@ pub(crate) fn open_from(repo: &str, head: &str, base: &str) -> Result<Option<Vec
         let contexts = last_commit(pull, number)?
             .and_then(|commit| commit.pointer("/statusCheckRollup/contexts/nodes"))
             .and_then(Value::as_array);
-        // Check runs and then commit statuses, as the two REST listings are read.
-        let (statuses, runs): (Vec<&Value>, Vec<&Value>) =
-            contexts.into_iter().flatten().partition(|context| {
+        // Check runs and then commit statuses, each in the order its REST listing has them:
+        // the newest run first, and the oldest status.
+        let (mut statuses, mut runs): (Vec<&Value>, Vec<&Value>) =
+            contexts.into_iter().flatten().rev().partition(|context| {
                 context.get("__typename").and_then(Value::as_str) == Some("StatusContext")
             });
+        runs.sort_by_key(|run| std::cmp::Reverse(run.get("databaseId").and_then(Value::as_u64)));
+        statuses.sort_by_key(|status| status.get("createdAt").and_then(Value::as_str));
         let mut checks = Vec::with_capacity(runs.len() + statuses.len());
         for context in runs.into_iter().chain(statuses) {
             let mut check = reported_check(context, number, &head, false)?;
@@ -284,8 +287,8 @@ pub(crate) fn open_from_query() -> String {
          {OPEN_FROM_PAGE}, orderBy: {{ field: CREATED_AT, direction: DESC }}) {{ pageInfo {{ \
          hasNextPage }} nodes {{ url number isDraft headRefOid headRepositoryOwner {{ login }} \
          commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first: 100) {{ \
-         pageInfo {{ hasNextPage }} nodes {{ __typename ... on CheckRun {{ name status conclusion \
-         startedAt completedAt detailsUrl }} ... on StatusContext {{ context state targetUrl \
+         pageInfo {{ hasNextPage }} nodes {{ __typename ... on CheckRun {{ databaseId name status \
+         conclusion startedAt completedAt detailsUrl }} ... on StatusContext {{ context state targetUrl \
          createdAt }} }} }} }} }} }} }} }} }} }} }}"
     )
 }

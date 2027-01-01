@@ -123,9 +123,6 @@ not tell you:
   edge changes cache ownership, never the normal check or coverage bar: keep both
   complete. Script and workflow changes reach the scripts and contract tiers
   rather than the crate's unit tier.
-- **`onevcs-history-workload` times the release build over a generated history**, so its
-  `test` measures first and alone and runs its journeys after. One of them runs the published
-  onevcs 0.78.1, which `just bootstrap` fetches (`scripts/ensure-released-onevcs.sh`).
 - **Coverage is enforced once, at 95%, over the union of the instrumented tiers**
   (`onevcs:coverage`), never by one tier alone.
 - **`just lint-llm-diff` is plain llmlint under Nx's own cache.** The cached

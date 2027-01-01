@@ -17,13 +17,18 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::git::ObjectId;
 use crate::rules::TrailerPrefix;
 use crate::session::{NetNegative, Recoverable};
-use crate::{git, home, ids};
+use crate::workspace::Ref;
+use crate::{home, ids};
 
 const VERSION: u32 = 1;
 
 /// What the commits of one copy say beyond the decision about it.
+// llmlint: ignore[invalid_states_unrepresentable] `change_base` is the row's own field of that
+// name and type, kept as the commits spelled it: the public `PreservedBranch` fixes it as the
+// recorded text, which a reader checks where it acts on it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Shown {
     /// The first trailer prefix its markers were written under that this host does not read.
@@ -38,11 +43,11 @@ pub(crate) struct Shown {
 /// One copy's [`Shown`], under everything that decides it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Kept {
-    branch: String,
+    branch: Ref,
     checkout: PathBuf,
-    tip: String,
+    tip: ObjectId,
     /// The base commit it was compared with.
-    against: String,
+    against: ObjectId,
     /// The trailer the host's configured prefix spells, which says which markers it reads.
     read_under: String,
     shown: Shown,
@@ -66,6 +71,8 @@ pub(crate) trait Rows {
 }
 
 /// A branch's copies, each checkout with the tip it holds.
+// llmlint: ignore[invalid_states_unrepresentable] the scan's own listing, lent as it holds it:
+// names and tips git just printed, compared here with values that were checked.
 type Copies = BTreeMap<String, Vec<(PathBuf, String)>>;
 
 /// Say what only a Full row does in each of `rows`, the rows of `identity` a decision
@@ -95,21 +102,25 @@ pub(crate) fn complete(
     for row in rows {
         let copy = (row.branch.branch.clone(), row.checkout.clone());
         let against = crate::checkout_reads::unturned(|| scan.against(row))?;
-        let tip = row.tip.clone().unwrap_or_default();
+        let tip = row.tip.as_deref().and_then(ObjectId::parse);
+        // Compared with a ref rather than a commit, what it says is not fixed.
+        let compared = ObjectId::parse(&against);
         let known = kept.get(&copy).filter(|known| {
-            known.tip == tip && known.against == against && known.read_under == scan.read_under()
+            Some(&known.tip) == tip.as_ref()
+                && Some(&known.against) == compared.as_ref()
+                && known.read_under == scan.read_under()
         });
         let shown = match known {
             Some(known) => known.shown.clone(),
             None => {
                 let shown = scan.derive(row, &against)?;
-                // Compared with a ref rather than a commit, what it says is not fixed.
-                if git::ObjectId::parse(&against).is_some() {
+                let branch = Ref::try_from(row.branch.branch.clone());
+                if let (Some(tip), Some(against), Ok(branch)) = (tip, compared, branch) {
                     learned = true;
                     kept.insert(
                         copy,
                         Kept {
-                            branch: row.branch.branch.clone(),
+                            branch,
                             checkout: row.checkout.clone(),
                             tip,
                             against,
@@ -131,7 +142,7 @@ pub(crate) fn complete(
                 held.get(branch).is_some_and(|copies| {
                     copies
                         .iter()
-                        .any(|(at, tip)| at == checkout && *tip == known.tip)
+                        .any(|(at, tip)| at == checkout && *tip == *known.tip.as_str())
                 })
             });
         }
@@ -162,6 +173,6 @@ fn stored(path: &std::path::Path, identity: &str) -> BTreeMap<(String, PathBuf),
     found()
         .into_iter()
         .flat_map(|document| document.rows)
-        .map(|kept| ((kept.branch.clone(), kept.checkout.clone()), kept))
+        .map(|kept| ((kept.branch.to_string(), kept.checkout.clone()), kept))
         .collect()
 }

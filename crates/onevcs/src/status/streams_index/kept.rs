@@ -39,6 +39,10 @@ pub(in crate::status) enum Wanted<'w> {
 }
 
 /// What one stream named first, as the reader read it, held to the file it was read from.
+// llmlint: ignore[invalid_states_unrepresentable] the text a stream holds, matched whole and
+// never interpreted, as a read of every stream matches it. One that is no identity or branch is
+// kept so that it is not read again at each ask, and `write_back` converts both to the
+// document's checked types, leaving such a stream out.
 struct Entry {
     stamp: Stamp,
     identity: Option<String>,

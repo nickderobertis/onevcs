@@ -36,6 +36,11 @@ const VERSION: u32 = 1;
 /// process less to read again than this one to write it.
 const UNWRITTEN: usize = 16;
 
+// llmlint: ignore-block[invalid_states_unrepresentable] these are keys, matched for equality
+// (a commit, by its beginning) against what a reader asks for and never interpreted: which
+// streams a read of every stream would find is decided by the text a stream holds, so a value
+// that is no branch, address or commit has to be found by exactly that text too. What is done
+// with a match is read out of the stream again, through the checks its own kind meets.
 /// What one stream names, held to the file it was read from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Names {
@@ -137,6 +142,7 @@ pub(crate) struct About {
     /// Branches, whichever repository has them.
     pub(crate) branches: BTreeSet<String>,
 }
+// llmlint: ignore-end[invalid_states_unrepresentable]
 
 static KEPT: Mutex<Option<Streams>> = Mutex::new(None);
 

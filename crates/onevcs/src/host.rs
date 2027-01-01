@@ -2719,8 +2719,9 @@ impl RemoteHost for GitHub {
         })
     }
 
-    /// One REST listing of the open change requests from `head` into `base` — or, inside
-    /// [`in_one_read`], one query that reads their draft state and checks with them.
+    /// One REST listing of the open change requests from `head` into `base` — or, for a
+    /// reader that goes on to ask whether one is a draft and what its checks say, one query
+    /// that reads both with it.
     fn find_changes(&self, head: &str, base: &str) -> Result<Vec<ChangeRequest>> {
         addressable_branch(head, "the head branch")?;
         addressable_branch(base, "the base branch")?;
