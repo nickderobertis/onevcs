@@ -164,10 +164,10 @@ impl Host {
         registry["identities"][identity(slug)].clone()
     }
 
+    // llmlint: ignore-block[tests_mirror_real_usage] an answer is kept for a day and the
+    // binary has no clock to hand it, so only the moment in the record it wrote itself is
+    // moved; the journeys hold it to writing that moment.
     /// Move the moment the host's answer about `slug` was recorded to `age` ago.
-    // llmlint: ignore[tests_mirror_real_usage] an answer is kept for a day and the binary has
-    // no clock to hand it, so only the moment in the record it wrote itself is moved; the
-    // journeys hold it to writing that moment.
     fn answered_ago(&self, slug: &str, age: Duration) {
         let path = self.world.home().join("registry.json");
         let mut registry: Value =
@@ -184,6 +184,7 @@ impl Host {
         ));
         std::fs::write(&path, registry.to_string()).expect("the registry");
     }
+    // llmlint: ignore-end[tests_mirror_real_usage]
 }
 
 /// The test below that another process runs to ask.
@@ -755,6 +756,7 @@ fn a_host_that_cannot_be_asked_at_once_is_asked_in_turn_and_says_so() {
     }
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge,external_service_suite_stays_out_of_the_affected_tier] what it holds is that this build and the release other processes on a host are running share one registry, which any change to the crate can break, so it runs for each; it takes about a second, and its one download is a pinned public wheel kept in `target/`, asked of no account or credential.
 #[test]
 fn the_oldest_running_release_reads_and_writes_the_registry_answers_are_kept_in() {
     let host = crate::boundary::Boundary::with_private(&[]);
