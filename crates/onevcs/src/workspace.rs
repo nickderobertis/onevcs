@@ -28,7 +28,7 @@
 //! pushed branch, a recovery attestation — is copied back into the execution
 //! checkout, which stays the durable record every later session reads.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
@@ -884,9 +884,10 @@ fn listed_records(
     Ok(records)
 }
 
-/// Every session recorded for one repository, in token order.
+/// Every session recorded for each of `repos`, in token order: one answer for each, in
+/// the order given.
 ///
-/// The repository is spelled the way every other command spells one — an identity
+/// A repository is spelled the way every other command spells one — an identity
 /// key, a registered alias, an origin URL, or a path — and one that resolves to no
 /// registered identity is refused rather than answered with an empty list, because
 /// "nobody is in this repository" and "this is not a repository I know" are
@@ -899,29 +900,102 @@ fn listed_records(
 /// [`spent_among`] names. A record whose owner is still running is always reported,
 /// closed or open, live or stale; so is one a dispatch is still working in, and so
 /// is one whose branch still carries work nobody has published.
-pub fn holders(repo: &str) -> Result<Vec<SessionHolder>> {
-    let registry = store::load()?;
-    let resolution = store::resolve(&registry, repo)?;
-    let _reads = crate::checkout_reads::identity(&resolution.key)?;
+///
+/// All of them come from one listing of the records, one read of the stream index and one
+/// look at the process table. A name that resolves to nothing, or a repository whose
+/// checkouts cannot be read now, is an error in its own place. What every answer rests
+/// on — the registry, the records, the rules — refuses them all.
+pub fn holders_of(repos: &[&str]) -> Vec<Result<Vec<SessionHolder>>> {
+    let registry = match store::load() {
+        Ok(registry) => registry,
+        Err(refused) => {
+            return repos
+                .iter()
+                .map(|_| Err(error::repeated(&refused)))
+                .collect()
+        }
+    };
+    let resolved: Vec<Result<String>> = repos
+        .iter()
+        .map(|repo| store::resolve(&registry, repo).map(|resolution| resolution.key))
+        .collect();
+    // Held until the answer is made, and all of them before the records are listed: a
+    // session torn down after its record was read would be judged by what is left of it.
+    let reads: BTreeMap<&str, Result<_>> = resolved
+        .iter()
+        .flatten()
+        .map(|key| key.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|key| (key, crate::checkout_reads::identity(key)))
+        .collect();
+    let readable: BTreeSet<&str> = reads
+        .iter()
+        .filter(|(_, lease)| lease.is_ok())
+        .map(|(key, _)| *key)
+        .collect();
+    let held = match readable.is_empty() {
+        true => Ok(BTreeMap::new()),
+        false => holders_within(&registry, &readable),
+    };
+    resolved
+        .iter()
+        .map(|key| {
+            let key = key.as_ref().map_err(error::repeated)?.as_str();
+            if let Some(Err(refused)) = reads.get(key) {
+                return Err(error::repeated(refused));
+            }
+            let held = held.as_ref().map_err(error::repeated)?;
+            Ok(held.get(key).cloned().unwrap_or_default())
+        })
+        .collect()
+}
+
+/// The holders of each of `identities` that has any, in token order.
+fn holders_within(
+    registry: &Registry,
+    identities: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Vec<SessionHolder>>> {
     // One listing for the whole scan, and the ownership snapshot taken from it: the
     // records are what say whether a closed session's slot was taken, and asking that
     // per record re-read every record on the host once per record on the host.
     let records = all()?;
-    let holders = proof_pass(
-        Reader::Holders,
-        &records,
-        Some(&resolution.key),
-        |record| record.identity == resolution.key,
-        |record, spent| (!spent).then(|| SessionHolder::from(record.clone())),
-    )?;
-    Ok(holders)
+    let asked: Vec<&Record> = records
+        .iter()
+        .filter(|record| identities.contains(record.identity.as_str()))
+        .collect();
+    let unowned: Vec<&Record> = asked
+        .iter()
+        .copied()
+        .filter(|record| !record.owner_is_running())
+        .collect();
+    // Taken once every owner has been asked about, so that whoever an owner left working
+    // as it exited is in it, and before any git of this read's own runs in a run root.
+    let look = processes::Look::default();
+    if !unowned.is_empty() {
+        look.take();
+    }
+    let work = RecordWork::read(registry, &records, Some(&unowned))?;
+    let spent: BTreeSet<&str> =
+        proof_pass(Reader::Holders, &work, &unowned, Occupancy::AsOf(&look))
+            .into_iter()
+            .map(|record| &*record.token)
+            .collect();
+    let mut held: BTreeMap<String, Vec<SessionHolder>> = BTreeMap::new();
+    for record in asked {
+        if !spent.contains(&*record.token) {
+            held.entry(record.identity.clone())
+                .or_default()
+                .push(SessionHolder::from(record.clone()));
+        }
+    }
+    Ok(held)
 }
 
-/// [`holders`] proved record by record, sharing no recovery answer between records: the proof
-/// asked outside any recovery scope or memo, as `holders` asked it before its pass
-/// shared them, with every in-process recovery answer cleared before each record and
-/// the proofs on disk removed first. What a shared pass must answer exactly; the
-/// test-support bridge's oracle, never a production read.
+/// What [`holders_of`] must answer for one repository, proved record by record: outside
+/// any recovery scope or memo, the process table itself asked for each record, every
+/// in-process recovery answer cleared before each and the proofs on disk removed first.
+/// The test-support bridge's oracle, never a production read.
 ///
 /// Outside a scope no proof on disk is read or written (`recovery_cache::query`), so
 /// removing them once is clearing them before every record.
@@ -932,23 +1006,23 @@ pub(crate) fn holders_proved_alone(repo: &str) -> Result<Vec<SessionHolder>> {
     let _reads = crate::checkout_reads::identity(&resolution.key)?;
     let records = all()?;
     let open = OpenRoots::of(&records);
-    let work = RecordWork::read(&records, None)?;
+    let work = RecordWork::read(&registry, &records, None)?;
     let disk = home::root()?.join("cache/recoverable");
     match std::fs::remove_dir_all(&disk) {
         Ok(()) => {}
         Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => {}
         Err(refused) => return Err(error::at("clear the recovery cache in", &disk)(refused)),
     }
-    // The identity's census is shared across records as `holders` always shared it:
+    // The identity's census is shared across records as `holders_of` shares it:
     // it is the pass's listing of branches and copies, not a recovery cache.
-    let proofs = RecordProofs::of(&work);
+    let proofs = RecordProofs::of(&work, Occupancy::Now);
     let mut holders = Vec::new();
     for record in records
         .iter()
         .filter(|record| record.identity == resolution.key)
     {
         crate::recovery_cache::clear();
-        if !spent(record, &open, &proofs)? {
+        if !spent(record, &open, &proofs) {
             holders.push(SessionHolder::from(record.clone()));
         }
     }
@@ -957,7 +1031,7 @@ pub(crate) fn holders_proved_alone(repo: &str) -> Result<Vec<SessionHolder>> {
 
 /// Every session record on this host that nothing answers for and nothing is behind.
 ///
-/// The candidates for removal, and nothing is removed here: [`holders`] used to
+/// The candidates for removal, and nothing is removed here: [`holders_of`] used to
 /// forget one as it read, which made a caller asking who holds a repository the one
 /// performing the deletion — and one of the records that deletion took was a
 /// preserved branch's only route back. So the litter is *named* here and reaped by
@@ -968,23 +1042,22 @@ pub(crate) fn holders_proved_alone(repo: &str) -> Result<Vec<SessionHolder>> {
 /// asks it is about: the sweep answers for this host's state root rather than for
 /// one repository.
 ///
-/// Asked of a listing the caller made, for [`holders`]'s reason: one listing for the
+/// Asked of a listing the caller made, for [`holders_of`]'s reason: one listing for the
 /// whole scan — and the sweep goes on to read the same records for the finished
 /// branches, so it lists the directory once for both.
 pub(crate) fn spent_among(listed: &[Record]) -> Result<Vec<Record>> {
-    proof_pass(
-        Reader::Sweep,
-        listed,
-        None,
-        |_| true,
-        |record, spent| spent.then(|| record.clone()),
-    )
+    let registry = store::load()?;
+    let work = RecordWork::read(&registry, listed, None)?;
+    let asked: Vec<&Record> = listed.iter().collect();
+    // The caller deletes what this names, so nothing looked at earlier may answer.
+    let spent = proof_pass(Reader::Sweep, &work, &asked, Occupancy::Now);
+    Ok(spent.into_iter().cloned().collect())
 }
 
-/// One proof pass over a listing: [`spent`] asked of every record `asked` selects, in
-/// listing order, and `keep` handed each record with its answer.
+/// One proof pass over a listing: the records among `asked` that are [`spent`], in the
+/// order given.
 ///
-/// The one place a pass is run, so [`holders`] and [`spent_among`] cannot come to
+/// The one place a pass is run, so [`holders_of`] and [`spent_among`] cannot come to
 /// prove a record two ways — the holder read once ran the same proof outside these
 /// scopes and re-asked git every question per record, eleven minutes over a
 /// repository's retained sessions.
@@ -995,26 +1068,41 @@ pub(crate) fn spent_among(listed: &[Record]) -> Result<Vec<Record>> {
 /// the streams, the leases and every ref are read afresh by the pass. One memo for the
 /// whole pass, since nothing in it writes: every record of an identity reads the same
 /// base and the same places.
-fn proof_pass<T>(
+fn proof_pass<'r>(
     reader: Reader,
-    listed: &[Record],
-    within: Option<&str>,
-    asked: impl Fn(&Record) -> bool,
-    keep: impl Fn(&Record, bool) -> Option<T>,
-) -> Result<Vec<T>> {
-    let open = OpenRoots::of(listed);
-    let work = RecordWork::read(listed, within)?;
-    let proofs = RecordProofs::of(&work);
-    let mut kept = Vec::new();
+    work: &RecordWork<'_>,
+    asked: &[&'r Record],
+    occupancy: Occupancy<'_>,
+) -> Vec<&'r Record> {
+    let open = OpenRoots::of(work.records);
+    let proofs = RecordProofs::of(work, occupancy);
     crate::recovery_cache::scope_for(reader, || {
-        git::memoized(|| -> Result<()> {
-            for record in listed.iter().filter(|record| asked(record)) {
-                kept.extend(keep(record, spent(record, &open, &proofs)?));
-            }
-            Ok(())
+        git::memoized(|| {
+            asked
+                .iter()
+                .copied()
+                .filter(|record| spent(record, &open, &proofs))
+                .collect()
         })
-    })?;
-    Ok(kept)
+    })
+}
+
+/// Which view of the process table says whether anything works inside a run root.
+#[derive(Clone, Copy)]
+enum Occupancy<'l> {
+    /// The table as it is when the question is asked, listed again for each.
+    Now,
+    /// One look, for a read that only reports.
+    AsOf(&'l processes::Look),
+}
+
+impl Occupancy<'_> {
+    fn anybody_in(self, run_root: &Path) -> bool {
+        match self {
+            Occupancy::Now => !processes::holding(run_root).is_empty(),
+            Occupancy::AsOf(look) => look.anybody_in(run_root),
+        }
+    }
 }
 
 /// Whether a record has nobody left to answer for it **and nothing left behind it**,
@@ -1053,35 +1141,37 @@ fn proof_pass<T>(
 /// and nothing had ever removed one.
 ///
 /// Asked in that order deliberately: the owner is two file reads, the occupancy
-/// question walks every process on the host, and the branch question runs git in the
+/// question is about every process on the host, and the branch question runs git in the
 /// clone — so the cheapest answer that retains is the one that runs on every record,
 /// and the dearest runs only on the records the other two have already given up on.
-fn spent(record: &Record, open: &OpenRoots, proofs: &RecordProofs<'_>) -> Result<bool> {
-    Ok(!record.owner_is_running()
-        && (!record.tree_is_its_own_of(open) || processes::holding(&record.run_root).is_empty())
-        && !holds_unpublished_work(record, open, proofs)?)
+fn spent(record: &Record, open: &OpenRoots, proofs: &RecordProofs<'_>) -> bool {
+    !record.owner_is_running()
+        && (!record.tree_is_its_own_of(open) || !proofs.occupancy.anybody_in(&record.run_root))
+        && !holds_unpublished_work(record, open, proofs)
 }
 
 /// Inputs shared with recovery's semantic retirement proof, read once for a pass.
 struct RecordWork<'a> {
-    registry: Registry,
+    registry: &'a Registry,
     records: &'a [Record],
     streams: Vec<std::sync::Arc<crate::status::Recorded>>,
     trailers: crate::provenance::Trailers,
 }
 
 impl<'a> RecordWork<'a> {
-    /// The streams are the ones about `within`, where the records asked about are all of
-    /// that one repository: a launch asks it once per repository, and every other stream
-    /// says nothing about them.
-    fn read(records: &'a [Record], within: Option<&str>) -> Result<Self> {
-        let registry = store::load()?;
-        let (rules, _) = crate::policy::load(&registry)?;
+    /// The streams are the ones that decide anything about `asked`, where only those
+    /// records are proved.
+    fn read(
+        registry: &'a Registry,
+        records: &'a [Record],
+        asked: Option<&[&Record]>,
+    ) -> Result<Self> {
+        let (rules, _) = crate::policy::load(registry)?;
         Ok(Self {
             registry,
             records,
-            streams: match within {
-                Some(identity) => crate::status::streams_of_identity(identity, records)?,
+            streams: match asked {
+                Some(asked) => crate::status::streams_deciding(asked, records)?,
                 None => crate::status::recorded_streams(&mut Vec::new())?,
             },
             trailers: crate::provenance::from_rules(&rules),
@@ -1096,13 +1186,15 @@ impl<'a> RecordWork<'a> {
 /// retains every record that asks it.
 struct RecordProofs<'w> {
     work: &'w RecordWork<'w>,
+    occupancy: Occupancy<'w>,
     censuses: std::cell::RefCell<BTreeMap<String, Option<crate::retire::Census<'w>>>>,
 }
 
 impl<'w> RecordProofs<'w> {
-    fn of(work: &'w RecordWork<'w>) -> Self {
+    fn of(work: &'w RecordWork<'w>, occupancy: Occupancy<'w>) -> Self {
         Self {
             work,
+            occupancy,
             censuses: std::cell::RefCell::default(),
         }
     }
@@ -1113,12 +1205,16 @@ impl<'w> RecordProofs<'w> {
         let mut censuses = self.censuses.borrow_mut();
         let census = censuses.entry(record.identity.clone()).or_insert_with(|| {
             crate::retire::offline_census(
-                &self.work.registry,
+                self.work.registry,
                 &record.identity,
                 self.work.records,
                 &self.work.streams,
                 &self.work.trailers,
             )
+            .map(|census| match self.occupancy {
+                Occupancy::Now => census,
+                Occupancy::AsOf(look) => census.looking_once(look),
+            })
             .ok()
         });
         census
@@ -1131,19 +1227,15 @@ impl<'w> RecordProofs<'w> {
 /// work remains. Pushing a preserved tip to origin does not prove it landed.
 /// Missing disposable clones are allowed; unreadable evidence always retains.
 /// Dirtiness is checked only in a worktree still owned by this record.
-fn holds_unpublished_work(
-    record: &Record,
-    open: &OpenRoots,
-    proofs: &RecordProofs<'_>,
-) -> Result<bool> {
+fn holds_unpublished_work(record: &Record, open: &OpenRoots, proofs: &RecordProofs<'_>) -> bool {
     let carried = proofs.has_work(record);
     // The worktree only while it is this session's: a record that closed on a slot a
     // later session works in would otherwise read that session's uncommitted work as
     // its own, and retain itself over a tree it has no claim to.
-    Ok(carried
+    carried
         || (record.tree_is_its_own_of(open)
             && record.worktree.is_dir()
-            && git::is_dirty(&record.worktree).unwrap_or(true)))
+            && git::is_dirty(&record.worktree).unwrap_or(true))
 }
 
 /// Drop one spent record, answering the reason it is still there rather than failing

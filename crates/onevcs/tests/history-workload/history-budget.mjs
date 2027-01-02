@@ -14,7 +14,7 @@ const seconds = (value) => `${value.toFixed(2)} s`;
 const mb = (bytes) => bytes / 1e6;
 
 const figures = {
-  // Every process counts: the slowest single one of all sixty is the figure.
+  // Every process counts: the slowest single one of all seventy is the figure.
   "answer-seconds": ({ runs, full, github_ms, load1_before, load1_after }) => [
     Math.max(...Object.values(runs).flatMap((read) => read.seconds)),
     Object.entries(runs)
@@ -22,14 +22,16 @@ const figures = {
         ([name, read]) =>
           `${name}: median ${seconds(median(read.seconds))}, slowest ${seconds(Math.max(...read.seconds))}, ` +
           `CPU ${seconds(median(read.cpu_seconds))}, ${mb(full[name].bytes).toFixed(1)} MB read, ` +
-          `${full[name].opens} opens, ${full[name].git} git processes, ` +
+          `${full[name].opens} opens, ${full[name].proc_reads} reads under /proc, ` +
+          `${full[name].git} git processes, ` +
           `${seconds((full[name].github_requests * github_ms) / 1000)} waiting on GitHub`,
       )
       .join("; ") + `; load1 ${load1_before} to ${load1_after}`,
   ],
+  // Over the reads measured at both sizes.
   "read-growth": ({ small, full, stream_bytes }) => [
-    Math.max(...Object.keys(full).map((name) => mb(full[name].bytes - small[name].bytes))),
-    Object.keys(full)
+    Math.max(...Object.keys(small).map((name) => mb(full[name].bytes - small[name].bytes))),
+    Object.keys(small)
       .map(
         (name) =>
           `${name}: ${mb(small[name].bytes).toFixed(1)} to ${mb(full[name].bytes).toFixed(1)} MB, ` +

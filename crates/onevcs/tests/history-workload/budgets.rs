@@ -5,7 +5,8 @@
 //! Both sizes are one history: 5,400 of its sessions, none of which any read asks about, are
 //! held aside while the first is measured and put back, untouched, for the second. So the
 //! repositories, their refs and every stream a read asks about are the same in both, which is
-//! asserted, as is that each read gives the same answer.
+//! asserted, as is that each read gives the same answer. Who holds eight repositories is
+//! timed over the whole history alone.
 //!
 //! The set is taken once. Every process run is kept, and nothing here looks at a threshold.
 
@@ -17,8 +18,8 @@ use onevcs_testing::history::{HistoryBranch, HistoryShape};
 use onevcs_testing::recovery::{age_host, build_host, Fixture};
 use serde_json::{json, Value};
 
-use crate::status;
 use crate::support::{said, settle, traced, Host};
+use crate::{holders, status};
 
 /// Fresh processes of each read.
 const RUNS: usize = 10;
@@ -341,8 +342,8 @@ fn read(reads: &[(&'static str, Command)], host: &Host) -> (Value, Vec<String>) 
         let traced = traced(command);
         let asked = host.github.asked().len();
         let counts = json!({
-            "bytes": traced.bytes, "opens": traced.opened(), "git": traced.git.len(),
-            "github_requests": asked,
+            "bytes": traced.bytes, "opens": traced.opened(), "proc_reads": traced.proc_reads,
+            "git": traced.git.len(), "github_requests": asked,
         });
         counted.insert((*name).to_owned(), counts);
         answers.push(traced.said);
@@ -366,11 +367,12 @@ fn size(host: &Host) -> (usize, u64) {
 fn measures_the_reads_over_a_full_history_and_over_a_tenth_of_it() {
     let recovery = Recovery::new();
     let host = history();
+    holders::leave_records(&host);
     host.github.takes(0);
     let unrelated = Aside::of(&host);
     recovery.beside(&streams(host.home()));
     // The same commands over the same places, both times.
-    let reads = reads(&host, &recovery);
+    let mut reads = reads(&host, &recovery);
     warmed(&reads);
     let (small, answered) = read(&reads, &host);
     let (queried, fewer) = (Queried::now(&host, &recovery), size(&host));
@@ -378,6 +380,10 @@ fn measures_the_reads_over_a_full_history_and_over_a_tenth_of_it() {
     assert_eq!(fewer.0, FEWER, "the workload");
 
     recovery.beside(&unrelated.put_back());
+    reads.push((
+        "holders of eight repositories",
+        host.asks(host.home(), &holders::of_eight()),
+    ));
     warmed(&reads);
     let (full, again) = read(&reads, &host);
     let whole = size(&host);
@@ -388,7 +394,11 @@ fn measures_the_reads_over_a_full_history_and_over_a_tenth_of_it() {
         "only unrelated history may change between the two: a queried branch, its stream or a \
          repository's refs did"
     );
-    assert_eq!(answered, again, "unrelated history changes no answer");
+    assert_eq!(
+        answered,
+        again[..answered.len()],
+        "unrelated history changes no answer"
+    );
 
     host.github.takes(GITHUB_MS);
     let load_before = load1();

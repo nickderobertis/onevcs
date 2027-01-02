@@ -510,6 +510,8 @@ Before a caller has a token, `session_holders(repo)` answers who is in a
 repository: one `SessionHolder` per recorded session, carrying the token the calls
 above take, the branch and worktree it holds, and whether its owner is still
 running (`Liveness::Live`) or the session is the remains of a run that stopped.
+`session_holders_of(repos)` answers the same for several repositories from one
+reading of the host's records, an entry for each in the order given.
 
 ## Test against it, without a real GitHub
 

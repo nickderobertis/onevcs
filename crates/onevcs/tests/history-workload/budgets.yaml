@@ -1,7 +1,7 @@
 schema_version: 1
 budgets:
   # Basis: design (the one-second bar every host command is held to). Measurement source:
-  # telemetry. Check runtime: about 85 seconds.
+  # telemetry. Check runtime: about 90 seconds.
   - id: onevcs-history-answer-seconds
     measure: reported
     command: [node, history-budget.mjs, answer-seconds, ../../../../target/budget-records/history-workload.json]
@@ -10,17 +10,20 @@ budgets:
     threshold: 1
     description: >-
       onevcs answers over a full history: wall seconds of the slowest single process among
-      ten of each of six reads by the release build — `onevcs recoverable` in its default
+      ten of each of seven reads by the release build — `onevcs recoverable` in its default
       detail, `onevcs status` of a branch with no open change request, of one with an open
-      change request, of that change request's address and of a landed commit, and one process
-      asking the landings of 45 undecided branches over 9 repositories in 26 asks. Workload:
+      change request, of that change request's address and of a landed commit, one process
+      asking the landings of 45 undecided branches over 9 repositories in 26 asks, and one
+      process asking `session_holders_of` about eight repositories. Workload:
       an onevcs home of 6,000 closed sessions, 100 MB of streams, over 20 repositories with 45
       undecided branches; for `recoverable`, the recovery fixture's 20 identities and 121 rows
       with those 6,000 sessions' streams beside it and LFS and submodule settings in some
-      checkouts; a stand-in for GitHub answering each request after 570 ms; ten fresh
-      processes of each read, after each read has run twice and so written what it keeps. The
+      checkouts; a stand-in for GitHub answering each request after 570 ms; for the holders
+      question, eight of the repositories with 5 to 30 session records whose owner has gone;
+      ten fresh processes of each read, after each read has run twice and so written what it keeps. The
       set is taken once and every process in it counts. Detail gives each read's median and
-      slowest time, CPU, bytes read, files opened, git processes, and time waiting on GitHub.
+      slowest time, CPU, bytes read, files opened, reads under `/proc`, git processes, and
+      time waiting on GitHub.
   # Basis: arithmetic (about 1 KB for each session added, for the index and the file of
   # addresses). Measurement source: telemetry. Check runtime: about 35 seconds.
   - id: onevcs-unrelated-history-read-growth
@@ -30,8 +33,8 @@ budgets:
     direction: max
     threshold: 5
     description: >-
-      onevcs reading added by unrelated history: megabytes more that the worst of the same six
-      reads takes when 5,400 finished sessions unrelated to its question are added and nothing
+      onevcs reading added by unrelated history: megabytes more that the worst of the first six
+      of those reads takes when 5,400 finished sessions unrelated to its question are added and nothing
       else changes. Workload: 600 closed sessions of 10 MB against 6,000 of 100 MB, so 90 MB
       of unrelated history added, the 45 branches asked about being the same in both. Both are
       one generated history: the 5,400 sessions are held aside for the first measurement and

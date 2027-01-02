@@ -3121,17 +3121,20 @@ pub(crate) fn streams_of(branch: &str) -> Result<Vec<Arc<Recorded>>> {
     }
 }
 
-/// Every stream about one repository: the ones that named it first, the ones its
-/// `sessions` wrote, the ones a branch-keyed verb wrote under a name of one of its
-/// branches, and the ones that could not say whose they are.
-pub(crate) fn streams_of_identity(
-    identity: &str,
+/// Every stream that decides anything about the branches of `records`, each in its own
+/// repository: the ones about that branch of it, the ones a session or a branch-keyed
+/// verb wrote under a name of the branch, and the ones that could not say whose they are.
+pub(crate) fn streams_deciding(
+    records: &[&workspace::Record],
     sessions: &[workspace::Record],
 ) -> Result<Vec<Arc<Recorded>>> {
-    let own = sessions.iter().filter(|record| record.identity == identity);
-    let branches: BTreeSet<&str> = own.map(|record| &*record.branch).collect();
+    let work: BTreeSet<(&str, &str)> = records
+        .iter()
+        .map(|record| (record.identity.as_str(), &*record.branch))
+        .collect();
+    let branches: BTreeSet<&str> = work.iter().map(|(_, branch)| *branch).collect();
     let named = named_for(&branches, sessions);
-    match kept_about(&Wanted::Identity(identity), &named)? {
+    match kept_about(&Wanted::Work(&work), &named)? {
         Some(streams) => Ok(streams),
         None => recorded_streams(&mut Vec::new()),
     }
@@ -3183,7 +3186,7 @@ fn kept_about(wanted: &Wanted<'_>, named: &BTreeSet<String>) -> Result<Option<Ve
 #[allow(dead_code)]
 enum Wanted<'w> {
     Branches(&'w BTreeSet<&'w str>),
-    Identity(&'w str),
+    Work(&'w BTreeSet<(&'w str, &'w str)>),
 }
 
 #[cfg(not(unix))]
