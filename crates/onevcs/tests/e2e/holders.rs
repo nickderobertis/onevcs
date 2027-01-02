@@ -1441,10 +1441,18 @@ fn the_holders_of_several_repositories_are_what_each_record_proved_alone_answers
         .assert()
         .success();
     let (spent, _) = left_by_its_command(world, "project", "feature/spent");
-    // In `beside`: one a process still works inside, and another with nothing behind it.
+    // In `beside`: one a process still works inside, one closed before a process came to
+    // work in what is left of its run root, and another with nothing behind it.
     let (worked, worktree) = left_by_its_command(world, "beside", "feature/worked-in");
     let (spent_beside, _) = left_by_its_command(world, "beside", "feature/spent");
     let dispatch = working_in(&worktree);
+    let (closed, worktree) = left_by_its_command(world, "beside", "feature/closed");
+    world
+        .onevcs()
+        .args(["session", "close", &closed])
+        .assert()
+        .success();
+    let late = working_in(&worktree.parent().expect("a run root").join("clone"));
 
     let checkouts = [fixture.checkout.as_path(), &beside, &empty];
     let before = standing(world, &checkouts);
@@ -1469,6 +1477,7 @@ fn the_holders_of_several_repositories_are_what_each_record_proved_alone_answers
         .map(|repo| onevcs::testing::holders_proved_alone(repo))
         .collect();
     stop(dispatch);
+    stop(late);
 
     assert_eq!(together.len(), named.len(), "one entry for each name");
     for (at, name) in named.iter().enumerate() {
@@ -1496,9 +1505,11 @@ fn the_holders_of_several_repositories_are_what_each_record_proved_alone_answers
     let tokens = |at: usize| tokens_of(together[at].as_ref().expect("its holders"));
     let mut expected = vec![owned.token.0.clone(), unpublished];
     expected.sort();
+    let mut occupied = vec![worked, closed];
+    occupied.sort();
     assert_eq!(tokens(0), Vec::<String>::new());
     assert_eq!(tokens(1), expected);
-    assert_eq!(tokens(3), [worked]);
+    assert_eq!(tokens(3), occupied);
     assert_eq!(tokens(4), expected);
     for left_out in [&spent, &spent_beside] {
         assert!(
