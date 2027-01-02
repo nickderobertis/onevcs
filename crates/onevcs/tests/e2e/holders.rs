@@ -11,7 +11,7 @@ use predicates::prelude::*;
 use crate::honesty::inhabit;
 use crate::lifecycle::{local_direct, stop, working_in, Fixture};
 use crate::sweep::swept;
-use crate::world::{token_of, World};
+use crate::world::{token_of, worktree_of, World};
 
 fn files_beneath(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn visit(root: &Path, path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
@@ -1379,4 +1379,184 @@ fn a_holder_and_a_sweep_scan_list_the_session_directory_once_however_many_record
         many.litter.len(),
         few.litter.len(),
     );
+}
+
+/// Another registered repository of this world, by its alias, and its checkout.
+fn registered(world: &World, name: &str) -> PathBuf {
+    let checkout = world.clone_of(&world.bare_origin(name), name);
+    world
+        .onevcs()
+        .args(["register", &checkout.to_string_lossy()])
+        .assert()
+        .success();
+    checkout
+}
+
+/// A session of `repo` whose command has exited, so that no process owns it.
+fn left_by_its_command(world: &World, repo: &str, branch: &str) -> (String, PathBuf) {
+    let opened = world
+        .onevcs()
+        .args(["session", "open", repo, "--branch", branch])
+        .assert()
+        .success();
+    let printed = &opened.get_output().stdout;
+    (token_of(printed), worktree_of(printed))
+}
+
+/// Everything a read could take away: the session records, every run root and clone under
+/// the state root, and the refs of each checkout. The leases a read takes are left out.
+fn standing(world: &World, checkouts: &[&Path]) -> (BTreeMap<PathBuf, Vec<u8>>, Vec<String>) {
+    let mut files = files_beneath(&world.home());
+    files.retain(|path, _| {
+        (path.starts_with("sessions") || path.starts_with("workspaces"))
+            && path.extension().is_none_or(|kind| kind != "lock")
+    });
+    let refs = checkouts
+        .iter()
+        .map(|checkout| world.git(checkout, &["for-each-ref"]))
+        .collect();
+    (files, refs)
+}
+
+fn tokens_of(held: &[SessionHolder]) -> Vec<String> {
+    held.iter().map(|holder| holder.token.0.clone()).collect()
+}
+
+#[test]
+fn the_holders_of_several_repositories_are_what_each_record_proved_alone_answers() {
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    let beside = registered(world, "beside");
+    let empty = registered(world, "empty");
+    inhabit(world);
+
+    // In `project`: a session this live process owns, one whose branch holds work nobody
+    // published, and one with nobody and nothing behind it.
+    let owned = launch("project", "feature/owned", &[]).expect("a session of this process");
+    let (unpublished, worktree) = left_by_its_command(world, "project", "feature/unpublished");
+    world.commit_file(&worktree, "step.txt", "done\n", "feat: finish the step");
+    world
+        .onevcs()
+        .args(["session", "close", &unpublished])
+        .assert()
+        .success();
+    let (spent, _) = left_by_its_command(world, "project", "feature/spent");
+    // In `beside`: one a process still works inside, and another with nothing behind it.
+    let (worked, worktree) = left_by_its_command(world, "beside", "feature/worked-in");
+    let (spent_beside, _) = left_by_its_command(world, "beside", "feature/spent");
+    let dispatch = working_in(&worktree);
+
+    let checkouts = [fixture.checkout.as_path(), &beside, &empty];
+    let before = standing(world, &checkouts);
+    // Neither the registry's order nor the alphabet's, and one repository twice.
+    let by_path = fixture.checkout.to_string_lossy();
+    let named = ["empty", "project", "owner/name", "beside", &by_path];
+    let together = onevcs::session_holders_of(&named);
+    assert!(
+        standing(world, &checkouts) == before,
+        "asking about several removes nothing"
+    );
+    let apart: Vec<_> = named
+        .iter()
+        .map(|repo| onevcs::session_holders(repo))
+        .collect();
+    assert!(
+        standing(world, &checkouts) == before,
+        "nor does asking about one"
+    );
+    let alone: Vec<_> = named
+        .iter()
+        .map(|repo| onevcs::testing::holders_proved_alone(repo))
+        .collect();
+    stop(dispatch);
+
+    assert_eq!(together.len(), named.len(), "one entry for each name");
+    for (at, name) in named.iter().enumerate() {
+        match &alone[at] {
+            Ok(proved) => {
+                let held = together[at].as_ref().expect("the holders of several");
+                assert_eq!(held, proved, "{name}: asked with the others");
+                let held = apart[at].as_ref().expect("the holders of one");
+                assert_eq!(held, proved, "{name}: asked by itself");
+            }
+            Err(_) => {
+                assert_eq!(*name, "owner/name", "only this one is unknown");
+                for refused in [&together[at], &apart[at]] {
+                    let refused = refused.as_ref().expect_err("an unknown repository");
+                    assert!(
+                        refused
+                            .to_string()
+                            .contains("is not a registered repository"),
+                        "{refused}"
+                    );
+                }
+            }
+        }
+    }
+    let tokens = |at: usize| tokens_of(together[at].as_ref().expect("its holders"));
+    let mut expected = vec![owned.token.0.clone(), unpublished];
+    expected.sort();
+    assert_eq!(tokens(0), Vec::<String>::new());
+    assert_eq!(tokens(1), expected);
+    assert_eq!(tokens(3), [worked]);
+    assert_eq!(tokens(4), expected);
+    for left_out in [&spent, &spent_beside] {
+        assert!(
+            record_path(&fixture, left_out).is_file(),
+            "a record left out of the answer stays on disk"
+        );
+    }
+    onevcs::close_session(&Providers::real(), &owned.token).expect("the session closes");
+}
+
+#[test]
+fn what_one_repository_cannot_answer_is_its_own_error_and_what_none_can_is_everybodys() {
+    let fixture = Fixture::local(&local_direct());
+    let world = &fixture.world;
+    registered(world, "beside");
+    let (_, worktree) = left_by_its_command(world, "beside", "feature/beside");
+    let (held, here) = left_by_its_command(world, "project", "feature/held");
+    world.commit_file(&here, "step.txt", "done\n", "feat: finish the step");
+    inhabit(world);
+
+    // The lease a read of `beside`'s checkouts takes, which this user may not open.
+    let workspaces = world.home().join("workspaces");
+    let within = worktree
+        .strip_prefix(&workspaces)
+        .expect("a run root under the state root");
+    let identity = within.components().next().expect("the identity's own");
+    let lease = workspaces.join(identity).join("onevcs-reads.lock");
+    let original = std::fs::metadata(&lease).expect("the lease").permissions();
+    std::fs::set_permissions(&lease, std::fs::Permissions::from_mode(0o000))
+        .expect("a lease this user may not open");
+    let answered = onevcs::session_holders_of(&["beside", "project"]);
+    std::fs::set_permissions(&lease, original).expect("the lease is restored");
+    let refused = answered[0].as_ref().expect_err("the unreadable repository");
+    assert!(
+        refused.to_string().contains(&*lease.to_string_lossy()),
+        "the refusal names what could not be read: {refused}"
+    );
+    let others = answered[1].as_ref().expect("the other is still answered");
+    assert_eq!(tokens_of(others), [held]);
+
+    // The records are what every answer rests on, so each says they could not be listed.
+    let answered =
+        world.with_unreadable_records(|| onevcs::session_holders_of(&["beside", "project"]));
+    assert_eq!(answered.len(), 2);
+    for refused in answered {
+        let refused = refused.expect_err("a listing nobody got").to_string();
+        assert!(
+            refused.contains("cannot list the session records in"),
+            "{refused}"
+        );
+    }
+    // As with a registry that does not read.
+    std::fs::write(world.home().join("registry.json"), "not a registry\n")
+        .expect("a damaged registry");
+    let answered = onevcs::session_holders_of(&["beside", "project"]);
+    assert_eq!(answered.len(), 2);
+    for refused in answered {
+        let refused = refused.expect_err("no registry to resolve by").to_string();
+        assert!(refused.contains("registry"), "{refused}");
+    }
 }

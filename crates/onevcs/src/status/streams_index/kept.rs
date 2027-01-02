@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::super::{keyed, remembered_stream, Recorded};
+use super::super::{remembered_stream, Recorded};
 use super::{
     now_in_nanoseconds, read_document, write_document, Attributed, Branch, Identity, Listed, Stamp,
     Stamps, Stream, VERSION,
@@ -34,8 +34,8 @@ const UNWRITTEN: usize = 64;
 pub(in crate::status) enum Wanted<'w> {
     /// The ones about any of these branches, whichever repository has it.
     Branches(&'w BTreeSet<&'w str>),
-    /// The ones about one repository.
-    Identity(&'w str),
+    /// The ones about any of these branches of its own repository, `(identity, branch)`.
+    Work(&'w BTreeSet<(&'w str, &'w str)>),
 }
 
 /// What one stream named first, as the reader read it, held to the file it was read from.
@@ -255,25 +255,28 @@ impl Kept {
                     tokens.extend(self.by_branch.get(*branch).into_iter().flatten().cloned());
                 }
             }
-            Wanted::Identity(identity) => {
-                let mut keyed = BTreeSet::new();
-                for (token, entry) in &self.streams {
-                    let about = entry.identity.as_deref() == Some(*identity);
-                    // A stream that could not say whose it is leaves every reader of this
-                    // repository unsure, so it is handed over to say so.
-                    let unsure =
-                        entry.gapped && (entry.identity.is_none() || entry.branch.is_none());
-                    if about || unsure {
-                        tokens.insert(token.clone());
-                    }
-                    if let Some(branch) = entry.branch.as_ref().filter(|_| about) {
-                        keyed.extend(keyed::ALL.iter().map(|verb| verb.stream(branch)));
-                    }
+            Wanted::Work(work) => {
+                for (_, branch) in *work {
+                    let about = self.by_branch.get(*branch).into_iter().flatten();
+                    tokens.extend(
+                        about
+                            .filter(|token| {
+                                let identity = self.streams[*token].identity.as_deref();
+                                identity.is_some_and(|identity| work.contains(&(identity, *branch)))
+                            })
+                            .cloned(),
+                    );
                 }
+                // A stream that could not say whose it is leaves every reader of a
+                // repository unsure, so it is handed over to say so.
                 tokens.extend(
-                    keyed
-                        .into_iter()
-                        .filter(|token| self.streams.contains_key(token)),
+                    self.open
+                        .iter()
+                        .filter(|token| {
+                            let entry = &self.streams[*token];
+                            entry.gapped && (entry.identity.is_none() || entry.branch.is_none())
+                        })
+                        .cloned(),
                 );
             }
         }

@@ -294,6 +294,8 @@ pub fn said(command: &mut Command) -> String {
 pub struct Traced {
     pub bytes: u64,
     pub opens: BTreeMap<String, usize>,
+    /// How many files and links under `/proc` were read, its own listing among them.
+    pub proc_reads: usize,
     /// What each git process was started as.
     pub git: Vec<String>,
     pub said: String,
@@ -323,7 +325,7 @@ pub fn traced(command: &Command) -> Traced {
     let mut tracing = Command::new("strace");
     tracing
         .args(["-f", "-qq", "-s", "4096", "-e"])
-        .arg("trace=read,pread64,readv,preadv,open,openat,openat2,execve")
+        .arg("trace=read,pread64,readv,preadv,open,openat,openat2,readlink,readlinkat,execve")
         .arg("-o")
         .arg(trace.path())
         .arg(command.get_program())
@@ -360,13 +362,17 @@ pub fn traced(command: &Command) -> Traced {
             true => unfinished.remove(thread).unwrap_or_default(),
             false => call,
         };
+        let quoted = || begun.split('"').nth(1).unwrap_or_default();
+        // Counted whether or not it was answered: another user's process is asked about too.
+        if Path::new(quoted()).starts_with("/proc") && !begun.starts_with("execve") {
+            traced.proc_reads += 1;
+        }
         let answered = call
             .rsplit_once(" = ")
             .and_then(|(_, answer)| answer.split(' ').next()?.parse::<u64>().ok());
         let Some(answered) = answered else {
             continue;
         };
-        let quoted = || begun.split('"').nth(1).unwrap_or_default();
         match begun.split('(').next().unwrap_or_default() {
             "read" | "pread64" | "readv" | "preadv" => traced.bytes += answered,
             "open" | "openat" | "openat2" => {

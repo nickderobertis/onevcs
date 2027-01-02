@@ -226,6 +226,17 @@ pub enum Error {
 /// The result type every fallible entry point in this crate returns.
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// `refused` said again, for an answer with several entries that one refusal decides.
+///
+/// Every read shared between such entries refuses with [`Error::Invalid`]; any other kind
+/// is carried as one, in its own words.
+pub(crate) fn repeated(refused: &Error) -> Error {
+    invalid(match refused {
+        Error::Invalid { reason } => reason.clone(),
+        other => other.to_string(),
+    })
+}
+
 /// Reject something, naming what was wrong with it.
 pub(crate) fn invalid(reason: impl Into<String>) -> Error {
     Error::Invalid {

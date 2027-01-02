@@ -2302,6 +2302,67 @@ fn a_session_record_with_nothing_left_behind_it_is_reaped_under_the_same_age_flo
 }
 
 #[test]
+fn a_record_whose_run_root_is_entered_while_the_sweep_is_under_way_is_kept() {
+    // What a sweep deletes on is asked as it reaches each record. An answer taken as its
+    // pass began would forget the session a dispatch has started working in since.
+    let fixture = Fixture::local(&local_direct());
+    let mut opened = [
+        fixture.open(&["--branch", "feature/one"]),
+        fixture.open(&["--branch", "feature/two"]),
+    ];
+    // A pass takes the records in token order.
+    opened.sort();
+    let [(first, first_tree), (second, second_tree)] = opened;
+    let record = |token: &str| fixture.world.home().join(format!("sessions/{token}.json"));
+
+    // The real git, held at the first question asked in the first session's worktree: the
+    // pass is under way by then and has not reached the second.
+    let (reached, go) = (fixture.world.path("reached"), fixture.world.path("go"));
+    let bin = fixture.world.path("holding");
+    std::fs::create_dir(&bin).expect("a directory");
+    let path = std::env::var("PATH").expect("a PATH");
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\ncase \"$PWD $*\" in\n*'{tree}'*)\n  : > '{reached}'\n  \
+         while [ ! -e '{go}' ]; do sleep 0.02; done ;;\nesac\nexec git \"$@\"\n",
+        tree = first_tree.display(),
+        reached = reached.display(),
+        go = go.display(),
+    );
+    std::fs::write(bin.join("git"), script).expect("the held git");
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755))
+        .expect("a program");
+    let mut sweeping = fixture
+        .world
+        .onevcs_std()
+        .args(["sweep", "--min-age-hours", "0"])
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("the sweep runs");
+    World::until("the sweep has reached the first record", || {
+        let ended = sweeping.try_wait().expect("the sweep is askable");
+        assert!(ended.is_none(), "the sweep ended first: {ended:?}");
+        reached.exists()
+    });
+    let dispatch = crate::lifecycle::working_in(&second_tree);
+    std::fs::write(&go, "").expect("the sweep goes on");
+    let report = sweeping.wait_with_output().expect("the sweep ends");
+    let kept = record(&second).is_file();
+    crate::lifecycle::stop(dispatch);
+
+    assert!(report.status.success());
+    let report = String::from_utf8(report.stdout).expect("the report is UTF-8");
+    assert!(
+        kept && !report.contains(&second),
+        "a session entered since the pass began is not litter:\n{report}"
+    );
+    assert!(
+        report.contains(&first) && !record(&first).exists(),
+        "the premise: the pass was forgetting records nobody is behind:\n{report}"
+    );
+}
+
+#[test]
 fn a_session_record_whose_work_is_still_only_in_its_own_worktree_is_never_reaped() {
     // The record this verb must never take. `onevcs session open` prints a token and
     // exits, so a session opened from the command line has no owner process from that

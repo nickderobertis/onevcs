@@ -396,13 +396,30 @@ pub fn ready_change(providers: &Providers<'_>, token: &SessionToken) -> Result<S
 /// sessions elsewhere therefore does not appear in this list — the same limit the
 /// command has, since the two are one path.
 ///
-/// A record whose owner process has exited *and* whose run root no live process is
-/// working inside is forgotten as this answers rather than reported: nobody is left
-/// to be asked about it, and a list of those is what buries the one holder a caller
-/// had to act on. A session somebody is still working in is reported however long
-/// ago the command that opened it exited.
+/// A record whose owner process has exited, whose run root no live process is working
+/// inside and whose branch holds no unpublished work is left out rather than reported:
+/// nobody is left to be asked about it, and a list of those is what buries the one
+/// holder a caller had to act on. It stays on disk, because this is a read. A session
+/// somebody is still working in is reported however long ago the command that opened it
+/// exited.
+///
+/// It is [`session_holders_of`] for one repository.
 pub fn session_holders(repo: &str) -> Result<Vec<SessionHolder>> {
-    workspace::holders(repo)
+    // One answer for the one name given.
+    session_holders_of(&[repo]).swap_remove(0)
+}
+
+/// Every session recorded for each of `repos`, from one reading of this host's records.
+/// The answer has one entry for each name given, in the order given. A repository that
+/// cannot be answered is an `Err` in its own entry and does not hide the others.
+///
+/// Each entry is what [`session_holders`] answers for that name. The session records, the
+/// index of the event streams and the process table are each read at most once, however
+/// many repositories are named, so a caller about to launch into several asks here rather
+/// than once for each. Something every answer rests on that cannot be read, such as the
+/// records themselves, is an `Err` in every entry.
+pub fn session_holders_of(repos: &[&str]) -> Vec<Result<Vec<SessionHolder>>> {
+    workspace::holders_of(repos)
 }
 
 /// Put an unpublished branch on its identity's origin, under its own name, without

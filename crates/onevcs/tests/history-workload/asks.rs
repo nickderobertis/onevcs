@@ -2,8 +2,9 @@
 //! time and to trace: a release program, because what is measured is the library's own reading.
 //!
 //! Its one argument names a file holding the questions in order, a JSON list of
-//! `["landings", repository, branch...]`, `["events", session, polls]` and
-//! `["holders", repository]`. It prints each answer as it comes.
+//! `["landings", repository, branch...]`, `["events", session, polls]`,
+//! `["holders", repository]` and `["holders-of", repository...]`. It prints each answer as it
+//! comes.
 
 use onevcs::{EventStream, SessionToken};
 
@@ -30,6 +31,13 @@ fn main() {
             }
             ["holders", repository] => {
                 let holders = onevcs::session_holders(repository).expect("the holders");
+                println!("{}", serde_json::to_string(&holders).expect("json"));
+            }
+            ["holders-of", repositories @ ..] => {
+                let holders: Vec<_> = onevcs::session_holders_of(repositories)
+                    .into_iter()
+                    .map(|held| held.expect("the holders"))
+                    .collect();
                 println!("{}", serde_json::to_string(&holders).expect("json"));
             }
             _ => panic!("no such question: {question:?}"),
