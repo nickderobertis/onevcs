@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.81.2](https://github.com/nickderobertis/onevcs/compare/v0.81.1...v0.81.2) - 2027-01-02
+
+### Performance
+
+- *(sessions)* name the sessions holding several repositories from one reading of the host ([#895](https://github.com/nickderobertis/onevcs/pull/895))
+
 ## [0.81.1](https://github.com/nickderobertis/onevcs/compare/v0.81.0...v0.81.1) - 2027-01-01
 
 ### Performance
